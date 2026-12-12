@@ -30,6 +30,13 @@
  *   codexCallPath: string | null                     — absolute path to bin/codex-call (skill: ${CLAUDE_PLUGIN_ROOT}/bin/codex-call); avoids PATH fragility
  *   codexModel   : string | null                     — model for the cross-model codex leg (fallback default = release-time snapshot of codex-pro governance, #23; ALL first-party skills + external consumers pass their resolved value)
  *   codexEffort  : string | null                     — reasoning effort for the codex leg (default 'xhigh')
+ *   codexServiceTier: string | null                  — codex-call --service-tier for the codex leg (#122). Absent / null / '' →
+ *                                                     'fast' (the pre-#122 value). codex-call maps fast|priority → priority and
+ *                                                     flex → flex, and passes any other name through unchanged (e.g. ultrafast),
+ *                                                     so the engine checks only the SHAPE: [A-Za-z0-9._-], 1-64 characters. Any
+ *                                                     other value (wrong shape, non-string) THROWS before any dispatch.
+ *                                                     stats.codexServiceTier = the value handed to the codex seat (also
+ *                                                     when that seat is then skipped or fails); null when codex is off.
  *   priors       : { [lensKey]: string, da?: string } — per-lens pre-sliced prior-round context (academic hybrid;
  *                                                       skill controls the asymmetry by WHICH lenses it includes —
  *                                                       e.g. only reference-verifier + da, never methodology/writing/codex)
@@ -83,12 +90,13 @@
  * require a major version bump + a migration note in CHANGELOG.md. profile:'custom' +
  * customLenses/includeLenses + contextBlock (pre-sentinel-wrapped by the consumer if the
  * content is untrusted) + diffFile + agentModel is the supported composition surface.
- * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the THREE
- * exceptions are an invalid agentModel, an invalid checkpointDir / checkpointRun, and a checkpoint
- * that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), which THROW before
+ * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the FOUR
+ * exceptions are an invalid agentModel, an invalid checkpointDir / checkpointRun, a checkpoint
+ * that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), and an invalid
+ * codexServiceTier (#122), which THROW before
  * any dispatch (arg-contract violations — callers wanting a soft failure must validate before
  * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent checkpointDir
- * mean the default location.
+ * mean the default location; null/''/absent codexServiceTier mean 'fast'.
  */
 
 export const meta = {
@@ -969,7 +977,7 @@ function codexPrompt(profile, A, ck) {
     shQuote(wrapper), '--detach',
     '--model', shQuote(codexModel),
     '--effort', shQuote(codexEffort),
-    '--service-tier', shQuote('fast'),
+    '--service-tier', shQuote(A.codexServiceTier || 'fast'), // #122; shape checked before dispatch
     '--max-time', shQuote(String(maxTime)),
     '--instructions', shQuote(instr),
     artifactPath
@@ -1056,8 +1064,9 @@ try {
 const VALID_DISPATCH_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] // maintenance point: keep in sync with the runtime's Agent-tool enum
 if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includes(A.agentModel)) {
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
-  // The engine has three out-of-band exits, all arg-CONTRACT violations that abort before any
-  // dispatch: this one, a malformed checkpointDir / checkpointRun, and a non-boolean checkpoint (below). Unknown-profile and
+  // The engine has four out-of-band exits, all arg-CONTRACT violations that abort before any
+  // dispatch: this one, a malformed checkpointDir / checkpointRun, a non-boolean checkpoint and a malformed
+  // codexServiceTier (#122) (below). Unknown-profile and
   // empty-lens return findings-shaped guards instead.
   throw new Error(
     `invalid agentModel ${JSON.stringify(A.agentModel)} — accepted: ${VALID_DISPATCH_MODELS.join(' | ')} (unset/null/'' = opus)`
@@ -1089,6 +1098,12 @@ if (A.checkpoint !== undefined && typeof A.checkpoint !== 'boolean') {
 }
 if (A.checkpointRun != null && A.checkpointRun !== '' && typeof A.checkpointRun !== 'string') {
   throw new Error(`invalid checkpointRun ${JSON.stringify(A.checkpointRun)} — must be a string (a label for this round)`)
+}
+// codexServiceTier (#122): checked even when the codex leg is off, so a typo fails the same way in
+// every run. Only the shape is checked — codex-call passes names it does not translate through to
+// the backend unchanged, and the backend's tier list changes without a release here.
+if (A.codexServiceTier != null && A.codexServiceTier !== '' && (typeof A.codexServiceTier !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(A.codexServiceTier))) {
+  throw new Error(`invalid codexServiceTier ${JSON.stringify(A.codexServiceTier)} — must be a tier name of 1-64 characters from [A-Za-z0-9._-] (for example fast, flex, ultrafast; unset/null/'' = fast)`)
 }
 const CK_KEYS = new Set(['checkpointDir', 'checkpoint', 'checkpointRun'])
 const ARGS_DIGEST = fnv1a64Hex(canonicalJSON(Object.fromEntries(Object.entries(A).filter(([k]) => !CK_KEYS.has(k)))))
@@ -1325,6 +1340,7 @@ const merged = mergeDedup([...round1.flatMap((r) => r.findings), ...da.findings,
 const verdict = merged.some((f) => f.severity !== 'INFO') ? 'FINDINGS' : 'PASS'
 const stats = {
   profile: A.profile,
+  codexServiceTier: codexOn ? A.codexServiceTier || 'fast' : null, // #122: the value handed to the codex seat (also when it is skipped or fails); null = codex off
   agents: reviewThunks.length + (codexOn ? 1 : 0) + 1,
   replicas,
   reviewers: round1.map((r) => ({ lens: r.lens, ok: r.ok, count: (r.findings || []).length })),
