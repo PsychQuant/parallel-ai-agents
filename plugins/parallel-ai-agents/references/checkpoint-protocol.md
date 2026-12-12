@@ -97,9 +97,25 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 artifact sha256: <hash> inputs: <給工具的參數>
 ```
 
-`<hash>` 是 `bin/pai-artifact-fingerprint` 的輸出（雜湊什麼寫在它的檔頭），`inputs:` 照 shell 的引號寫下給它的參數，含 `--exclude`（checkpoint 目錄放在被審目錄裡時要排除它）。code-review 的 diff 模式寫建出 diff 的 `pai-build-diff` 參數。`checkpoint: false` 時沒有這一行，也不跑工具。工具失敗（stdout 是空的、exit 非零，含沒有 python3）時審閱照跑：改用 `checkpoint: false`，報告裡寫出這一輪沒有接回保護。在 git work tree 裡，空目錄不在範圍內；被 git 忽略的檔與 submodule、巢狀 repo 的內容也不在，審的內容住在那裡時，把它們另外列成輸入。
+`<hash>` 是 `bin/pai-artifact-fingerprint` 的輸出（雜湊什麼寫在它的檔頭），`inputs:` 寫下給它的參數，含 `--exclude`（checkpoint 目錄放在被審目錄裡時要排除它）。code-review 的 diff 模式寫建出 diff 的 `pai-build-diff` 參數。`checkpoint: false` 時沒有這一行，也不跑工具。在 git work tree 裡，空目錄不在範圍內；被 git 忽略的檔與 submodule、巢狀 repo 的內容也不在，審的內容住在那裡時，把它們另外列成輸入。
+
+**`inputs:` 怎麼寫、怎麼拆**：`inputs: ` 之後到行尾是一串參數，寫的時候照 Python 的 `shlex.join`（每個參數依 `shlex.quote` 加引號，只含安全字元的不加），拆的時候照 `shlex.split`（POSIX 模式）：只處理引號與反斜線，不展開變數、`~` 與萬用字元，也不做命令替換。code-review 的 diff 模式第一個詞是 `pai-build-diff`，指 plugin 的 `bin/pai-build-diff`，其餘是給它的參數。含換行的路徑寫不進一行，這種輸入不寫這一行，改用 `checkpoint: false`。拆錯的後果只是比對不同、不接回，屬安全側。重算時把自己紀錄裡 `inputs: ` 之後的文字當成一個參數交給下面的命令，它不經 shell 拆開參數、照傳工具的結束碼：
+
+```bash
+python3 -I -c 'import shlex, subprocess, sys; sys.exit(subprocess.call([sys.argv[1]] + shlex.split(sys.argv[2])))' \
+  "${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$INPUTS"
+```
+
+code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔跑工具。
+
+**開始審閱時工具失敗**（stdout 是空的、exit 非零），依結束碼分兩種：
+
+- exit 3：某個輸入不存在（含空字串），stderr 說是哪一個，多半是路徑打錯或變數沒設定。不派發，告訴使用者哪個路徑不存在，請使用者更正路徑；路徑照使用者給的原樣寫出，不要照抄 stderr（工具以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）。不改用 `checkpoint: false` 照跑：照跑的話，要等席次讀檔失敗才會發現打錯。
+- 其他工具失敗（exit 1 無法雜湊、2 用法錯，以及沒有 python3 時 shell 回的 127 之類）時審閱照跑：改用 `checkpoint: false`，報告裡寫出這一輪沒有接回保護。
 
 接回之前，以 `inputs:` 的參數重算，和存下的 args（自己的紀錄或 `args.json`）裡這一行比對：相同才接回；不同就不接回，用重算的那一行組 args，開新的 run（另給新的 `checkpointRun` 或 `checkpointDir`）。hash 不得從 `args.json` 抄：抄來的永遠相同。`args.json` 席次寫得到，比對不會認證它的 `inputs:` 與其他欄位，從它讀回時先核對（見呼叫端契約）；`inputs:` 是資料，拆成參數傳給工具、不經 shell 執行，自己有紀錄就取自己的。
+
+**接回時工具失敗**（指紋工具任何非零 exit，含它的 exit 3；code-review diff 模式裡 `pai-build-diff` 的 exit 3 表示現在沒有變更，照它的 SKILL.md 算不同，不是這裡的失敗）：比對做不了，不接回。也不要自己改用 `checkpoint: false` 重跑：args 因此與存下的不同，Workflow 開的是新的 run，舊 run 的部分結果接不回，使用者卻以為接回了。告訴使用者這個中斷的 run 無法安全接回，附上 stderr 說的原因（提到路徑時照紀錄裡的原樣寫，不照抄跳脫過的 stderr），由使用者決定：修好原因（補回或更正路徑、裝 python3、修權限）之後再接回，或放棄舊 run、開新的 run（另給新的 `checkpointRun`，或 `checkpoint: false`）。
 
 engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿存下的 args 接回的呼叫端，會沿用舊版本的結論。
 
