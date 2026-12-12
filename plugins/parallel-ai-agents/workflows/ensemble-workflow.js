@@ -50,6 +50,13 @@
  *                                                     inherit the session's main-loop model — on high-tier
  *                                                     sessions that burned 563k–1,092k tokens per ensemble
  *                                                     round and killed a lens agent at a session limit.
+ *   agentEffort  : string | null                     — effort for the lens reviewers and the devil's-advocate (#115):
+ *                                                     'low'|'medium'|'high'|'xhigh'|'max'. Absent / null / '' → no
+ *                                                     effort option is sent (pre-#115 dispatch, byte for byte). The codex
+ *                                                     wrapper agent and checkpoint-init keep their own settings (none /
+ *                                                     'low'): their work is mechanical. An EXPLICITLY invalid value
+ *                                                     throws before any dispatch, like agentModel. stats.dispatchEffort
+ *                                                     echoes the value requested (null = none set), not a measured one.
  *   checkpointDir: string | null                     — absolute directory for this run's checkpoint files
  *                                                     (#103). Absent → $HOME/.cache/pai-ensemble/<dirKey>,
  *                                                     kept until the user deletes it. A relative path, or one
@@ -83,12 +90,12 @@
  * require a major version bump + a migration note in CHANGELOG.md. profile:'custom' +
  * customLenses/includeLenses + contextBlock (pre-sentinel-wrapped by the consumer if the
  * content is untrusted) + diffFile + agentModel is the supported composition surface.
- * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the THREE
- * exceptions are an invalid agentModel, an invalid checkpointDir / checkpointRun, and a checkpoint
- * that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), which THROW before
+ * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the FOUR
+ * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
+ * and a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), which THROW before
  * any dispatch (arg-contract violations — callers wanting a soft failure must validate before
- * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent checkpointDir
- * mean the default location.
+ * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent agentEffort mean
+ * "send no effort"; null/''/absent checkpointDir mean the default location.
  */
 
 export const meta = {
@@ -416,7 +423,7 @@ function reviewPrompt(profile, lens, A, replicaIdx, replicaTotal, ck) {
         ck,
         reviewLabel(lens, replicaIdx, replicaTotal),
         [A.diffFile, A.file, lens.needsSrt && A.srtFile].filter(Boolean),
-        seatKey(ck, reviewPrompt(profile, lens, A, replicaIdx, replicaTotal, null))
+        reviewerSeatKey(ck, reviewPrompt(profile, lens, A, replicaIdx, replicaTotal, null))
       ),
     `逐點列出問題，每點標嚴重性（CRITICAL/HIGH/MEDIUM/LOW/INFO）、引用具體段落/句子/位置。` +
       `Return findings via the structured-output schema. Empty findings = your lens passes. ` +
@@ -451,7 +458,7 @@ function daPrompt(profile, reviewerResults, A, ck) {
         [A.diffFile, A.file].filter(Boolean),
         // The DA prompt does not carry contextBlock, but a caller that changes it (a new commit
         // id) means "different inputs" for every seat — the DA included.
-        seatKey(ck, daPrompt(profile, reviewerResults, A, null) + '\n' + (A.contextBlock || ''))
+        reviewerSeatKey(ck, daPrompt(profile, reviewerResults, A, null) + '\n' + (A.contextBlock || ''))
       ),
     `用中文輸出。Return findings via the schema: each is a gap the others missed, or a correction to an overstated finding. 找不到反駁的理由才承認通過（回空 findings）。`,
   ]
@@ -548,6 +555,13 @@ function fileTag(label) {
 // inherits an earlier DA's rebuttals.
 function seatKey(ck, bodyWithoutCheckpoint) {
   return fnv1a64Hex(ck.model + '\n' + bodyWithoutCheckpoint)
+}
+// Lens reviewers and the devil's-advocate are also keyed on agentEffort (#115), so changing the effort
+// starts those seats over the way changing the model does. With no effort set the key is seatKey()'s,
+// unchanged, so partial files written before #115 still resume. The codex seat keeps seatKey(): the
+// effort never reaches its wrapper agent.
+function reviewerSeatKey(ck, bodyWithoutCheckpoint) {
+  return ck.effort ? fnv1a64Hex(ck.model + '\neffort=' + ck.effort + '\n' + bodyWithoutCheckpoint) : seatKey(ck, bodyWithoutCheckpoint)
 }
 
 // Shared by the reader and the init step: the checkpoint directory must be a real directory owned
@@ -1056,14 +1070,26 @@ try {
 const VALID_DISPATCH_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] // maintenance point: keep in sync with the runtime's Agent-tool enum
 if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includes(A.agentModel)) {
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
-  // The engine has three out-of-band exits, all arg-CONTRACT violations that abort before any
-  // dispatch: this one, a malformed checkpointDir / checkpointRun, and a non-boolean checkpoint (below). Unknown-profile and
+  // The engine has four out-of-band exits, all arg-CONTRACT violations that abort before any
+  // dispatch: this one, an invalid agentEffort, a malformed checkpointDir / checkpointRun, and a non-boolean checkpoint (below). Unknown-profile and
   // empty-lens return findings-shaped guards instead.
   throw new Error(
     `invalid agentModel ${JSON.stringify(A.agentModel)} — accepted: ${VALID_DISPATCH_MODELS.join(' | ')} (unset/null/'' = opus)`
   )
 }
 const AGENT_MODEL = A.agentModel || 'opus' // null / undefined / '' ≡ absent → default
+
+// Reviewer effort (#115). The runtime's agent() takes `effort` as an option: checkpoint-init has
+// passed effort:'low' since #103. Only the lens reviewers and the devil's-advocate get it; with none
+// set, their opts carry no effort key at all, exactly as before.
+const VALID_AGENT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] // maintenance point: keep in sync with the runtime's Agent-tool effort enum
+if (A.agentEffort != null && A.agentEffort !== '' && !VALID_AGENT_EFFORTS.includes(A.agentEffort)) {
+  throw new Error(
+    `invalid agentEffort ${JSON.stringify(A.agentEffort)} — accepted: ${VALID_AGENT_EFFORTS.join(' | ')} (unset/null/'' = no effort sent)`
+  )
+}
+const AGENT_EFFORT = A.agentEffort || null
+const REVIEWER_EFFORT_OPT = AGENT_EFFORT ? { effort: AGENT_EFFORT } : {}
 
 // Checkpoint location (#103). Default ON: `$HOME/.cache/pai-ensemble/<dirKey>/`, kept until the
 // user deletes it. dirKey covers only the inputs every seat shares (profile, artifact paths,
@@ -1099,7 +1125,7 @@ const CKPT = (() => {
   if (A.checkpoint === false) return null
   const run = typeof A.checkpointRun === 'string' && A.checkpointRun !== '' ? 'run-' + fileTag(A.checkpointRun) : null
   const explicit = typeof A.checkpointDir === 'string' && A.checkpointDir !== '' ? A.checkpointDir.replace(/(.)\/+$/, '$1') : null
-  const common = { model: AGENT_MODEL, argsDigest: ARGS_DIGEST, argsName: `args-${ARGS_DIGEST}.json` }
+  const common = { model: AGENT_MODEL, effort: AGENT_EFFORT, argsDigest: ARGS_DIGEST, argsName: `args-${ARGS_DIGEST}.json` }
   if (explicit) {
     const dir = run ? `${explicit}/${run}` : explicit
     return { ...common, display: dir, py: pyStr(dir), pyBase: pyStr(explicit), file: (n) => shQuote(`${dir}/${n}`) }
@@ -1128,7 +1154,7 @@ if (!profile) {
   return {
     findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. The skill must fall back to the legacy backend.` }],
     verdict: 'FINDINGS',
-    stats: { profile: A.profile || null, agents: 0, dispatchModel: AGENT_MODEL, checkpoint: ckStats(null) },
+    stats: { profile: A.profile || null, agents: 0, dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, checkpoint: ckStats(null) },
   }
 }
 
@@ -1189,7 +1215,7 @@ if (assembled.length === 0) {
     verdict: 'FINDINGS',
     // Carry provenance even here — it is exactly what tells the caller WHY the set is empty
     // (everything disabled? every layer ignored as an unmarked clash?).
-    stats: { profile: A.profile || null, agents: 0, dispatchModel: AGENT_MODEL, lensProvenance, checkpoint: ckStats(null) },
+    stats: { profile: A.profile || null, agents: 0, dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, lensProvenance, checkpoint: ckStats(null) },
   }
 }
 
@@ -1229,6 +1255,7 @@ for (const l of activeLenses) {
     reviewThunks.push(() =>
       agent(reviewPrompt(profile, l, A, k, replicas, CKPT), {
         schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA,
+        ...REVIEWER_EFFORT_OPT, // #115
         label: reviewLabel(l, k, replicas),
         phase: 'review',
         model: AGENT_MODEL,
@@ -1282,7 +1309,7 @@ const reviewerResults = round1.filter((r) => r.lens !== 'codex')
 
 // Phase 2: devil's-advocate adversarially refutes the reviewers' judgments (also fail-aware).
 phase('adversarial')
-const da = await agent(daPrompt(profile, reviewerResults, A, CKPT), { schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA, label: 'devils-advocate', phase: 'adversarial', model: AGENT_MODEL })
+const da = await agent(daPrompt(profile, reviewerResults, A, CKPT), { schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA, label: 'devils-advocate', phase: 'adversarial', model: AGENT_MODEL, ...REVIEWER_EFFORT_OPT })
   .then((r) => (r == null
     ? { findings: [], ok: false }                                                      // user-skipped DA → fail-closed
     : { findings: (r.findings || []).map((f) => ({ ...f, lens: 'devils-advocate' })), ok: true, resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
@@ -1331,6 +1358,7 @@ const stats = {
   daOk: da.ok,
   integrity: integrity.length,
   dispatchModel: AGENT_MODEL,
+  dispatchEffort: AGENT_EFFORT, // #115: effort requested for the lens reviewers and the DA; null = none sent
   lensProvenance,
   checkpoint: ckStats(
     initResult,

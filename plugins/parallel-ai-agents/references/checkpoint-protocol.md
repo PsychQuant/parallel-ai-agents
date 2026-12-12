@@ -37,7 +37,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 | `codex-run` | codex 席次 | `id`：`codex-call --detach` 印出的 32 碼 run id |
 | `done` | 每個席次，回傳前 | 無 |
 
-`seatDigest` 是這個席次自己的輸入：它在 checkpoint 關閉時會收到的 prompt，加上 dispatch model，算出的雜湊。所以：
+`seatDigest` 是這個席次自己的輸入：它在 checkpoint 關閉時會收到的 prompt，加上 dispatch model，算出的雜湊。lens 與 devil's-advocate 在給了 `agentEffort` 時再加上 effort（#115），改 effort 和改 model 一樣讓它們換 key；沒給時與 #115 之前相同。codex 席次不加 effort。所以：
 
 - 改了某個參數，只有它實際影響到的席次換 key，其他席次的 prompt 與部分結果不受影響。journal 快取則只保留到派發順序中第一個沒有快取的呼叫（改過的，或上一次被打斷或出錯的）之前（見下方「journal 快取怎麼對應」）。
 - devil's-advocate 的 prompt 含各 reviewer 的結果摘要，所以 reviewer 結論不同的新一輪，不會沿用上一輪 DA 針對舊結論做的反駁。
