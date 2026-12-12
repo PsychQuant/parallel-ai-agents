@@ -91,6 +91,84 @@ test('explicitly invalid agentModel throws BEFORE any dispatch (#20)', async () 
   assert.equal(dispatched, 0, 'no agent may be dispatched on an invalid model')
 })
 
+// #115：agentEffort 只套到 lens reviewer 與 devil's-advocate；codex 的包裝 agent 與 checkpoint-init 維持原設定。
+test('#115 agentEffort 套到每個 lens（含 replica）與 DA，codex 包裝 agent 與 checkpoint-init 不變；stats 回報', async () => {
+  const opts = []
+  const capture = async (_p, o) => { opts.push(o); return { findings: [], saved: true } }
+  const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', replicas: 2, agentEffort: 'medium' }, capture)
+  const by = (pred) => opts.filter((o) => pred(o.label))
+  const reviewers = by((l) => l.startsWith('review:'))
+  assert.equal(reviewers.length, 6, '三個 lens × 2 replicas')
+  assert.ok(reviewers.every((o) => o.effort === 'medium'), JSON.stringify(reviewers.map((o) => [o.label, o.effort])))
+  assert.equal(by((l) => l === 'devils-advocate')[0].effort, 'medium')
+  assert.ok(!('effort' in by((l) => l === 'codex')[0]), 'codex 包裝 agent 被套上 effort')
+  assert.equal(by((l) => l === 'checkpoint-init')[0].effort, 'low', 'checkpoint-init 的 effort 被改掉')
+  assert.equal(out.stats.dispatchEffort, 'medium')
+  for (const v of ['low', 'high', 'xhigh', 'max']) {
+    const r = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false, agentEffort: v }, allPass)
+    assert.equal(r.stats.dispatchEffort, v)
+  }
+})
+
+test('#115 沒給 agentEffort（含 null、\'\'）：reviewer 與 DA 的 opts 沒有 effort 鍵，prompt 不變，stats 為 null', async () => {
+  const run = async (extra) => {
+    const opts = new Map()
+    const prompts = new Map()
+    const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', ...extra }, async (p, o) => { opts.set(o.label, o); prompts.set(o.label, p); return { findings: [], saved: true } })
+    return { opts, prompts, out }
+  }
+  const base = await run({})
+  for (const [label, o] of base.opts) {
+    if (label !== 'checkpoint-init') assert.ok(!('effort' in o), `${label} 沒給 agentEffort 卻帶了 effort`)
+  }
+  assert.equal(base.out.stats.dispatchEffort, null)
+  for (const v of [null, '']) {
+    const r = await run({ agentEffort: v })
+    assert.equal(r.out.stats.dispatchEffort, null)
+    for (const [label, p] of base.prompts) {
+      if (label !== 'checkpoint-init') assert.equal(r.prompts.get(label), p, `agentEffort=${JSON.stringify(v)} 改了 ${label} 的 prompt`)
+    }
+  }
+  const guard = await runEnsemble({ profile: 'nope', file: '/x', agentEffort: 'high' }, allPass)
+  assert.equal(guard.stats.dispatchEffort, 'high', 'early-return 的 stats 沒帶 dispatchEffort')
+})
+
+test('#115 明寫的不合法 agentEffort 在派發前 throw', async () => {
+  for (const bad of ['minimal', 'HIGH', 'ultra', 3, true, ['low']]) {
+    let dispatched = 0
+    await assert.rejects(
+      () => runEnsemble({ profile: 'code', file: '/x', codexEnabled: false, agentEffort: bad }, async () => { dispatched++; return { findings: [] } }),
+      /invalid agentEffort/,
+      `agentEffort=${JSON.stringify(bad)} 沒有 throw`
+    )
+    assert.equal(dispatched, 0, `agentEffort=${JSON.stringify(bad)} 在 throw 之前已經派發了 agent`)
+  }
+})
+
+test('#115 存檔鍵：改 agentEffort 換掉 lens 與 DA 的鍵（同改 model），codex 的鍵不動', async () => {
+  const key = (p) => p.match(/main\([^\n]*?, "([0-9a-f]{16})", \[/)[1]
+  const args = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc' }
+  const keys = async (extra) => {
+    const seen = new Map()
+    await runEnsemble({ ...args, ...extra }, async (p, o) => { seen.set(o.label, String(p)); return { findings: [], saved: true } })
+    return new Map([...seen].filter(([l]) => l !== 'checkpoint-init').map(([l, p]) => [l, key(p)]))
+  }
+  const none = await keys({})
+  const low = await keys({ agentEffort: 'low' })
+  const high = await keys({ agentEffort: 'high' })
+  const sonnet = await keys({ agentModel: 'sonnet' })
+  for (const label of none.keys()) {
+    if (label === 'codex') {
+      assert.equal(low.get(label), none.get(label), 'agentEffort 改了 codex 席次的鍵')
+      assert.equal(high.get(label), none.get(label), 'agentEffort 改了 codex 席次的鍵')
+    } else {
+      assert.notEqual(low.get(label), none.get(label), `${label}：給了 effort 鍵卻沒變`)
+      assert.notEqual(high.get(label), low.get(label), `${label}：effort 換了鍵卻沒變`)
+    }
+    assert.notEqual(sonnet.get(label), none.get(label), `${label}：改 model 鍵沒變（對照組）`)
+  }
+})
+
 test('unknown profile → HIGH harness finding, agents=0', async () => {
   const out = await runEnsemble({ profile: 'nope', file: '/x' }, allPass)
   assert.equal(out.verdict, 'FINDINGS')
