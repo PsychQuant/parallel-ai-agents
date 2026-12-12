@@ -204,6 +204,16 @@ Agent:
     審閱範圍：{FILE_OR_DIR}
     {context}
 
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
+
     你的任務：
     1. 設計模式是否正確（protocol 使用、抽象層級）
     2. API 用法是否符合上游框架的推薦方式
@@ -231,6 +241,16 @@ Agent:
     你是 Correctness Reviewer。
     審閱範圍：{FILE_OR_DIR}
     {context}
+
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
 
     你的任務：
     1. 邏輯正確性 — 有沒有 bug
@@ -260,6 +280,16 @@ Agent:
     審閱範圍：{FILE_OR_DIR}
     {context}
 
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
+
     你的任務：
     1. Injection 風險（SQL、command、path traversal）
     2. Hardcoded secrets（API keys、passwords、tokens）
@@ -287,6 +317,16 @@ Agent:
     你是 Devil's Advocate。
     審閱範圍：{FILE_OR_DIR}
     {context}
+
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
 
     你的任務：等其他 3 個 reviewer（architecture、correctness、security）完成後，
     用 SendMessage 詢問他們的結論，然後**試著反駁每一個「通過」或「LOW」的判斷**。

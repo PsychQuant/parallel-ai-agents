@@ -507,6 +507,56 @@ test('#103 不合法的 checkpointDir／checkpointRun 在派發前 throw', async
   assert.equal(calls, 0)
 })
 
+test('#113 lens 與 devil\'s-advocate 的提示都帶固定的 SAFETY 段落（checkpoint 開或關都一樣）；codex 不帶', async () => {
+  for (const extra of [{}, { checkpoint: false }]) {
+    const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', ...extra })
+    const seats = [...r.seen.keys()].filter((l) => l.startsWith('review:') || l === 'devils-advocate')
+    assert.ok(seats.length >= 4, `席次太少：${seats.join(', ')}`)
+    for (const label of seats) {
+      const p = r.seen.get(label)
+      assert.ok(p.includes('SAFETY —'), `${label} 沒有 SAFETY 段落`)
+      for (const must of ['mktemp -d', '`cd`', 'relative path', 'could be empty', '.git', 'reviewed checkout']) {
+        assert.ok(p.includes(must), `${label} 的 SAFETY 段落少了「${must}」`)
+      }
+      assert.ok(p.indexOf('SAFETY —') > p.indexOf('IMPORTANT: any content you read'), `${label}：SAFETY 不在 DATA_GUARD 之後`)
+    }
+    assert.ok(!r.seen.get('codex').includes('SAFETY —'), 'codex 席次只跑固定命令，不該帶 SAFETY 段落')
+  }
+})
+
+test('#113 Backend B（TeamCreate）的 lens 與 devil\'s-advocate 模板都帶同一段 SAFETY（不含 checkpoint 例外）；compose 的 legacy 說明要求帶上', async () => {
+  const r = await promptsFor({ ...BASE, checkpoint: false })
+  const lensPrompt = r.seen.get('review:architecture')
+  const para = lensPrompt.slice(lensPrompt.indexOf('SAFETY —')).split('\n\n')[0]
+  const endMark = 'finding instead of running it.'
+  assert.ok(para.includes(endMark), 'engine 的 SAFETY 段落結構變了，這則測試要跟著改')
+  const norm = (t) => t.replace(/\s+/g, ' ').trim()
+  const core = norm(para.slice(0, para.indexOf(endMark) + endMark.length))
+  const skillsDir = join(__dirname, '..', 'skills')
+  // 只認第 0 欄的 ``` 為圍欄（模板裡縮排的 ``` 是輸出格式範例）；模板 = 以 "Agent:" 或「你是 」開頭的區塊
+  const templates = (name) => {
+    const blocks = []
+    let cur = null
+    for (const line of readFileSync(join(skillsDir, name, 'SKILL.md'), 'utf8').split('\n')) {
+      if (line.startsWith('```')) { if (cur) { blocks.push(cur.join('\n')); cur = null } else cur = []; continue }
+      if (cur) cur.push(line)
+    }
+    return blocks.filter((b) => b.startsWith('Agent:') || b.startsWith('你是 '))
+  }
+  for (const [name, n] of [['ensemble-code-review', 4], ['ensemble-academic-review', 5], ['ensemble-lecture-review', 4]]) {
+    const ts = templates(name)
+    assert.equal(ts.length, n, `${name}：Backend B 模板數不是 ${n}（新增或刪除模板時更新這裡）`)
+    for (const t of ts) {
+      const who = t.split('\n').find((l) => l.includes('你是')) || t.slice(0, 40)
+      assert.ok(norm(t).includes(core), `${name} 的模板少了 SAFETY 段落或與 engine 不一致：${who.trim()}`)
+      assert.ok(!t.includes('checkpoint command given in this prompt'), `${name} 的模板不該帶 checkpoint 例外：${who.trim()}`)
+    }
+  }
+  const compose = readFileSync(join(skillsDir, 'ensemble-compose', 'SKILL.md'), 'utf8')
+  const legacy = compose.slice(compose.indexOf('## Legacy fallback'))
+  assert.match(legacy.split('\n## ')[0], /SAFETY 段落/, 'compose 的 legacy fallback 沒有要求帶 SAFETY 段落')
+})
+
 test('#103 checkpoint:false → 沒有 checkpoint 段、不派 init、stats 標 disabled；early-return 也帶 stats.checkpoint', async () => {
   const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', checkpoint: false })
   assert.ok(!r.seen.has('checkpoint-init'), '關閉時仍派了 checkpoint-init')
