@@ -23,6 +23,9 @@
  *   profile      : 'lecture' | 'code' | 'academic'   — selects the reviewer set (PROFILES)
  *   file         : string                            — primary artifact path (handout / file / dir)
  *   contextBlock : string                            — first-party context (student_info, focus, etc.)
+ *                                                     Seats that receive it (#116): every reviewer lens, and the codex
+ *                                                     seat's wrapper prompt (codex-call itself gets it only when there
+ *                                                     is no file/diffFile). The devil's-advocate does NOT receive it.
  *   srtFile      : string | null                     — transcript path (lecture completeness lens)
  *   diffFile     : string | null                     — diff path (code profile; read by agents)
  *   replicas     : integer                           — independent instances per base lens (default 1)
@@ -40,6 +43,12 @@
  *                                                     lenses × replicas + codex + DA. With checkpointing on, one more
  *                                                     agent (checkpoint-init) is dispatched outside this ceiling.
  *   daFocus / codexInstructions / codexMaxTime        — override the profile defaults (used by profile:"custom")
+ *                                                     daFocus must stand on its own (#116): the devil's-advocate gets
+ *                                                     the reviewers' finding titles, daFocus, priors.da and the file /
+ *                                                     diffFile paths it can open (not srtFile, not contextBlock), so a
+ *                                                     daFocus that refers to something written only in contextBlock, or
+ *                                                     asks for the transcript, points at nothing. Put what the DA needs
+ *                                                     into daFocus itself.
  *   agentModel   : string                            — Claude model for every ensemble agent dispatch
  *                                                     ('sonnet'|'opus'|'haiku'|'fable'; #20, mirrors
  *                                                     issue-driven-development#205). Absent → 'opus';
