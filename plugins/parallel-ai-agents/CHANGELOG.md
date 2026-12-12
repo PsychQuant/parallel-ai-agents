@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **lens 與 devil's-advocate 的呼叫失敗時重派一次，再記為沒完成（#124）**。原本 `agent()` 一 reject 就記為沒完成、出 HIGH integrity，暫時性的錯誤（例如 `ENOTFOUND`）也一樣，要靠接回（會連帶重跑排在後面、已經做完的席次）或另派一個 devil's-advocate 看不到的 agent 補救。現在以同一個 prompt 與設定再派一次；第二次也失敗，維持原本的 fail-closed HIGH。重派在該席次自己的 thunk 裡，barrier 等它結束，devil's-advocate 看得到每個完成的席次；devil's-advocate 自己失敗也重派一次。不重派的情形：使用者略過（`null`）、錯誤訊息看起來是用量上限、拒答、取消或中斷（runtime 會不會把原因放進 reject 沒有文件，比對的字樣是猜的；沒有訊息時一律重派一次）、codex 席次（非阻擋，而且重派要再付一次 codex-call）與 `checkpoint-init`。各 replica 各自重派。`stats.retriedSeats = [{ seat, recovered }]` 列出重派過的席次；這些多出的派發不算在 `stats.agents` 與 `maxAgents` 裡。存檔開啟時，第二次呼叫從第一次寫下的紀錄接著做，可能列在 `stats.checkpoint.resumedSeats`。五個審閱 skill 的報告在 `retriedSeats` 非空時寫出重派過的席次與是否成功。
+
 ## [2.26.0] - 2026-11-02
 
 ### Added

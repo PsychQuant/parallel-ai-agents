@@ -64,6 +64,9 @@
  * conforming to references/ensemble-findings-schema.json. stats.checkpoint (#103) =
  * { enabled, dir?, argsDigest, argsFile?, initDispatched?, argsSaved?, resumedSeats?, disabledSeats? }. Checkpoint protocol (file layout, resume vs re-run,
  * what a caller may do with partial results): references/checkpoint-protocol.md.
+ * stats.retriedSeats (#124) = [{ seat, recovered }]: lens / devil's-advocate seats whose agent() call
+ * failed and was dispatched once more (seat = its label, e.g. review:security#2); recovered = the second
+ * call returned a result. Those extra dispatches are not counted in stats.agents or maxAgents.
  *
  * MODEL-ROUTING CONFIRMED LIVE (#20, 2026-07-02): two 6-agent ensemble runs on this same
  * Workflow runtime + opts contract — wf_6c1d8ee6-5f3 and wf_d44fa55e-65a (the verify run of
@@ -1221,13 +1224,39 @@ if (replicas < requested) {
 // downstream, never a silent pass. (A null slipping through as ok:true with empty findings was a
 // fail-OPEN false-green-light, caught by this harness's own dogfood.) Each finding's lens is forced
 // to the assigned key so an agent cannot mislabel its attribution.
+// #124: a lens or devil's-advocate call that REJECTS is dispatched once more, with the same prompt and
+// opts, before the seat is recorded as not completed; a second rejection keeps the fail-closed result.
+// A null return (the user skipped the agent) is never retried. The retry happens inside the seat's own
+// thunk, so the barrier — and with it the devil's-advocate — waits for it, and the DA sees every seat
+// that completed. Whether the runtime puts the cause in the rejection is not documented: when it hands
+// over a message, one that reads like a usage limit, a refusal, a cancellation or an interruption is not retried (the
+// patterns below are a guess at wording no one has captured); with no message the retry is unconditional.
+// With checkpointing on, the second call reads the first call's partial file (same seat key), so it
+// continues from what the first call recorded and may report RESUME (stats.checkpoint.resumedSeats).
+// The codex seat (non-blocking, and a retry would pay for a second codex-call) and checkpoint-init are
+// not retried.
+const NO_RETRY_MESSAGE = /usage limit|session limit|limit reached|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your limit|cancell?ed|\babort|interrupt/i
+const retriedSeats = []
+function agentRetryOnce(prompt, opts) {
+  return agent(prompt, opts).catch((e) => {
+    const msg = e && typeof e.message === 'string' ? e.message : typeof e === 'string' ? e : ''
+    if (msg && NO_RETRY_MESSAGE.test(msg)) throw e
+    const entry = { seat: opts.label, recovered: false }
+    retriedSeats.push(entry)
+    return agent(prompt, opts).then((r) => {
+      entry.recovered = r != null
+      return r
+    })
+  })
+}
+
 log(CKPT ? `pai-ensemble: checkpoint → ${CKPT.display}` : 'pai-ensemble: checkpoint disabled (checkpoint:false)')
 phase('review')
 const reviewThunks = []
 for (const l of activeLenses) {
   for (let k = 0; k < replicas; k++) {
     reviewThunks.push(() =>
-      agent(reviewPrompt(profile, l, A, k, replicas, CKPT), {
+      agentRetryOnce(reviewPrompt(profile, l, A, k, replicas, CKPT), {
         schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA,
         label: reviewLabel(l, k, replicas),
         phase: 'review',
@@ -1282,7 +1311,7 @@ const reviewerResults = round1.filter((r) => r.lens !== 'codex')
 
 // Phase 2: devil's-advocate adversarially refutes the reviewers' judgments (also fail-aware).
 phase('adversarial')
-const da = await agent(daPrompt(profile, reviewerResults, A, CKPT), { schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA, label: 'devils-advocate', phase: 'adversarial', model: AGENT_MODEL })
+const da = await agentRetryOnce(daPrompt(profile, reviewerResults, A, CKPT), { schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA, label: 'devils-advocate', phase: 'adversarial', model: AGENT_MODEL })
   .then((r) => (r == null
     ? { findings: [], ok: false }                                                      // user-skipped DA → fail-closed
     : { findings: (r.findings || []).map((f) => ({ ...f, lens: 'devils-advocate' })), ok: true, resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
@@ -1328,6 +1357,7 @@ const stats = {
   agents: reviewThunks.length + (codexOn ? 1 : 0) + 1,
   replicas,
   reviewers: round1.map((r) => ({ lens: r.lens, ok: r.ok, count: (r.findings || []).length })),
+  retriedSeats, // #124
   daOk: da.ok,
   integrity: integrity.length,
   dispatchModel: AGENT_MODEL,
