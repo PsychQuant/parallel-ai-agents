@@ -58,7 +58,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 
 ### Phase 1：組 contextBlock
 
-把下列資訊寫進 `contextBlock` 交給 agent：
+把下列資訊寫進 `contextBlock` 交給各 reviewer lens（開 Codex 時也交給 Codex 席次）。devil's-advocate 收不到 `contextBlock`（#116），它只看各 reviewer 的 finding 標題、自己的 focus 與會議記錄本身，也拿不到逐字稿：
 
 1. **任務定性**：這是行政文件的事實查核，不是論文審查；重點不在文筆，在每條陳述是否站得住
 2. **佐證文件清單**：逐一列出絕對路徑並說明各是什麼，agent 才知道要 Read 什麼
