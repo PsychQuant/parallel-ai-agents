@@ -75,7 +75,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存。都沒有就不必提。
 
 ```javascript
-Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
+Workflow({ scriptPath: "<${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js 的絕對路徑>", args: {
   profile: "minutes",
   file: "<會議記錄絕對路徑>",
   srtFile: "<逐字稿絕對路徑>",

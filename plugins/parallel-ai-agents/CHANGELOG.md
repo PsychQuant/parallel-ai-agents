@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **engine 檔頭改正具名 workflow 的說法；`ensemble-minutes-review` 改以 `scriptPath` 交出 engine，與其他 skill 一致（#104）**。檔頭原本寫「Claude Code plugins cannot register a NAMED workflow」，但官方文件（Claude Code 的 workflows 文件 Distribute a workflow in a plugin 一節）寫明 plugin `workflows/` 裡的 workflow 會以 plugin 名稱註冊，所以這支 engine（`meta.name` 為 `pai-ensemble`）也能以 `parallel-ai-agents:pai-ensemble` 呼叫，minutes skill 原本以名字呼叫的範例並沒有壞。檔頭改成照文件寫；minutes skill 的派發範例改傳 `${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js` 的絕對路徑作 `scriptPath`，六個 skill 用同一種派發方式。要不要全部改用名字，留給維護者決定。新增 `test/skill-dispatch.bats`：每個提到 Workflow 的 skill 都以 `scriptPath` 傳 engine，檔頭不再有舊說法。
+
 ## [2.26.0] - 2026-11-02
 
 ### Added
