@@ -13,7 +13,7 @@ pai-ensemble 的每個席次（每個 lens reviewer、codex、devil's-advocate�
 | 再給 `checkpointRun` | 上面的目錄底下多一層 `run-<標籤>-<8 碼雜湊>/` |
 | `checkpoint: false` | 不存檔（只收布林值） |
 
-`dirKey` 是 `profile`、`file`、`diffFile`、`srtFile`、`contextBlock` 這五個所有席次共用的輸入，以 canonical JSON 計算的 FNV-1a 64（16 碼 hex）。其他參數不換目錄：只影響部分席次的（`daFocus`、`codexModel`、某個 lens 的 `priors`），以及影響所有席次但只改它們的鍵、不改它們讀的東西的 `agentModel`。它只用來辨認「是不是同一份東西」，不防偽造。
+`dirKey` 是 `profile`、`file`、`diffFile`、`srtFile`、`contextBlock`、`contextFile`（路徑，#117；沒給、`null` 與空字串都不算進去）這六個所有席次共用的輸入，以 canonical JSON 計算的 FNV-1a 64（16 碼 hex）。其他參數不換目錄：只影響部分席次的（`daFocus`、`codexModel`、某個 lens 的 `priors`），以及影響所有席次但只改它們的鍵、不改它們讀的東西的 `agentModel`。它只用來辨認「是不是同一份東西」，不防偽造。
 
 `checkpointRun` 給「同一組輸入、刻意獨立的多輪」用：`ensemble-academic-review` 的 mix 第 1 輪與第 3 輪 args 完全相同。不分開的話，第 1 輪中斷在一半的席次會把部分結果交給第 3 輪。標籤也要分開「不同次的審閱」：對同一份論文重新開一次獨立審閱時，若沿用 `round-1`，上一次中斷在一半的席次會被接續。所以 academic-review 的標籤帶一個審閱開始時決定、接回時沿用的識別碼。`ensemble-eval` 的 K 次 run 則各給一個 `checkpointDir`，效果相同。
 
@@ -43,7 +43,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 - devil's-advocate 的 prompt 含各 reviewer 的結果摘要，所以 reviewer 結論不同的新一輪，不會沿用上一輪 DA 針對舊結論做的反駁。
 - engine 升級改了內建 lens 或 DA 的指示文字，key 也跟著變。
 
-`artifactSha` 涵蓋席次讀的檔：`diffFile`、`file`（lens 與 DA 兩個都給時兩個都算；codex 席次只算它交給 codex-call 的那一個，有 `diffFile` 就是 `diffFile`），需要逐字稿的 lens 再加 `srtFile`。路徑先解析成實際的絕對路徑，連同內容一起雜湊：席次的工作目錄不算（先 `cd` 再跑讀檔器也接得回），相對路徑在另一個目錄解析成別的檔就不接回，symlink 改指也不接回。沒有 artifact 檔、只給 `contextBlock` 時，鍵只有 prompt（見已知限制）。artifact 是目錄時，雜湊每個項目的相對路徑與型態權限；檔案與 symlink 另加大小、修改時間與 symlink 目標。一般目錄（含根目錄）只算路徑與權限，不算修改時間：略過的目錄裡有變動時，上層目錄的修改時間會跟著變，算進去就讓略過失效。這是 metadata，不是內容：大小、修改時間或權限沒變的內容改動偵測不到。不算進去的有：checkpoint 目錄本身（放在被審目錄裡也不會讓自己的紀錄失效），以及固定一組依賴與快取目錄（`.git`、`node_modules`、`.build`、`.venv`、`venv`、`__pycache__`、`.tox`、`.mypy_cache`、`.pytest_cache`、`.gradle`、`DerivedData`）。略過是依目錄名稱，任何深度都算，同名的 symlink 也略過；呼叫端沒有辦法關掉或縮小這份清單。其餘項目（目錄、檔案、symlink）超過 20,000 個或讀不了時，讀檔器回 `DISABLED`：這個席次這一輪不存檔，先前的檔不動，席次自報的 `DISABLED` 讓它列在 `stats.checkpoint.disabledSeats`。
+`artifactSha` 涵蓋席次讀的檔：`diffFile`、`file`（lens 與 DA 兩個都給時兩個都算；codex 席次只算它交給 codex-call 的那一個，有 `diffFile` 就是 `diffFile`），需要逐字稿的 lens 再加 `srtFile`。給了 `contextFile`（#117）時，lens 與 DA 都把它算進去（DA 不讀它，但 context 變了 DA 也該重做，與 `contextBlock` 進 DA 的鍵同理）；codex 席次只在沒有 `diffFile`／`file`、`contextFile` 就是它交給 codex-call 的檔時才算。路徑先解析成實際的絕對路徑，連同內容一起雜湊：席次的工作目錄不算（先 `cd` 再跑讀檔器也接得回），相對路徑在另一個目錄解析成別的檔就不接回，symlink 改指也不接回。沒有 artifact 檔、只給 `contextBlock` 時，鍵只有 prompt（見已知限制）。artifact 是目錄時，雜湊每個項目的相對路徑與型態權限；檔案與 symlink 另加大小、修改時間與 symlink 目標。一般目錄（含根目錄）只算路徑與權限，不算修改時間：略過的目錄裡有變動時，上層目錄的修改時間會跟著變，算進去就讓略過失效。這是 metadata，不是內容：大小、修改時間或權限沒變的內容改動偵測不到。不算進去的有：checkpoint 目錄本身（放在被審目錄裡也不會讓自己的紀錄失效），以及固定一組依賴與快取目錄（`.git`、`node_modules`、`.build`、`.venv`、`venv`、`__pycache__`、`.tox`、`.mypy_cache`、`.pytest_cache`、`.gradle`、`DerivedData`）。略過是依目錄名稱，任何深度都算，同名的 symlink 也略過；呼叫端沒有辦法關掉或縮小這份清單。其餘項目（目錄、檔案、symlink）超過 20,000 個或讀不了時，讀檔器回 `DISABLED`：這個席次這一輪不存檔，先前的檔不動，席次自報的 `DISABLED` 讓它列在 `stats.checkpoint.disabledSeats`。
 
 這個雜湊只有跑讀檔器的席次用得到。由 journal 回答的席次不跑讀檔器，它們靠的是呼叫端寫在 `contextBlock` 第一行的 artifact 指紋（見「artifact 指紋」）。
 
@@ -106,6 +106,7 @@ engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿�
 ## 已知限制
 
 - **接回只看席次的 prompt 與 artifact 的內容（使用者 2026-11-02 接受）**。席次另外讀的東西不在雜湊裡：diff 模式下自己去讀的周邊程式碼、`contextBlock` 點名而沒有給指紋工具的參考檔（ensemble-eval 的 results.csv）。這些東西在 prompt 與 artifact 都不變時改了，接回的席次會沿用舊的紀錄。被審內容可能這樣變的呼叫端，要把參考檔也給指紋工具，或把 commit id、tree id 寫進 `contextBlock`，這樣它一變，所有席次的 key 就跟著變。
+- **`contextFile` 只有路徑進 args（#117）**：`args.json` 存的是路徑，不是內容。跑讀檔器的席次會發現 context 檔改過（它在 `artifactSha` 裡），由 journal 回答的席次不會。用 `contextFile` 的呼叫端照樣把 artifact 指紋寫在 `contextBlock` 第一行（兩者可以同時給），並把 context 檔列進指紋工具的輸入；接回時 context 檔要還在原處。
 - **args 很大時 init 的成本也大（使用者 2026-11-02 接受）**：init 席次要逐字抄出 base64 的 args，它的 prompt 約是 args 位元組數的 1.35 倍再加 4.1 KB。contextBlock 為 4 KB 時約 9.7 千字元，30 KB 約 4.5 萬，100 KB 約 13.9 萬（2026-10-20 實測）。
 - **每個席次的 prompt 變長**，大多是內嵌的讀檔器與紀錄命令（2026-11-02 實測，沒有 contextBlock：reviewer 879 → 13,621 字元，devil's-advocate 943 → 13,669，codex 3,643 → 13,988）。席次每記一筆就要輸出一次紀錄命令（1,680 字元，另加紀錄本身）。init 抄錯只會出 INFO，但輸出 token 已經付了。
 - **寫下 `done` 到結果進 journal 之間有一段空窗**：席次寫完 `done` 之後才回傳結果。session 若剛好在這中間中斷，接回時這個席次沒有快取可用，會重新派發；它看到自己的 `done`，就從頭做。結果仍然正確，但那一輪的工作白做。這段空窗是席次寫下 `done` 之後產生最終回傳（全部 finding）的時間，長度沒有量過，在高 effort 下可能是數十秒。2026-10-22 實際發生過一次：一個 lens 席次寫完 `done` 之後，最後一次模型請求失敗，這個呼叫在 journal 裡記為失敗。

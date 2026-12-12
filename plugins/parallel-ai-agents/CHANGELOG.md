@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`contextFile`：context 可以只給路徑（#117）**。比照 `diffFile`，engine 把路徑交給原本收 `contextBlock` 的席次（每個 reviewer lens、codex 的包裝席次），由它們用檔案工具讀，內容照舊當成 DATA，放在 `DATA_GUARD` 之後；devil's-advocate 照舊收不到。codex 沒有 `file`／`diffFile` 時，`contextFile` 以 `--prompt-file` 交給 codex-call；這時若也給了 `contextBlock`，codex-call 只收 `--prompt-file <contextFile>`，`contextBlock` 只進 codex 包裝席次的 prompt，不再成為 codex-call 的 positional prompt。`contextBlock` 與 `contextFile` 可以同時給，兩者都交付（區塊在前）：artifact 指紋那一行要留在 `contextBlock`，因為 args 只存 `contextFile` 的路徑。checkpoint：路徑進 `dirKey`，檔案的位元組進 lens 與 devil's-advocate 的 artifact 雜湊（codex 只在它是 codex-call 的 prompt 檔時），context 檔改了，跑讀檔器的席次不接回舊紀錄。比照 `diffFile`，engine 只看有沒有值、不檢查型別。沒給 `contextFile`（含 `null`、空字串）時，所有席次的 prompt 與 checkpoint 目錄逐字不變。協定見 `references/checkpoint-protocol.md`。
+
 ## [2.26.0] - 2026-11-02
 
 ### Added
