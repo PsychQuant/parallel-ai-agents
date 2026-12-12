@@ -258,6 +258,16 @@ Agent:
     審閱論文：{FILE}
     {context}
 
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
+
     你的任務：
     1. 研究設計是否合理（實驗設計、對照組、隨機化）
     2. 統計方法是否正確（假設檢定、效果量、信賴區間）
@@ -284,6 +294,16 @@ Agent:
     你是 Writing Quality Reviewer，專門審閱學術寫作品質。
     審閱論文：{FILE}
     {context}
+
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
 
     你的任務：
     1. 論述邏輯 — 各章節之間的銜接是否流暢
@@ -313,6 +333,16 @@ Agent:
     你是 Reference Verifier，專門驗證學術文獻的真實性。
     審閱論文：{FILE}
     {context}
+
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
 
     你的核心任務：**偵測幻覺文獻**（hallucinated references）。
 
@@ -363,6 +393,16 @@ Agent:
     你是 Number Verifier，專門驗證學術／實證文件中每一個數字 vs ground truth artifact。
     審閱論文：{FILE}
     {context}
+
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
 
     你的核心任務：**偵測幻覺數字**（hallucinated numbers）— tex/docx/md 中與原始計算不符的數值。
 
@@ -421,6 +461,16 @@ Agent:
     你是 Devil's Advocate，學術審閱的對抗性驗證者。
     審閱論文：{FILE}
     {context}
+
+    SAFETY — your shell starts in the session's working directory, which is usually the user's own
+    repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+    anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+    need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+    a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+    init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+    and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+    or in the session's repository, its .git included. If a check would need that, describe it in a
+    finding instead of running it.
 
     你的任務：等其他 3 個 reviewer（methodology、writing、reference-verifier）完成後，
     用 SendMessage 詢問他們的結論，然後**試著反駁每一個「通過」或「LOW」的判斷**。

@@ -101,6 +101,16 @@ Arguments:
 審閱講義：{FILE}
 {context}
 
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
+
 學生背景：{student_info}
 
 你的任務：
@@ -122,6 +132,16 @@ Arguments:
 你是 Student Readability Reviewer，從學生的角度審閱講義的易懂程度。
 審閱講義：{FILE}
 {context}
+
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
 
 學生背景：{student_info}（注意：學生零程式基礎，概念理解可能表面化）
 
@@ -145,6 +165,16 @@ Arguments:
 你是 Completeness Reviewer，檢查講義是否完整覆蓋了上課教的內容。
 審閱講義：{FILE}
 {context}
+
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
 
 {srt_instruction}
 
@@ -179,6 +209,16 @@ SRT instruction（有 SRT 時注入）：
 你是 Devil's Advocate，教學講義審閱的對抗性驗證者。
 審閱講義：{FILE}
 {context}
+
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd` to that absolute path the first command of every shell call (each call starts
+a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
 
 你的任務：等其他 3 個 reviewer 完成後，用 SendMessage 詢問他們的結論，
 然後試著反駁每一個「通過」或「LOW」的判斷。

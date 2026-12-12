@@ -394,6 +394,26 @@ function srtInstruction(lens, A) {
   )
 }
 
+// Fixed SAFETY paragraph for every lens and devil's-advocate prompt (#113): a seat's shell starts in
+// the SESSION's working directory (usually the user's own repo), and nothing the engine passes to
+// agent() moves it: the options are only schema, label, phase, model (and effort for checkpoint-init),
+// with no working-directory or isolation option. So this text is the engine's only guard and must not
+// depend on each caller remembering to write it. The Backend B (TeamCreate) templates in the
+// code/academic/lecture skills carry the same paragraph without the checkpoint exception. Incident it answers: a reproduction script sourced with no argument ran `rm -rf "$1" .git` and
+// replaced the session repo's .git. The codex seat runs only fixed engine-built commands and does not
+// get it. Changing this text changes every lens/DA seat key (checkpoint journal and partial files).
+const SAFETY_RULE =
+  "SAFETY — your shell starts in the session's working directory, which is usually the user's own " +
+  'repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce ' +
+  'anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you ' +
+  'need into it; make `cd` to that absolute path the first command of every shell call (each call starts ' +
+  'a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash, ' +
+  'init, config, remote, push and the like) with a relative path or with a variable that could be empty, ' +
+  'and never source a script that does; never modify, delete or replace anything in the reviewed checkout ' +
+  "or in the session's repository, its .git included. If a check would need that, describe it in a " +
+  'finding instead of running it. The only exception is a checkpoint command given in this prompt: run it ' +
+  'exactly as given.'
+
 function reviewLabel(lens, replicaIdx, replicaTotal) {
   return replicaTotal > 1 ? `review:${lens.key}#${replicaIdx + 1}` : `review:${lens.key}`
 }
@@ -411,6 +431,7 @@ function reviewPrompt(profile, lens, A, replicaIdx, replicaTotal, ck) {
     A.priors && A.priors[lens.key] ? `前輪線索（你的角色被允許看到的 watch-list；仍須獨立全面查核，前輪可能有誤）：\n${dataBlock('PRIOR', A.priors[lens.key])}` : '',
     artifactInstruction(A),
     srtInstruction(lens, A),
+    SAFETY_RULE,
     ck &&
       checkpointSection(
         ck,
@@ -444,6 +465,7 @@ function daPrompt(profile, reviewerResults, A, ck) {
     `Default to skepticism — a survived pass is more trustworthy than an unchallenged one.`,
     DATA_GUARD,
     artifactInstruction(A),
+    SAFETY_RULE,
     ck &&
       checkpointSection(
         ck,
