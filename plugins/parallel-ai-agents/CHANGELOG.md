@@ -55,6 +55,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   §7 的 `--_selftest-gc-age` 與「隱藏旗標同 uid 皆可達」各補一句指回 (5)。§6 仍為六項（lint D 不變）；
   不改任何行為、不宣稱防禦。
 
+### Tests
+
+- **契約 §6 第 (5) 項的「本工具從 meta 讀的欄位共十三個」改由 lint 核對（#71）**：這個數字與後面的欄位清單原本是
+  手動清點，`bin/codex-call` 多讀或少讀一個 meta 欄位時這一句會安靜地變成假的（上一條 #54 的條目寫「手動清點，
+  無 lint 守護」，自本條起不再成立）。`test/lint-contract-enumerations.sh` 新增檢查 F：從 `bin/codex-call` 機械
+  抽出全部 meta 讀取點，欄位名集合必須等於契約那一句列出的集合，句中的數字必須等於列出的個數。抽取從
+  `readMeta(…)` 的回傳值出發，跟著它走過 `let x = readMeta(…)`、`if let m = meta`、`meta.map { $0[…] }`、
+  以及把它當引數傳進去的本檔函式的參數，只收字面字串下標；註解與字串字面裡的字不算，`--detach` 組 meta 的
+  那個字典（寫入）不算；跟不下去的用法（非字面的 key、整個字典被走訪、傳給本檔以外的函式）報錯而不略過。
+  selftest 新增三個做壞的契約（少列一個欄位、多列一個、數字寫錯）與四個小的 Swift fixture（一個鎖住每種
+  讀取寫法的抽取結果，三個必須被拒絕），並改成要求每個 fixture 是被**自己那一項**檢查拒絕（舊的 a–d fixture
+  是加入那一句之前的契約副本，本來就會被 F 拒絕，只看「有沒有被拒絕」會讓它們變成空的）。新增
+  `--meta-reads [檔]` 只印抽出的欄位與行號。契約那一句的括號改寫為指向這項檢查，並註明 lint 守的只有清單與
+  個數、逐欄的效果仍是人寫的。不改 `bin/codex-call`。
+
 ## [2.23.0] - 2026-09-10
 
 ### Changed
