@@ -74,7 +74,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 實測三次。2026-10-20 以兩個探針 workflow 改過 args 再接回：第一個 prompt 改變的呼叫之後，所有呼叫都再跑。2026-10-21 一次驗證 run 的四個 lens 席次出錯後接回：排在它們之後、已經做完的 codex 重新派發，第二次的結果少了第一次報的一則 HIGH。2026-11-02 讀另一次驗證 run 的 journal：第一次執行時四個 lens 席次都以失敗結束（排在最前面的那一個已經寫了 `done`），codex 與 `checkpoint-init` 有結果；接回時 codex 與 init 以相同的快取鍵重新派發，codex 開了一個新的 codex-call（另一個 run id），三個沒做完的 lens 從檔案接回（列在 `stats.checkpoint.resumedSeats`），排在最前面的那個 lens 看到 `done` 從頭做。
 
-派發順序是各 lens、codex、`checkpoint-init`、devil's-advocate。init 的 prompt 帶著整份 args，所以排在 barrier 的最後；也因此任何 args 的改動都會讓 devil's-advocate 在接回時重跑。codex 排在 lens 之後，只改 codex 的參數時，lens 的快取照樣有效。這兩個安排只在「其餘呼叫上一次都有結果」時有用：任何一個 lens 上一次沒有結果，排在它之後的 codex 與 init 都會再跑。`checkpoint: false` 時沒有 init，派發順序維持 #103 之前的 codex 在前。派發順序只影響誰先開始：回傳結果一律排回 codex 在前，`stats.reviewers` 的順序與並列重複的 finding 的歸屬，與存檔開關無關。
+派發順序是各 lens、codex、`checkpoint-init`、devil's-advocate。（#137 之後 devil's-advocate 後面還有一個 `scratch-cleanup`，排在最後，不影響前面各呼叫的快取；見 `scratch-directory.md`。）init 的 prompt 帶著整份 args，所以排在 barrier 的最後；也因此任何 args 的改動都會讓 devil's-advocate 在接回時重跑。codex 排在 lens 之後，只改 codex 的參數時，lens 的快取照樣有效。這兩個安排只在「其餘呼叫上一次都有結果」時有用：任何一個 lens 上一次沒有結果，排在它之後的 codex 與 init 都會再跑。`checkpoint: false` 時沒有 init，派發順序維持 #103 之前的 codex 在前。派發順序只影響誰先開始：回傳結果一律排回 codex 在前，`stats.reviewers` 的順序與並列重複的 finding 的歸屬，與存檔開關無關。
 
 **由 journal 回答的席次不會重新檢查 artifact**：有快取的呼叫不跑讀檔器。中斷之後改了 artifact、再以存下的 args 接回時，這些席次保留舊版本的結論，再跑的席次看到 `artifact-changed` 改審新版本，合併的報告混了兩個版本，沒有任何訊號。engine 讀不到檔案，自己發現不了，所以由呼叫端處理：接回之前從目前的 artifact 重算指紋，和存下的 args 比對，不同就不接回（見呼叫端契約與「artifact 指紋」）。
 
@@ -90,6 +90,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 - 出現過 `RESUME` 的 run，結論有一部分建立在前一次中斷的紀錄上，不等於全新一輪的結論。哪些席次接回了，列在 `stats.checkpoint.resumedSeats`：接回時讀到至少一筆紀錄的席次（只有檔頭的檔印 `FRESH`，不算）。回 `DISABLED` 的席次列在 `stats.checkpoint.disabledSeats`，它們這一輪沒有存檔，中斷了也接不回。兩份清單都來自席次在回傳裡自報的 `checkpointState`，沒報的不計；`stats` 只有 run 跑完才有，中斷的 run 沒有這個訊號。本 plugin 的五個審閱 skill 在報告裡寫出這兩份清單非空的情形，以及 `argsSaved` 為 false 的情形。要全新一輪，就換 `checkpointRun` 或 `checkpointDir`。
 - `checkpoint` 只收 `true`／`false`；`"false"`、`0`、`null` 這類值在派發前 throw，不會被當成開啟。
 - 開啟 checkpoint 時，run 會多派一個 `checkpoint-init` 席次，不算在 `maxAgents` 與 `stats.agents` 裡，以 `stats.checkpoint.initDispatched` 表示。
+- 不論 checkpoint 開或關，run 結尾都多派一個 `scratch-cleanup` 席次清暫存目錄（#137），同樣不算在 `maxAgents` 與 `stats.agents` 裡，以 `stats.scratch.cleanupDispatched` 表示。
 
 ## artifact 指紋（呼叫端寫在 `contextBlock` 第一行）
 

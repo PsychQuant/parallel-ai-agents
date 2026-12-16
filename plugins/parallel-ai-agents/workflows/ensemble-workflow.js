@@ -38,7 +38,8 @@
  *   customLenses : [{ key, focus, needsSrt? }]        — caller-defined reviewer roles ("自由組合"); appended to the active set
  *   maxAgents    : integer                            — override the reviewer ceiling (default 16, hard-capped to 4..30):
  *                                                     lenses × replicas + codex + DA. With checkpointing on, one more
- *                                                     agent (checkpoint-init) is dispatched outside this ceiling.
+ *                                                     agent (checkpoint-init) is dispatched outside this ceiling, and
+ *                                                     every run ends with one scratch-cleanup agent (#137), also outside it.
  *   daFocus / codexInstructions / codexMaxTime        — override the profile defaults (used by profile:"custom")
  *   agentModel   : string                            — Claude model for every ensemble agent dispatch
  *                                                     ('sonnet'|'opus'|'haiku'|'fable'; #20, mirrors
@@ -98,6 +99,7 @@ export const meta = {
   phases: [
     { title: 'review', detail: 'distinct-lens reviewers (× replicas) + optional Codex, in parallel' },
     { title: 'adversarial', detail: "devil's-advocate refutes the reviewers' pass judgments" },
+    { title: 'cleanup', detail: "removes the run's scratch directory, also after a seat failed" },
     { title: 'merge', detail: 'dedup + severity-highest-wins; fail-closed on missing core lens' },
   ],
 }
@@ -144,7 +146,8 @@ const SEVERITY_RANK = { CRITICAL: 5, HIGH: 4, MEDIUM: 3, LOW: 2, INFO: 1 }
 // Hard ceiling on total agents per run, so the `replicas` knob can scale "大量 agents" without
 // unbounded cost. total = baseLenses × replicas + (codex?1:0) + 1 DA, clamped to this. With
 // checkpointing on (the default) one more agent, checkpoint-init, is dispatched on top and is not
-// counted here (stats.checkpoint.initDispatched).
+// counted here (stats.checkpoint.initDispatched). Every run that dispatches reviewers also ends with
+// one scratch-cleanup agent (#137), not counted here either (stats.scratch.cleanupDispatched).
 const MAX_AGENTS = 16
 
 // ── Per-skill profiles. Phase 1 ships `lecture`; `code` (Phase 2) and `academic` (Phase 3)
@@ -396,7 +399,7 @@ function srtInstruction(lens, A) {
 
 // Fixed SAFETY paragraph for every lens and devil's-advocate prompt (#113): a seat's shell starts in
 // the SESSION's working directory (usually the user's own repo), and nothing the engine passes to
-// agent() moves it: the options are only schema, label, phase, model (and effort for checkpoint-init),
+// agent() moves it: the options are only schema, label, phase, model (and effort for checkpoint-init and scratch-cleanup),
 // with no working-directory or isolation option. So this text is the engine's only guard and must not
 // depend on each caller remembering to write it. The Backend B (TeamCreate) templates in the
 // code/academic/lecture skills carry the same paragraph without the checkpoint exception. Incident it answers: a reproduction script sourced with no argument ran `rm -rf "$1" .git` and
@@ -413,6 +416,138 @@ const SAFETY_RULE =
   "or in the session's repository, its .git included. If a check would need that, describe it in a " +
   'finding instead of running it. The only exception is a checkpoint command given in this prompt: run it ' +
   'exactly as given.'
+
+// Fixed CLEANUP paragraph, right after SAFETY in every lens and devil's-advocate prompt (#137). SAFETY
+// sends a seat's experiments to a throwaway directory; nothing said the seat must remove it. Incident:
+// a security seat rebuilt a "realpath fails on an over-long path" defect in a self-named directory under
+// /tmp (six levels of 200-character names plus relative symlinks, canonical path over PATH_MAX) and
+// returned without deleting it. After a reboot the tree sat in the system's to-delete area, where the
+// cleaner (removefile on the full path) failed on every pass and Time Machine failed at its copy stage.
+// `rm -rf` by the seat itself does remove such a tree (it descends level by level). The Backend B
+// (TeamCreate) templates carry the same paragraph. Changing this text changes every lens/DA seat key.
+const CLEANUP_RULE =
+  'CLEANUP — whatever you create outside the reviewed checkout is yours to remove. A directory tree built ' +
+  'to reproduce a path-handling defect (a path longer than the system limit, very deep nesting, a symlink ' +
+  'loop and the like) is deleted with `rm -rf` on its absolute path as soon as the check that needed it ' +
+  'has run — in the same shell call or the very next one, never kept for later: a seat can be cut off at ' +
+  "any moment, and such a tree left in a temp directory has blocked the operating system's own temp " +
+  "cleaner and the user's backups. Before you return your findings, delete your whole throwaway directory " +
+  'the same way and confirm that it is gone. If something cannot be deleted, say so in a finding (severity ' +
+  'INFO) with its absolute path.'
+
+// ── Scratch directory (#137) ──
+// One place per run for the seats' throwaway files, named by the engine instead of by each agent:
+//   ${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<seat>
+// The script has no filesystem, so the directory is created, used and removed by commands assembled
+// here; like the checkpoint commands they are a pure function of args, so a resumed run re-issues
+// byte-identical prompts. <run> is DIR_KEY (+ checkpointDir, + checkpointRun) — what tells one
+// checkpoint directory from another — not the whole-args digest, so an args edit that does not reach a
+// seat (codexModel, another lens's priors) leaves that seat's prompt and its checkpoint untouched.
+// checkpointDir is part of it because ensemble-eval runs the same args K times, each with its own
+// checkpointDir: without it those runs would share one scratch directory and the first to finish
+// would remove what the others are still using. Under the system temp
+// directory, not under $HOME/.cache/pai-ensemble: the incident's tree did not block backups while it
+// was still in /tmp, and a tree left under $HOME would be in every backup at once.
+// The base directory must be a real directory owned by this user (0700): /tmp is shared, and the name
+// is predictable. Every path a command removes ends in engine-written components, so an empty or
+// relative TMPDIR, or a failing `id`, still cannot make it "/" or a relative path.
+// Known limits (references/scratch-directory.md): two runs over the same inputs at the same time share
+// <run> unless checkpointDir or checkpointRun tells them apart; a run killed as a whole dispatches no cleanup seat — the
+// next run's cleanup sweeps run directories untouched for more than a day; seats and the cleanup seat
+// must see the same TMPDIR.
+const SCRATCH_BASE_SH =
+  't="${TMPDIR:-/tmp}"; case "$t" in /*) ;; *) t=/tmp ;; esac\n' +
+  'b="${t%/}/pai-ensemble-scratch-$(id -u)"'
+const SCRATCH_UNLOCK_SH = (v) => `if [ -d "$${v}" ] && [ ! -L "$${v}" ]; then chmod -R u+rwx "$${v}" 2>/dev/null; fi`
+function scratchFor(dirKey, ckDir, runLabel) {
+  // [A-Za-z0-9._-] only (hex keys + fileTag), so it is safe inside the double-quoted paths below.
+  const run =
+    dirKey +
+    (typeof ckDir === 'string' && ckDir !== '' ? '.dir-' + fnv1a64Hex(ckDir.replace(/(.)\/+$/, '$1')).slice(0, 8) : '') +
+    (typeof runLabel === 'string' && runLabel !== '' ? '.run-' + fileTag(runLabel) : '')
+  return {
+    run,
+    display: '${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/' + run,
+    setup: (seat) =>
+      [
+        SCRATCH_BASE_SH + `; s="$b/${run}/${seat}"`,
+        'if mkdir -p -m 700 "$b" && [ -O "$b" ] && [ ! -L "$b" ] && chmod 700 "$b"; then',
+        '  ' + SCRATCH_UNLOCK_SH('s'),
+        '  rm -rf -- "$s"',
+        '  if mkdir -p "$s"; then echo "PAI_SCRATCH $s"; else echo "PAI_SCRATCH UNAVAILABLE"; fi',
+        'else',
+        '  echo "PAI_SCRATCH UNAVAILABLE"',
+        'fi',
+      ].join('\n'),
+    remove: (seat) =>
+      [
+        SCRATCH_BASE_SH + `; s="$b/${run}/${seat}"`,
+        'if [ -O "$b" ] && [ ! -L "$b" ]; then',
+        '  ' + SCRATCH_UNLOCK_SH('s'),
+        '  rm -rf -- "$s"',
+        'fi',
+        'if [ -e "$s" ] || [ -L "$s" ]; then echo "PAI_SCRATCH LEFT $s"; else echo "PAI_SCRATCH REMOVED"; fi',
+      ].join('\n'),
+    // The run's own directory, then run directories nobody has touched for more than a day (a run that
+    // was killed as a whole never reaches this seat). `-mtime +1`: more than 24 hours with BSD find
+    // (rounds up), 48 hours or more with GNU find (rounds down); `+0` would match everything on BSD.
+    sweep: () =>
+      [
+        SCRATCH_BASE_SH + `; r="$b/${run}"`,
+        'if [ -d "$b" ] && [ -O "$b" ] && [ ! -L "$b" ]; then',
+        '  ' + SCRATCH_UNLOCK_SH('r'),
+        '  rm -rf -- "$r"',
+        '  find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec chmod -R u+rwx {} + 2>/dev/null',
+        '  find "$b" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null',
+        '  rmdir "$b" 2>/dev/null',
+        'fi',
+        'if [ -e "$r" ] || [ -L "$r" ]; then echo "PAI_SCRATCH LEFT $r"; else echo "PAI_SCRATCH CLEAN"; fi',
+      ].join('\n'),
+  }
+}
+
+// The per-seat SCRATCH paragraph: where the throwaway directory of SAFETY / CLEANUP is in this run.
+function scratchSection(sc, label) {
+  const seat = fileTag(label)
+  return [
+    'SCRATCH — in this run the throwaway directory has a fixed place. Do not choose a name or a location ' +
+      'of your own and do not call `mktemp`. A seat that only reads files needs no such directory: then run ' +
+      'neither command below. When you first need to run or reproduce something, create the directory with ' +
+      'exactly this command (it also empties what an earlier, interrupted attempt of this seat left there):',
+    '```bash',
+    sc.setup(seat),
+    '```',
+    'It prints `PAI_SCRATCH <absolute path>`. Begin every later shell call with `cd <that path> || exit 1`, ' +
+      "so that nothing runs in the session's directory when the scratch directory is missing. If it prints " +
+      '`PAI_SCRATCH UNAVAILABLE`, fails, or prints no `PAI_SCRATCH` line, use `mktemp -d` instead and apply the ' +
+      'CLEANUP rule to that directory. If you created the scratch directory, run exactly this command before ' +
+      'you return your findings — every path in it ends in a name fixed by the engine and cannot be empty or ' +
+      'relative, so it is within the SAFETY rule. It prints `PAI_SCRATCH REMOVED` or `PAI_SCRATCH LEFT <path>`:',
+    '```bash',
+    sc.remove(seat),
+    '```',
+  ].join('\n')
+}
+
+// The scratch-cleanup seat (#137): dispatched once after the devil's-advocate, whether or not the seats
+// before it succeeded, because a seat that errored or was cut off cannot clean up after itself. Its
+// prompt carries no caller text — only engine-built names.
+function scratchCleanupPrompt(sc) {
+  return [
+    "You are the scratch-cleanup step of a parallel-ai-agents ensemble, not a reviewer. The review seats of this run kept their temporary files in the run's scratch directory, and a seat that failed or was cut off may have left some behind. Run this command exactly as given, once, and change nothing:",
+    '```bash',
+    sc.sweep(),
+    '```',
+    'It prints exactly one line. Return {"cleaned": true} if that line is `PAI_SCRATCH CLEAN`; otherwise return {"cleaned": false, "detail": "<that line, or the error if the command failed>"}. Do nothing else.',
+  ].join('\n')
+}
+
+const SCRATCH_SCHEMA = {
+  type: 'object',
+  required: ['cleaned'],
+  additionalProperties: false,
+  properties: { cleaned: { type: 'boolean' }, detail: { type: 'string' } },
+}
 
 function reviewLabel(lens, replicaIdx, replicaTotal) {
   return replicaTotal > 1 ? `review:${lens.key}#${replicaIdx + 1}` : `review:${lens.key}`
@@ -432,6 +567,8 @@ function reviewPrompt(profile, lens, A, replicaIdx, replicaTotal, ck) {
     artifactInstruction(A),
     srtInstruction(lens, A),
     SAFETY_RULE,
+    CLEANUP_RULE,
+    scratchSection(SCRATCH, reviewLabel(lens, replicaIdx, replicaTotal)),
     ck &&
       checkpointSection(
         ck,
@@ -466,6 +603,8 @@ function daPrompt(profile, reviewerResults, A, ck) {
     DATA_GUARD,
     artifactInstruction(A),
     SAFETY_RULE,
+    CLEANUP_RULE,
+    scratchSection(SCRATCH, 'devils-advocate'),
     ck &&
       checkpointSection(
         ck,
@@ -1141,6 +1280,8 @@ const ckStats = (initResult, resumedSeats = [], disabledSeats = []) =>
   CKPT
     ? { enabled: true, dir: CKPT.display, argsDigest: ARGS_DIGEST, argsFile: CKPT.argsName, initDispatched: !!initResult, argsSaved: !!(initResult && initResult.saved), resumedSeats, disabledSeats }
     : { enabled: false, argsDigest: ARGS_DIGEST }
+// #137: independent of checkpointing — the same directory whether it is on or off.
+const SCRATCH = scratchFor(DIR_KEY, A.checkpointDir, A.checkpointRun)
 
 // Guard an unknown profile. (The empty-lens case — including profile:"custom" which ships no
 // built-in lenses — is handled AFTER composition below, where division-by-zero / false-PASS would
@@ -1310,6 +1451,16 @@ const da = await agent(daPrompt(profile, reviewerResults, A, CKPT), { schema: CK
     : { findings: (r.findings || []).map((f) => ({ ...f, lens: 'devils-advocate' })), ok: true, resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
   .catch(() => ({ findings: [], ok: false }))
 
+// #137: remove the run's scratch directory. Every seat above catches its own error, so the flow gets
+// here whether or not they succeeded; a seat that errored or was cut off left its files for this step.
+// Last in dispatch order, so it never invalidates another call's journal entry. Not a reviewer: not
+// counted in stats.agents / maxAgents / integrity (stats.scratch.cleanupDispatched). A run killed as a
+// whole never reaches it — the next run's sweep covers that.
+phase('cleanup')
+const scratchResult = await agent(scratchCleanupPrompt(SCRATCH), { schema: SCRATCH_SCHEMA, label: 'scratch-cleanup', phase: 'cleanup', model: AGENT_MODEL, effort: 'low' })
+  .then((r) => (r == null ? { cleaned: false, detail: 'skipped' } : { cleaned: r.cleaned === true, detail: typeof r.detail === 'string' ? r.detail : '' }))
+  .catch(() => ({ cleaned: false, detail: 'errored' }))
+
 // Phase 3: merge + dedup (pure JS; no agent, no FS). FAIL-CLOSED — a core lens (every base lens
 // must have ≥1 ok replica) or the devil's-advocate that errored becomes a HIGH integrity finding,
 // so the verdict cannot be PASS with a core lens missing. A missing Codex lens is a non-blocking
@@ -1342,6 +1493,11 @@ if (initResult && !initResult.saved) {
   const seatsUnaffected = ['skipped', 'errored', 'missing'].includes(d) || /PAI_ARGS MISMATCH/.test(d)
   processNotes.push({ lens: 'checkpoint', severity: 'INFO', title: 'checkpoint: args.json not saved', file: null, body: `the checkpoint-init seat did not confirm ${CKPT.argsName} (${d || 'no detail'}); ` + (seatsUnaffected ? "the seats' partial results are still saved, but resuming this run needs the caller's own copy of the args." : "this may be the same fault that disables checkpointing for every seat (python3 missing, directory unusable), so check a seat's PAI_CHECKPOINT line before counting on partial results.") })
 }
+// #137: an unconfirmed cleanup is a process note too — the review is complete, but temporary files
+// may still be on disk, and the user is the only one who can remove them now.
+if (!scratchResult.cleaned) {
+  processNotes.push({ lens: 'scratch', severity: 'INFO', title: 'scratch: temporary files may remain', file: null, body: `the scratch-cleanup seat did not confirm that the run's scratch directory was removed (${scratchResult.detail || 'no detail'}). Seats keep their temporary files in ${SCRATCH.display}; if it still exists, delete it with rm -rf (the next ensemble run also removes run directories left untouched for more than a day).` })
+}
 
 const merged = mergeDedup([...round1.flatMap((r) => r.findings), ...da.findings, ...integrity, ...processNotes])
 const verdict = merged.some((f) => f.severity !== 'INFO') ? 'FINDINGS' : 'PASS'
@@ -1354,6 +1510,7 @@ const stats = {
   integrity: integrity.length,
   dispatchModel: AGENT_MODEL,
   lensProvenance,
+  scratch: { dir: SCRATCH.display, cleanupDispatched: true, cleaned: scratchResult.cleaned },
   checkpoint: ckStats(
     initResult,
     [...round1.filter((r) => r.resumed).map((r) => r.label), ...(da.resumed ? ['devils-advocate'] : [])],
