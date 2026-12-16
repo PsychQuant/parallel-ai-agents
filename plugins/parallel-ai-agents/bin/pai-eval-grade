@@ -14,8 +14,8 @@
 // 命中語意（detect，皆對「同一個 finding」的 title+body、不分大小寫）：
 //   match_any — 任一 pattern 以子字串出現；match_all — 全部 pattern 出現在同一 finding。
 //   兩者皆給 → 兩者皆須成立。expectLens 僅報表參考，不影響判定。
-//   integrity findings（lens did not complete）不算命中，但每 run 的 integrity 數會列出 —— 大量
-//   integrity 表示該 run 的 ensemble 本身壞掉，eval 結果不可信。
+//   integrity findings（某個 leg 沒跑完的紀錄，不是審閱 finding；判定規則見 isIntegrity）不算命中，
+//   但每 run 的 integrity 數會列出 —— 大量 integrity 表示該 run 的 ensemble 本身壞掉，eval 結果不可信。
 //
 // 退出碼：0 全部 defect 通過；1 有 defect 未達標（或 fix 未修乾淨）；2 用法/IO 錯誤。
 
@@ -47,7 +47,52 @@ function extractFindings(obj, path) {
   return arr
 }
 
-const isIntegrity = (f) => /did not complete|cross-model pass incomplete/i.test(String(f.title || ''))
+// integrity finding = harness 自己記下的「這個 leg 沒跑完」，不是任何 reviewer 的審閱結果。兩條規則，任一成立即是：
+//
+// 1. 不看 title（#74）：run 的 `stats` 說這個 finding 的 lens **沒有任何一個 replica 跑完**
+//    （`stats.reviewers` 裡該 lens 的每一筆都是 ok:false；devils-advocate 看 `stats.daOk === false`）。
+//    沒跑完的 lens 自己不會有 finding，所以掛在它名下的唯一一筆就是 harness 補上的 integrity 紀錄 ——
+//    harness 之後再怎麼改 title 的措辭（#27 就把 codex agent 死亡的 title 改過一次），這條都不受影響。
+//    ensemble-eval skill 存的是 Workflow 回傳的整個 `{findings, verdict, stats}`，所以平常走的是這條。
+// 2. 沒有 stats 可看（裸 findings array），或 stats 表達不了的那一種（codex-call 自己回報失敗：codex agent
+//    是 ok 的）：title **逐字等於** harness 產生的 title，且沒有 file（harness 的 integrity 紀錄一律 file:null；
+//    帶 file 的是真實審閱 finding，harness 也是這樣分的）。下表與 workflows/ensemble-workflow.js 一致，
+//    由 test/pai-eval-grade.test.mjs 拿**真的 harness 輸出**釘住 —— harness 改 title 而這裡沒跟上，測試會紅。
+//      `<lens> lens did not complete`       core lens 的所有 replica 都 errored／被 skip（<lens> 須等於 finding 的 lens）
+//      `devils-advocate did not complete`   對抗審閱沒跑完
+//      `cross-model agent did not complete` codex 的 wrapper agent 被 skip／errored（#27 起；之前與下一個共用 title）
+//      `cross-model pass incomplete`        codex-call 回報失敗（body 是它的輸出）
+//    以前這裡是子字串比對 /did not complete|cross-model pass incomplete/：新 title 只是剛好含有同一段字，
+//    而且 title 裡剛好有 "did not complete" 的**真實** finding（例如在講受試者沒完成追蹤）會被當成 integrity 丟掉。
+const INTEGRITY_TITLES = new Set(['devils-advocate did not complete', 'cross-model agent did not complete', 'cross-model pass incomplete'])
+const LENS_INTEGRITY_SUFFIX = ' lens did not complete'
+
+function deadLenses(stats) {
+  const dead = new Set()
+  if (!stats || typeof stats !== 'object') return dead
+  if (Array.isArray(stats.reviewers)) {
+    const anyOk = new Map()
+    for (const r of stats.reviewers) {
+      if (!r || typeof r.lens !== 'string') continue
+      anyOk.set(r.lens, Boolean(anyOk.get(r.lens)) || r.ok === true)
+    }
+    for (const [lens, ok] of anyOk) if (!ok) dead.add(lens)
+  }
+  if (stats.daOk === false) dead.add('devils-advocate')
+  return dead
+}
+
+function isIntegrity(f, dead) {
+  if (!f || typeof f !== 'object') return false
+  if (dead && typeof f.lens === 'string' && dead.has(f.lens)) return true
+  if (f.file) return false
+  const title = String(f.title == null ? '' : f.title).trim().toLowerCase()
+  if (INTEGRITY_TITLES.has(title)) return true
+  if (!title.endsWith(LENS_INTEGRITY_SUFFIX)) return false
+  const lens = title.slice(0, -LENS_INTEGRITY_SUFFIX.length)
+  if (!lens) return false
+  return typeof f.lens !== 'string' || !f.lens.trim() || f.lens.trim().toLowerCase() === lens
+}
 
 // defect 是否被「某一個 finding」命中
 function findingHits(finding, defect) {
@@ -65,9 +110,11 @@ function gradeDetect(manifest, runFiles, minHitsArg) {
   if (!runFiles.length) die('detect 需至少一個 findings.json', 2)
 
   const runs = runFiles.map((path) => {
-    const findings = extractFindings(readJSON(path), path).filter((f) => !isIntegrity(f))
-    const integrity = extractFindings(readJSON(path), path).filter(isIntegrity).length
-    return { path, findings, integrity }
+    const obj = readJSON(path)
+    const all = extractFindings(obj, path)
+    const dead = deadLenses(Array.isArray(obj) ? null : obj.stats)
+    const findings = all.filter((f) => !isIntegrity(f, dead))
+    return { path, findings, integrity: all.length - findings.length }
   })
   const K = runs.length
   const minHits = minHitsArg != null ? minHitsArg : Math.floor(K / 2) + 1
@@ -139,4 +186,4 @@ function main(argv) {
 if (require.main === module) {
   main(process.argv.slice(2))
 }
-module.exports = { findingHits, gradeDetect, gradeFix }
+module.exports = { findingHits, gradeDetect, gradeFix, isIntegrity, deadLenses }

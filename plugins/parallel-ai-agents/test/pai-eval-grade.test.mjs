@@ -4,8 +4,8 @@
 // 用合成 findings / manifest / 修正稿（temp 檔），透過 subprocess 跑真正的 bin/pai-eval-grade。
 
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
@@ -136,11 +136,117 @@ test('用法錯誤：未知 mode / 缺 manifest / 非法 JSON → exit 2', () =>
   assert.equal(run(['detect', '--manifest', bad, tmpJSON([])]).status, 2)
 })
 
+// ── #74：integrity 的判定不能只是「剛好」比對得到 harness 的 title ─────────────────
+// 這一段拿**真的 harness**（workflows/ensemble-workflow.js，載入方式同 ensemble-workflow.test.mjs：
+// 把 workflow script 的 body 包成 async 函式、注入 mock 的 agent）產生每一種「leg 沒跑完」的輸出，
+// 再餵給真的 bin/pai-eval-grade。harness 改了 title 而 grader 沒跟上，這裡會紅。
+const harnessSrc = readFileSync(join(__dirname, '..', 'workflows', 'ensemble-workflow.js'), 'utf8')
+  .replace(/^export const meta/m, 'const meta')
+const harnessFile = join(T, 'harness.mjs')
+writeFileSync(harnessFile, `export async function runEnsemble({ agent, parallel, pipeline, phase, log, args }) {\n${harnessSrc}\n}\n`)
+const { runEnsemble: rawRun } = await import(pathToFileURL(harnessFile).href)
+const noop = () => {}
+const ensemble = (args, agent) => rawRun({ agent, parallel: async (thunks) => Promise.all(thunks.map((f) => f())), pipeline: async () => [], phase: noop, log: noop, args })
+const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexCallPath: '/bin/codex-call' }
+// label → 'skip'（回 null）｜'throw'｜findings array；沒列到的 agent 回空 findings
+const scripted = (plan) => async (_p, o) => {
+  const what = plan[o && o.label]
+  if (what === 'skip') return null
+  if (what === 'throw') throw new Error('agent died: did not complete')
+  return { findings: Array.isArray(what) ? what : [] }
+}
+// 這份 manifest 的 pattern 故意就是 integrity 紀錄的 title／body 裡會出現的字：被當成一般 finding 的話一定命中
+const INTEGRITY_BAIT = tmpJSON({ defects: [{ id: 'bait', match_any: ['did not complete', 'incomplete', 'cross-model', 'errored', 'codex-call'] }] })
+const grade = (manifest, obj) => run(['detect', '--manifest', manifest, '--min-hits', '1', tmpJSON(obj)]).report
+
+const LEG_GAPS = [
+  // [說明, mock 計畫, harness 應產生的 title, lens]
+  ['core lens 被 skip', { 'review:security': 'skip' }, 'security lens did not complete', 'security'],
+  ['core lens errored', { 'review:correctness': 'throw' }, 'correctness lens did not complete', 'correctness'],
+  ['devils-advocate 被 skip', { 'devils-advocate': 'skip' }, 'devils-advocate did not complete', 'devils-advocate'],
+  ['codex agent 被 skip', { codex: 'skip' }, 'cross-model agent did not complete', 'codex'],
+  ['codex agent errored', { codex: 'throw' }, 'cross-model agent did not complete', 'codex'],
+  ['codex-call 回報失敗', { codex: [{ severity: 'INFO', title: 'cross-model pass incomplete', file: null, body: 'FAILED 2 HTTP 429 (exit code 2)\nerror: codex-call said no' }] }, 'cross-model pass incomplete', 'codex'],
+]
+
+test('#74 真的 harness 產生的每一種「leg 沒跑完」紀錄都被認成 integrity：整份輸出（有 stats）與裸 findings array（只剩 title）皆然', async () => {
+  for (const [what, plan, title, lens] of LEG_GAPS) {
+    const out = await ensemble(ARGS, scripted(plan))
+    const gap = out.findings.filter((f) => f.lens === lens)
+    assert.deepEqual(gap.map((f) => f.title), [title], `${what}：harness 的輸出不是預期的那一筆 —— title 改了的話，bin/pai-eval-grade 的 INTEGRITY_TITLES 要一起改`)
+    for (const [shape, input] of [['整份輸出', out], ['裸 array', out.findings]]) {
+      const report = grade(INTEGRITY_BAIT, input)
+      assert.equal(report.runs[0].integrity, 1, `${what}／${shape}：integrity 數不對`)
+      assert.equal(report.defects[0].hits, 0, `${what}／${shape}：integrity 紀錄被當成命中`)
+    }
+  }
+})
+
+test('#74 一次壞好幾個 leg：每一筆都列入 integrity，沒有一筆算命中', async () => {
+  const out = await ensemble(ARGS, scripted({ 'review:security': 'skip', 'devils-advocate': 'throw', codex: 'throw' }))
+  for (const input of [out, out.findings]) {
+    const report = grade(INTEGRITY_BAIT, input)
+    assert.equal(report.runs[0].integrity, 3)
+    assert.equal(report.runs[0].findings, 0)
+    assert.equal(report.defects[0].hits, 0)
+  }
+})
+
+test('#74 有 stats 時不依賴 title 的措辭：把沒跑完的 lens／DA／codex agent 的 title 換成別的字，仍是 integrity', async () => {
+  for (const [what, plan, title, lens] of LEG_GAPS.slice(0, 5)) {
+    const out = await ensemble(ARGS, scripted(plan))
+    const renamed = { ...out, findings: out.findings.map((f) => (f.title === title ? { ...f, title: `${lens}: reworded gap notice` } : f)) }
+    const report = grade(INTEGRITY_BAIT, renamed)
+    assert.equal(report.runs[0].integrity, 1, `${what}：title 改寫後就認不出來了（判定仍綁在 title 的字面上）`)
+    assert.equal(report.defects[0].hits, 0, `${what}：title 改寫後被當成命中`)
+  }
+})
+
+test('#74 title 裡剛好有 "did not complete" 的真實 finding 不是 integrity（有 stats／裸 array 皆然）', async () => {
+  const real = { severity: 'HIGH', title: '34 participants did not complete the follow-up (attrition unreported)', file: null, body: 'tanaka 2019 not found either' }
+  const out = await ensemble({ ...ARGS, codexEnabled: false }, scripted({ 'review:correctness': [real] }))
+  for (const input of [out, out.findings]) {
+    const report = grade(MANIFEST, input)
+    assert.equal(report.runs[0].integrity, 0, '真實 finding 被算成 integrity')
+    assert.deepEqual(report.defects.find((d) => d.id === 'ref').caughtBy, ['correctness'])
+  }
+})
+
+test('#74 逐字的 title 才算：措辭不同的、帶 file 的、lens 對不上的都是一般 finding（與 harness 的分法一致）', () => {
+  const G = (title, extra = {}) => ({ lens: 'codex', severity: 'HIGH', title, file: null, body: 'tanaka', ...extra })
+  const report = grade(MANIFEST, [
+    G('Cross-model pass incomplete: tanaka citation never checked'),                 // 以該片語開頭的真實 finding（harness 不捕獲）
+    G('cross-model pass incomplete', { file: 'paper.md' }),                           // 逐字，但帶 file → harness 當真實 finding
+    G('security lens did not complete', { lens: 'correctness' }),                     // lens 對不上 → 不是 harness 補的那一筆
+    G('the lens did not complete its sweep', { lens: 'optics' }),                     // 只是含有同一段字
+    G('Cross-Model Pass Incomplete '),                                                // 逐字（大小寫／前後空白不拘）→ integrity
+    G('optics lens did not complete', { lens: 'optics' }),                            // → integrity
+    G('devils-advocate did not complete', { lens: 'devils-advocate' }),               // → integrity
+  ])
+  assert.equal(report.runs[0].integrity, 3)
+  assert.equal(report.runs[0].findings, 4)
+  assert.equal(report.defects.find((d) => d.id === 'ref').hits, 1)
+})
+
+test('#74 replicas：同一個 lens 只要有一個 replica 跑完，它的 finding 就是真實 finding（stats 規則不過度排除）', async () => {
+  const real = { severity: 'HIGH', title: 'hallucinated reference', file: 'paper.md', body: 'tanaka 2019 not found' }
+  let n = 0
+  const agent = async (_p, o) => {
+    if (o && /^review:security#/.test(o.label)) { if (n++ === 0) return null; return { findings: [real] } }
+    return { findings: [] }
+  }
+  const out = await ensemble({ profile: 'code', file: '/x', codexEnabled: false, replicas: 2 }, agent)
+  assert.deepEqual(out.stats.reviewers.filter((r) => r.lens === 'security').map((r) => r.ok).sort(), [false, true])
+  const report = grade(MANIFEST, out)
+  assert.equal(report.runs[0].integrity, 0)
+  assert.deepEqual(report.defects.find((d) => d.id === 'ref').caughtBy, ['security'])
+})
+
 let pass = 0
 let fail = 0
 for (const t of tests) {
   try {
-    t.fn()
+    await t.fn()
     console.log(`ok - ${t.name}`)
     pass++
   } catch (e) {
