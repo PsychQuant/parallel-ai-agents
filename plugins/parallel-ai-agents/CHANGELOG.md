@@ -104,6 +104,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     **拿掉防護**：刪掉 pre-clamp 的代理對保護 → T3g 紅，integrity 路徑改成不帶 3／300 上限 → T24 紅（兩者在舊版
     測試下都是全綠）；T28 釘住 r2 已有的 `SENTINEL_RE` 行為（對 `5eab1e4` 是紅的）。
 
+- **codex leg 的失敗本文不再把本機使用者名稱與帳號資訊逐字帶進報表（#73）。** 失敗時轉述的 codex-call
+  stderr 尾段本身就含家目錄底下的絕對路徑（run 目錄 `~/.cache/codex-call/runs/<id>`、`--output`、
+  `--prompt-file`、`auth.json` 的讀取錯誤），後端的錯誤本文也可能帶帳號資訊；報表會貼到公開的 PR／issue，
+  而 #27 的遮罩只認憑證的形狀。engine 沒有檔案系統也沒有環境變數——問不到家目錄或使用者名稱是什麼——
+  所以 `boundExternalText()` 在憑證遮罩之後多一步**依形狀**的 `maskLocalIdentity()`：
+  - **家目錄路徑**：`/Users/` 或 `/home/` 後面那一段（使用者名稱）換成 `[REDACTED-USER]`，路徑其餘部分原樣
+    留著，所以還看得出是哪個檔案（`/Users/[REDACTED-USER]/.cache/codex-call/runs/<id>.done`）。前面有什麼都
+    不影響（`file://`、`/System/Volumes/Data`、`/var/home`），兩種分隔字元與 JSON 跳脫過的寫法都算
+    （`C:\Users\<name>\…`、`\/Users\/<name>\/…`）。名稱到下一個分隔字元、空白、引號、括號或 `:` 為止。
+    `~/…`、`$HOME/…`、佔位寫法 `/Users/<name>` 與不在家目錄底下的路徑（`/tmp`、`/var/folders`、`/usr`）不動。
+  - **信箱**：整個位址換成 `[REDACTED-EMAIL]`（ASCII local part＋帶句點的網域）；pre-clamp 把文字截斷時，
+    結尾被截成「local part＋半個網域」的也遮。
+  - **帳號識別**：key 名稱**包含** `account_id`／`user_id`／`org_id`／`organization`／`email`／`username`
+    （`_`、`-` 或直接相連皆可，大小寫不拘：`accountId`、`…-account-id` 標頭、`user_email`）的值，走跟憑證
+    同一套 key／value 遮罩（引號值、跳脫 JSON、未加引號、全數字），換成 `[REDACTED]`；內文裡沒有 key 的
+    `org-…`／`user-…` id（後面接 16 個以上、至少含一個數字的英數字元——`user-supplied`、`org-wide` 不算）
+    換成 `org-[REDACTED]`／`user-[REDACTED]`，前綴留著。
+  - **刻意不遮**：`plan_type`、request id、run id、HTTP 狀態、錯誤類型——這些是判斷「該重試還是該停手」要看的，
+    也不指出帳號是誰的。
+  - **不涵蓋**（依形狀遮罩的邊界）：不在上述路徑形狀裡的使用者名稱（單獨一個字、主機名稱）、含空白的家目錄
+    名稱（只遮到空白為止）、不在 `/Users`／`/home` 底下的家目錄（`/root`、自訂位置）、沒有 key 的 UUID、
+    家目錄**底下**的目錄名稱（刻意保留，否則看不出是哪個檔案）。URL 路徑裡剛好有 `/home/<x>` 或 `/Users/<x>`
+    的那一段也會被遮（過度遮罩、不會外洩）。
+  - 同一步也作用在受保護 finding 的 title 與 integrity 路徑（agent 本身 errored 時 runtime 的錯誤訊息）上。
+    Codex 的正常審閱 finding 仍原樣通過。
+  - regression：`test/ensemble-workflow.test.mjs` 新增 #73 的 T1–T7（含 T6b）：各種路徑形狀與 `(exit code N)`
+    不被吃掉、信箱、帳號 key 與內文 id、title 與 integrity 路徑、冪等、被 pre-clamp 截斷的信箱、對抗輸入下的
+    線性時間。對修正前的 engine 實跑：T1、T2、T3、T5、T6、T6b 是紅的；T4（一般診斷文字**逐字不變**）與 T7
+    （線性時間）在修正前就是綠的——它們是護欄，守的是這一步自己：把 id 規則放寬到不要求數字、或把路徑規則
+    擴到 `/usr`／`/tmp` → T4 紅；拿掉信箱規則開頭的 lookbehind → T7 紅。
+
 ## [2.23.0] - 2026-09-10
 
 ### Changed
