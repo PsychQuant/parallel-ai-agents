@@ -28,8 +28,14 @@ status 語意（對應 spec D5「缺席與損壞分開處理」）：
   unversioned  裝了 pai-lenses 卻沒有 semver 目錄（plugin.json 缺 version）→ 警告。
                「裝了但不可用」不是「沒裝」，不可靜默
   ambiguous    最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨
-               marketplace 同版本）→ 警告、本層略過。同 marketplace 內的打平先前由 readdir
-               順序決定、跨 marketplace 由 marketplace 名的字母序決定 —— 兩者都不是使用者的選擇（#56）
+               marketplace 同版本），**而且它們的 `lenses/` 不是逐檔位元組相同**（或無法比對）
+               → 警告、本層略過。同 marketplace 內的打平先前由 readdir 順序決定、跨 marketplace
+               由 marketplace 名的字母序決定 —— 兩者都不是使用者的選擇（#56）
+
+打平但內容相同（#78）：同序的幾份若 `lenses/` 正下方的檔案集合相同、每個檔位元組相同，載入哪一份
+結果都一樣 —— 取路徑序第一份、status 照常（`ok` 等）、**不警告**。比的是整個 `lenses/` 而不是當下這個
+`<profile>` 的那一個檔：否則同一組安裝對 `code` 是 ok、對 `academic` 是 ambiguous。證明不了相同
+（任一項是 symlink／目錄／特殊檔、`lenses/` 本身是 symlink、讀不到）一律當成不同 —— 維持 ambiguous。
 
 孤兒目錄：Claude Code 在版本目錄**不再被任何安裝引用**時（update 換版、uninstall）會在該目錄
 **正下方**寫一個 `.orphaned_at` 檔（內容是毫秒時間戳），約 7 天後才刪。它不是一個安裝，所以
@@ -46,9 +52,11 @@ version 是被選中的**實際目錄名**（含 prerelease／build 後綴），
 
 退出碼：0（含全部缺席）；2 用法錯。
 """
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -90,6 +98,8 @@ PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 # 64 遠高於任何 PROFILES key，也遠低於任何檔案系統的上限。
 PROFILE_MAX_LEN = 64
 ORPHAN_MARKER = ".orphaned_at"
+# `ambiguous` 補救文字的收斂條件補充（#78）：不必真的只剩一份，剩下的幾份內容相同就會直接載入。
+SAME_OK = "（或剩下的幾份 `lenses/` 逐檔相同 —— 那時不必再移除，會直接載入）"
 
 
 def version_key(v):
@@ -110,13 +120,81 @@ def version_key(v):
     return core + (0, tuple(ids))
 
 
+def lenses_fingerprint(pack_dir):
+    """→ ({檔名: sha256}, None)：`<pack_dir>/lenses/` 正下方每個檔的內容指紋；
+    證明不了內容 → (None, 理由)。
+
+    給打平時的「內容是否相同」判定用（#78）。collector 對任何 `<profile>` 只會讀
+    `lenses/<profile>.csv`，所以正下方的檔案集合就是這份 pack 能供給的全部內容。
+    刻意**不**依 profile 名的字元集過濾檔名：大小寫不敏感的檔案系統上 `Code.csv` 也會被
+    `code` 讀到，過濾等於替檔案系統猜語意；全部都比，寧可多判成不同。
+
+    fail-closed：`lenses/` 是 symlink 或不是目錄、任一項不是一般檔案（symlink、子目錄、FIFO…）、
+    任何 OSError（權限等）→ None。不跟著 symlink 去證明「其實相同」—— 那是讓 cache 外的檔案
+    參與決定載入哪一份。`lenses/` 不存在 → 空集合（這份 pack 什麼都不供給，也是一種可比的內容）。"""
+    lenses = pack_dir / "lenses"
+    try:
+        st = os.lstat(lenses)
+    except FileNotFoundError:
+        return {}, None
+    except OSError as e:
+        return None, f"{lenses}：{e.strerror or e}"
+    if not stat.S_ISDIR(st.st_mode):
+        return None, f"{lenses} 是 symlink 或不是目錄"
+    # O_NOFOLLOW：檢查與開檔之間被換成 symlink 也不跟；O_NONBLOCK：被換成 FIFO 也不會卡住。
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    prints = {}
+    try:
+        with os.scandir(lenses) as it:
+            entries = sorted(it, key=lambda entry: entry.name)
+        for entry in entries:
+            if not entry.is_file(follow_symlinks=False):
+                return None, f"{entry.path} 不是一般檔案（symlink、目錄或特殊檔）"
+            digest = hashlib.sha256()
+            fd = os.open(entry.path, flags)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None, f"{entry.path} 不是一般檔案（symlink、目錄或特殊檔）"
+                while True:
+                    chunk = os.read(fd, 1 << 16)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+            finally:
+                os.close(fd)
+            prints[entry.name] = digest.hexdigest()
+    except OSError as e:
+        return None, f"{e.filename or lenses}：{e.strerror or e}"
+    return prints, None
+
+
+def tied_content(tied):
+    """同序的版本目錄是否供給**相同**的內容 → (True, None)；否則 (False, 理由)。
+
+    相同 = 每一份的 `lenses_fingerprint` 都算得出來且彼此相等（檔名集合相同、逐檔位元組相同）。
+    部分相同（三份裡兩份相同）不算：還是有一份不同的在同一個最高版本上，挑誰仍然不是使用者的選擇。"""
+    first = None
+    for path in tied:
+        prints, why = lenses_fingerprint(path)
+        if prints is None:
+            return False, f"無法逐檔比對它們的 `lenses/`（{why}）"
+        if first is None:
+            first = prints
+        elif prints != first:
+            return False, "它們的 `lenses/` 內容不相同"
+    return True, None
+
+
 def find_pack_dir(cache_root, warnings):
     """回傳 (dir, version, status, detail)。跨 marketplace glob —— lens pack 註冊在哪個
     marketplace 是使用者端的事，不該寫死在這裡。略過某個目錄的理由 append 進 `warnings`。
 
     version 一律是**實際的目錄名**（#56），不是由比較 key 重組的字串。最高版本若有兩個以上
-    非孤兒目錄同序（只差 build metadata，或不同 marketplace 裝了同一版）→ status `ambiguous`、
-    detail 列出它們，本層略過 —— 挑哪一個不能交給 readdir 順序或 marketplace 名的字母序決定。
+    非孤兒目錄同序（只差 build metadata，或不同 marketplace 裝了同一版）：
+      - 它們的 `lenses/` 逐檔位元組相同（`tied_content`）→ 載入哪一份都一樣，取路徑序第一份、
+        status `ok`（#78）；
+      - 否則 → status `ambiguous`、detail 是 `(同序的目錄, 理由)`，本層略過 —— 內容不同時挑哪一個
+        不能交給 readdir 順序或 marketplace 名的字母序決定。
 
     帶 `.orphaned_at` 的版本目錄是 Claude Code 留著待刪的舊版，不是安裝 → 完全略過。
     以下目錄也略過、但**不靜默**（#56 verify R2）：
@@ -180,7 +258,9 @@ def find_pack_dir(cache_root, warnings):
         top = max(key for key, _ in candidates)
         winners = sorted(path for key, path in candidates if key == top)
         if len(winners) > 1:
-            return None, None, "ambiguous", winners
+            same, why = tied_content(winners)
+            if not same:
+                return None, None, "ambiguous", (winners, why)
         return winners[0], winners[0].name, "ok", None
     # 只剩孤兒 = Claude Code 已解除安裝、還沒清掉的殘留 → 沒裝（靜默）
     if orphan_seen and not live_seen and not skipped_seen:
@@ -192,8 +272,9 @@ def find_pack_dir(cache_root, warnings):
     return None, None, "absent", None
 
 
-def ambiguous_warning(tied):
-    """`ambiguous` 的警告文字。tied = 同序的非孤兒版本目錄（cache/<marketplace>/pai-lenses/<version>）。
+def ambiguous_warning(tied, why):
+    """`ambiguous` 的警告文字。tied = 同序的非孤兒版本目錄（cache/<marketplace>/pai-lenses/<version>）；
+    why = `tied_content` 給的理由（內容不相同／無法比對）。內容相同的打平不會走到這裡（#78）。
 
     補救要對任意份數成立（#56 verify R2）：先前「擇一執行 uninstall 只留一份即可」只在恰好兩份時對 ——
     三個 marketplace 同版本時照做還剩兩份；`alpha/1.0.0+a`、`alpha/1.0.0+b`、`beta/1.0.0` 時移除 beta
@@ -203,14 +284,14 @@ def ambiguous_warning(tied):
         groups.setdefault(p.parent.parent.name, []).append(p)
     markets = sorted(groups)
     head = (f"{PACK_PLUGIN} 的最高版本有 {len(tied)} 個已安裝目錄 semver 比較相等："
-            f"{', '.join(str(p) for p in tied)} —— 無法決定載入哪一個，本層已略過。"
+            f"{', '.join(str(p) for p in tied)}，而{why} —— 無法決定載入哪一個，本層已略過。"
             f"（帶 {ORPHAN_MARKER} 的舊版殘留目錄不計入，這幾個都不是殘留。）")
     scope_hint = ("只差 build metadata，多半是不同 scope（user／project／local 等）各裝了一份：到不需要的 scope "
                   "執行 `/plugin uninstall {plugin}@{m}`，或把各 scope 更新到同一版")
     if len(markets) == 1:
         m = markets[0]
         return (head + f"它們在同一個 marketplace（{m}）且"
-                + scope_hint.format(plugin=PACK_PLUGIN, m=m) + "，直到只剩一份。")
+                + scope_hint.format(plugin=PACK_PLUGIN, m=m) + "，直到只剩一份" + SAME_OK + "。")
     parts = "；".join(f"{m}：{len(groups[m])} 份（{', '.join(p.name for p in groups[m])}）" for m in markets)
     cmds = "、".join(f"`/plugin uninstall {PACK_PLUGIN}@{m}`" for m in markets)
     msg = (head + f"它們分屬 {len(markets)} 個 marketplace —— {parts}。"
@@ -219,7 +300,7 @@ def ambiguous_warning(tied):
     if multi:
         msg += (f"；若保留的 marketplace 內仍有多份（{', '.join(multi)}）：它們"
                 + scope_hint.format(plugin=PACK_PLUGIN, m="<該 marketplace>"))
-    return msg + "。重複上述步驟直到只剩一份。"
+    return msg + "。重複上述步驟直到只剩一份" + SAME_OK + "。"
 
 
 def parse_csv(path):
@@ -277,7 +358,7 @@ def main():
     pack_dir, pack_version, pack_status, detail = find_pack_dir(cache_root, warnings)
     pack_csv = pack_dir / "lenses" / f"{profile}.csv" if pack_dir else None
     if pack_status == "ambiguous":
-        warnings.append(ambiguous_warning(detail))
+        warnings.append(ambiguous_warning(*detail))
     elif pack_status == "unversioned" and detail == "skipped":
         warnings.append(
             f"{PACK_PLUGIN} 的非孤兒版本目錄全部被略過（理由見上方警告），沒有可載入的版本。本層已略過。"

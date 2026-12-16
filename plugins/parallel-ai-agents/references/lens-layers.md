@@ -126,14 +126,27 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 | `empty` | 檔案在、卻解析出 0 條（多半 header 打錯） | ✅ |
 | `corrupt` | 解析器非零退出 | ✅ |
 | `unversioned` | 裝了 `pai-lenses` 但無 semver 目錄（`plugin.json` 缺 `version`） | ✅ |
-| `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本）→ 本層略過（#56） | ✅ |
+| `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
 `empty` 與 `unversioned` 是刻意加的防安靜失敗：前者會讓一個存在的檔案什麼都不貢獻，
 後者會讓「裝了但定位不到」看起來像「沒裝」。
 `ambiguous` 則是不讓排序替使用者決定載入哪一份 pack（修法前：同 marketplace 內的打平由 readdir 順序決定，
 跨 marketplace 的打平固定取 marketplace 名字母序第一個）。警告會列出同序的目錄、依 marketplace 分組的份數與補救指令：
 選定要保留的 marketplace，對**其餘每一個**執行 `/plugin uninstall pai-lenses@<marketplace>`；保留的那個若仍有多份
-（只差 build metadata —— 多半是不同 scope 各裝一份），再到多餘的 scope 移除或更新到同一版，**直到只剩一份**。
+（只差 build metadata —— 多半是不同 scope 各裝一份），再到多餘的 scope 移除或更新到同一版，**直到只剩一份**
+（或剩下的幾份 `lenses/` 逐檔相同）。
+
+**打平但內容相同 → 直接載入，不是 `ambiguous`（#78）**：同序的幾份若 `lenses/` 正下方的檔案集合相同、每個檔位元組相同，
+載入哪一份結果都一樣，所以 collector 取**路徑序第一份**（`cache/<marketplace>/pai-lenses/<version>` 排序後的第一個），
+status 照常（`ok`；這個 profile 沒有 CSV 則是帶版本的 `absent`）、**不印警告**；`layers[].version`／`path` 回報的就是
+被選中的那一份（只差 build metadata 時，版本字串是那一份的實際目錄名）。規則：
+
+- 比的是**整個 `lenses/`**，不是當下這個 `<profile>` 的那一個檔 —— 否則同一組安裝對 `code` 是 `ok`、對 `academic` 是 `ambiguous`。
+- 要**全部**同序的目錄都相同才算；三份裡兩份相同、一份不同仍是 `ambiguous`。
+- 位元組相同才算（只差換行符號或欄位順序也算不同）。
+- **證明不了就當成不同**：`lenses/` 本身是 symlink、底下任一項是 symlink／子目錄／特殊檔、或讀不到（權限）→ 維持 `ambiguous`，
+  警告會寫「無法逐檔比對」與是哪一個路徑。不跟著 symlink 去證明「其實相同」。
+- 幾份的 `lenses/` 都是空的或都不存在，也算相同（都不供給任何 lens）。
 
 provenance 行的 pack 段（補充 §4 的模板，依 `layers[]` 裡 pack 那一列的 `version` 與 `status`）：
 
@@ -177,8 +190,13 @@ cache 裡只要有非孤兒的版本目錄就會被納入挑選，不論是否�
 最高 —— **這台機器上每一個專案**的 ensemble 審閱都會載入它的 reviewer 指令，而不只宣告它的那個 repo。在上述產品決定落地前，
 對來源不明的 marketplace 不要安裝 `pai-lenses`，並以報表的 provenance 行確認 pack 的版本是預期的那一份。
 
-改成讀 `~/.claude/plugins/installed_plugins.json` 的 `installPath`（依 scope 與啟用狀態挑出目前生效的那份）是否值得、
-以及跨 marketplace 同版本時要不要改成「內容相同就任取、不同才 `ambiguous`」，都是尚未做的產品決定。
+#78 列的兩個方向，目前的狀態：
+
+- 「打平時內容相同就挑一份」**已做**（見上方 §5）。它只處理**打平**；上面三個例子都是版本**不同**的情況，仍然成立。
+- 「讀 `~/.claude/plugins/installed_plugins.json`，只採用與目前專案 scope 相符、且啟用中的安裝」**尚未做，仍待決**。
+  它需要三件本 repo 目前沒有第一手依據的事：安裝紀錄檔的實際結構（每筆紀錄的欄位名、scope 的取值、專案路徑存在哪個欄位）、
+  「啟用中」怎麼從多個 settings 來源（使用者／專案／本機／受管）的 `enabledPlugins` 合併判定、以及 collector 執行時
+  「目前專案」該怎麼認定。猜錯的後果是兩面的：判鬆了照樣載入停用或別的專案的 pack，判緊了使用者裝好的 pack 被安靜丟掉。
 
 ## Lens pack 的 CSV 格式
 
