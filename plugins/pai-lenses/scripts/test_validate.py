@@ -2654,6 +2654,97 @@ class ValidateTest(unittest.TestCase):
         self.assertNotEqual(a, b, "PATH 上的 bash 換了版本，key 必須不同")
         self.assertIn("sh-runs=", M.tool_versions(), "`/bin/sh` 要記實際執行時自報的身分，不是 realpath")
 
+    # 會隨訊息語系換字的假工具（#118）：照 gettext 的順序決定語言——有效語系是 `LC_ALL`、`LC_MESSAGES`、`LANG` 裡第一個非空的；
+    # 有效語系不是 C／POSIX 時 `LANGUAGE` 優先。第一行在 zh_TW 下是翻譯過的字樣。
+    _LOCALE_FAKE = ('#!/bin/sh\n'
+                    'loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"\n'
+                    'case "$loc" in C|POSIX|"") lang=C ;; *) lang="${LANGUAGE:-$loc}" ;; esac\n'
+                    'case "$lang" in zh_TW*) echo "%(zh)s" ;; *) echo "%(en)s" ;; esac\n')
+    _LOCALE_VARS = ("LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE")
+
+    def _with_locale_fakes(self, body):
+        """在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，把四個語系變數交給 `body(setloc, td)`；結束時還原環境。"""
+        keep = {k: os.environ.get(k) for k in self._LOCALE_VARS + ("PATH",)}
+        with tempfile.TemporaryDirectory() as td:
+            for name, zh, en in (("bash", "GNU bash，版本 9.9.9(1)-release (fake-pc-none)", "GNU bash, version 9.9.9(1)-release (fake-pc-none)"),
+                                 ("python3", "Python 版本 9.9.9", "Python 9.9.9")):
+                f = pathlib.Path(td) / name
+                f.write_text(self._LOCALE_FAKE % {"zh": zh, "en": en}, encoding="utf-8"); f.chmod(0o755)
+
+            def setloc(**want):
+                for k in self._LOCALE_VARS:
+                    os.environ.pop(k, None)
+                os.environ.update(want)
+            try:
+                os.environ["PATH"] = td + os.pathsep + (keep["PATH"] or "")
+                return body(setloc, td)
+            finally:
+                for k, v in keep.items():
+                    if v is None: os.environ.pop(k, None)
+                    else: os.environ[k] = v
+
+    def test_mutation_cache_fingerprint_does_not_follow_the_message_locale(self):
+        """#118：指紋記 `bash --version` 第一行的原文，有翻譯檔的 bash（Homebrew 的 5.3）這一行隨訊息語系換字——同一台機器、同一棵樹、同一組工具，
+        `LANG=zh_TW.UTF-8` 的 shell 算出的 737 個鍵沒有一個在 `LANG=en_US.UTF-8` 量出來的快取裡，預設路徑變成沒有計畫的整輪重跑。
+        語系不改變任何驗證指令的判定，鍵就不該跟著變。用會隨語系換字的假 `bash`、假 `python3`（PATH 最前面）驗：五種語系設定算出的指紋逐字相同，
+        而且記下的是沒有翻譯的那一行。先確認假工具真的會隨語系換字——不會的話，下面的「相同」什麼都沒證明。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        settings = ({"LANG": "en_US.UTF-8"}, {"LANG": "zh_TW.UTF-8"}, {"LC_ALL": "zh_TW.UTF-8"},
+                    {"LANG": "en_US.UTF-8", "LC_MESSAGES": "zh_TW.UTF-8"}, {"LANG": "en_US.UTF-8", "LANGUAGE": "zh_TW:zh"})
+
+        def body(setloc, td):
+            raw, prints = [], []
+            for want in settings:
+                setloc(**want)
+                raw.append(subprocess.run([str(pathlib.Path(td) / "bash"), "--version"], capture_output=True, text=True).stdout.strip())
+                prints.append(M.tool_versions())
+            return raw, prints
+        raw, prints = self._with_locale_fakes(body)
+        self.assertEqual([("，版本" in r) for r in raw], [False, True, True, True, True], "假 bash 要真的隨語系換字，否則這條測試是空的：%r" % raw)
+        for want, fp in zip(settings[1:], prints[1:]):
+            self.assertEqual(fp, prints[0], "只有訊息語系不同（%r），指紋必須相同" % want)
+        lines = prints[0].split("\n")
+        self.assertTrue(any(l.endswith("/bash: GNU bash, version 9.9.9(1)-release (fake-pc-none)") for l in lines), "bash 要記沒有翻譯的那一行（含平台三元組）：%r" % lines)
+        self.assertTrue(any(l.startswith("python3=") and l.endswith("/python3 Python 9.9.9") for l in lines), "PATH 上的 python3 也要在固定語系下取版本：%r" % lines)
+
+    def test_mutation_cache_fingerprint_probes_all_run_under_the_c_locale(self):
+        """#118：上一條用假工具驗 PATH 上的 bash 與 python3；以絕對路徑探測的（`BASH_CANDIDATES`、`/usr/bin/python3`、`/bin/sh`）換不成假的。
+        這一條記下 `tool_versions()` 經 `subprocess.run` 起的每一個行程拿到的環境：帶 `--version` 的每一次都要是 `LC_ALL=C`、沒有 `LANGUAGE`
+        （GNU gettext 最先看它），其餘變數照呼叫者的環境（`PATH` 決定探測到哪一支，不能被清掉）。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        calls, real = [], M.subprocess.run
+
+        def spy(cmd, *a, **kw):
+            calls.append((list(cmd), kw.get("env")))
+            return real(cmd, *a, **kw)
+
+        def body(setloc, td):
+            setloc(LANG="zh_TW.UTF-8", LC_ALL="zh_TW.UTF-8", LANGUAGE="zh_TW:zh")
+            os.environ["PAI_PROBE_ENV_MARK"] = "kept"
+            M.subprocess.run = spy
+            try:
+                M.tool_versions()
+                after = {k: os.environ.get(k) for k in self._LOCALE_VARS}
+            finally:
+                M.subprocess.run = real
+                os.environ.pop("PAI_PROBE_ENV_MARK", None)
+            return os.environ["PATH"], after
+        path, after = self._with_locale_fakes(body)
+        self.assertEqual(after, {"LANG": "zh_TW.UTF-8", "LC_ALL": "zh_TW.UTF-8", "LC_MESSAGES": None, "LANGUAGE": "zh_TW:zh"}, "不得改動呼叫者自己的環境")
+        probes = [(cmd, env) for cmd, env in calls if "--version" in cmd]
+        # 這個環境至少有：PATH 上的 bash、PATH 上的 python3（兩支假的）；真的 `/bin/bash`、`/usr/bin/python3` 存在時另外各一次
+        self.assertGreaterEqual(len(probes), 2, "沒有攔到版本探測——這條測試的前提壞了：%r" % calls)
+        for cmd, env in probes:
+            self.assertIsNotNone(env, "%r 沿用呼叫者的環境，訊息語系沒有固定" % cmd)
+            self.assertEqual(env.get("LC_ALL"), "C", "%r 的 LC_ALL 要固定成 C" % cmd)
+            self.assertNotIn("LANGUAGE", env, "%r 的環境不得帶 LANGUAGE" % cmd)
+            self.assertEqual(env.get("PATH"), path, "%r 的 PATH 要照呼叫者的環境" % cmd)
+            self.assertEqual(env.get("PAI_PROBE_ENV_MARK"), "kept", "%r 的其餘環境變數要原樣保留" % cmd)
+        # `_probe_env` 不改傳進來的那一份
+        src = {"LANG": "zh_TW.UTF-8", "LANGUAGE": "zh_TW", "PATH": "/x"}
+        self.assertEqual(M._probe_env(src), {"LANG": "zh_TW.UTF-8", "LC_ALL": "C", "PATH": "/x"})
+        self.assertEqual(src, {"LANG": "zh_TW.UTF-8", "LANGUAGE": "zh_TW", "PATH": "/x"})
+
     def test_run_sh_stops_when_either_oracle_step_fails(self):
         """R39 verify 第 6 列（我在 R39 自己引入的回歸）：`if …; then python3 test/oracle.py && python3 test/oracle_selfcheck.py`
         ——`&&` 左邊的失敗不觸發 errexit，fixture 神諭紅了 run.sh 照樣往下走、最後回 0。抽出 run.sh 跑神諭的那個 `if` 區塊，

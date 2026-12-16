@@ -197,15 +197,27 @@ def _sandbox_exec_state(path="/usr/bin/sandbox-exec", timeout=20):
     return "usable" if r.returncode == 0 else "unusable"
 
 
+def _probe_env(environ=None):
+    """指紋的版本探測用的環境（#118）：呼叫者的環境，只把訊息語系固定成 C——`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它；語系是 C 時 gettext 本來就不看，
+    拿掉是不依賴這一條）。其餘變數原樣保留：`PATH` 決定探測到的是哪一支，不能動。記的仍是 `--version` 的第一行（含平台三元組），在 C 語系下它是沒有翻譯的原文
+    （#118 的紀錄裡，`LANG=en_US.UTF-8` 取到的那一行也是原文）。"""
+    env = dict(os.environ if environ is None else environ)
+    env["LC_ALL"] = "C"
+    env.pop("LANGUAGE", None)
+    return env
+
+
 def tool_versions():
     """執行環境的指紋——換了就不沿用。版本：python（跑本工具的）、PATH 上的 python3（驗證指令用的）、bash、PyYAML。
     環境（#33 verify R39 第 4 列）：神諭依 `/proc/self/fd` 是否存在改變 KNOWN_DISAGREE、`/bin/sh` 是 bash 還是 dash 會改變
     fixture 的外流、`ORACLE_LINT` 換掉整支 lint——而快取檔進了版控，會被帶到別台機器上。
     bash 記 BASH_CANDIDATES 與 PATH 上的每一支；`/bin/sh` 記內容雜湊與實際執行時自報的身分（macOS 的 `/bin/sh` 是轉接程式，
-    realpath 恆為 `/bin/sh`，看不出它轉到哪一個 shell——R41 verify 第 16 列）。"""
+    realpath 恆為 `/bin/sh`，看不出它轉到哪一個 shell——R41 verify 第 16 列）。
+    每一個探測都在固定的訊息語系下跑（`_probe_env`，#118）：有翻譯檔的 bash 的 `--version` 第一行會隨語系改變，同一台機器、同一組工具只換 `LANG`，每一個靶的鍵就都不同。"""
+    env = _probe_env()
     def run(cmd):
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout.strip().split("\n")[0]
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=20, env=env).stdout.strip().split("\n")[0]
         except (OSError, subprocess.SubprocessError):      # R62 H5（Codex #4）：逾時與執行失敗不讓整個指紋取得例外，記成 `missing`
             return "missing"
     v = [sys.version]
