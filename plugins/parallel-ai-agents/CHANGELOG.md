@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **三張直接呼叫 `/bin/dash` 的神諭探針在沒有 dash 的平台上改成「跳過」，`mutation_check.py` 把被跳過的項目說出來（#109）**。`oracle_selfcheck.py` 的第 89、98、100 項（`injection-transport-matrix.yml`、`injection-sentinel-dash-fd-only.yml`、`injection-5b5a46d-wins.yml`）以絕對路徑呼叫 `/bin/dash`，其中兩處經 `env -i`，`PATH` 補不了。沒有 dash 的 Linux（`/bin/sh` 是 bash 的發行版）上這三項判 ✗，訊息讀起來像神諭退步，其實只是少一個執行檔。
+  - **做法（issue 的實驗 B）**：三張探針加進 `REQUIRES`，需求是 `/bin/dash`；工具不在時那一項印「跳過」，不算通過也不算失敗，和四張 `sandbox-exec` 探針同一條路。跳過的那一行現在帶項次（`↷ 第 89 項 …：跳過（沒有 /bin/dash，或它在這裡跑不起來）`）。判斷抽成 `missing_tool(files, requires, usable)`，需求表與可用性檢查都可以注入，測試不必真的拿掉 dash。CI 的 Ubuntu 與 macOS 都有 `/bin/dash`，這三項在 CI 照常跑。
+  - **代價**：沒有 dash 的平台上第 89 項整項跳過，它的十二格裡只有兩格用 dash，其餘十格在那裡也不跑了。第四張用到 `/bin/dash` 的 `injection-named-shells-sandbox.yml`（第 114 項）原本就因為 `sandbox-exec` 列在 `REQUIRES`。
+  - **`mutation_check.py` 的標示**：`oracle-inverted` 守備單位的基準驗證就是這支 selfcheck。有項目被跳過時基準仍是綠的，只被那幾項殺掉的靶在那個平台上會存活，先前的輸出完全看不出來。現在前置檢查讀基準驗證的完整輸出，前置檢查之後與收尾摘要旁各印一次：哪個守備單位的第幾項被跳過、缺哪個工具、跳過不算通過、這些守備單位的結果不能與有那個工具的平台的結果互相比較。
+  - **兩個取的預設，待維護者裁決**：(1) 用 `REQUIRES` 跳過（實驗 B），沒有改寫探針讓它們在沒有 dash 時換別的 shell。(2) 基準驗證有項目被跳過的守備單位，這一輪新量到的結果**不寫進 `mutation-cache.json`**（同一個守備單位一律不寫，殺掉的也不寫）；鍵相同的既有條目照常沿用，別的守備單位照常寫。**這條規則對 `sandbox-exec` 也成立**：Ubuntu 上第 105、109、112、114 項一向被跳過，所以在 Ubuntu 上量的 `oracle-inverted`（162 靶）從此不進快取，先前是寫進去的（鍵裡有 `sandbox-exec=absent`，本來就不會被 macOS 沿用）。另一條路是把 `/bin/dash` 在不在記進環境指紋，代價是每一個靶的鍵都變一次。
+  - **沒有涵蓋的**：selfcheck 其他的「↷」行（不是 git 工作樹時的歷史重抽、沒有 git 時的真 git 案）不在這個標示裡；`git archive` 出來的樹與 `--jobs` 的 worker 副本本來就會印歷史重抽那一行。
+  - **測試**：`oracle_selfcheck.py --selftest-matcher` 加「缺工具跳過」8 案與三項結構檢查（`REQUIRES` 與第二份清單一致、探針目錄裡以絕對路徑呼叫 `/bin/dash` 或 `/usr/bin/sandbox-exec` 的檔都列在 `REQUIRES`、`main()` 經 `missing_tool` 並以 `SKIP_LINE` 印項次）。`test_validate.py` 加三條：前置檢查從完整輸出讀出被跳過的項目；一輪量測點名兩次而且那個守備單位的結果不進快取；把 `REQUIRES` 的 dash 需求指到不存在的路徑、跑真的 `main()` 迴圈（神諭以樁取代），三項恰好被跳過，`mutation_check` 讀得回項次。沒有這個改動時三條都不過。
+  - **合併後要重量的範圍**：`oracle_selfcheck.py` 是 `oracle`、`oracle-inverted`、`selfcheck-matcher`、`history-matcher` 四組的輸入，`mutation_check.py` 與 `test_validate.py` 是 `validate`、`neutralise`、`oracle-cookie` 三組的輸入：除了 `lint`（313 靶）以外的 424 靶都要重跑，範圍與 R70 那一次相同。**`mutation-cache.json` 這個改動沒有動，也沒有重新產生。**
+
 - **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
   - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。
   - **測試**：`test_validate.py` 加兩條。第一條在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，五種語系設定（`LANG`、`LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 各自指到 zh_TW）算出的指紋逐字相同，記下的是沒有翻譯的那一行；先確認假工具真的會換字。第二條記下 `tool_versions()` 起的每一個帶 `--version` 的行程拿到的環境（以絕對路徑探測的換不成假的）：`LC_ALL=C`、沒有 `LANGUAGE`、其餘變數原樣。沒有這個改動時兩條都紅。

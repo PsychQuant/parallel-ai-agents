@@ -2751,6 +2751,153 @@ class ValidateTest(unittest.TestCase):
                 if keep is None: os.environ.pop("ORACLE_LINT", None)
                 else: os.environ["ORACLE_LINT"] = keep
 
+    # ── #109：缺平台工具而跳過的項目 ──────────────────────────────────────────────────────────
+    _SKIP_89 = "↷ 第 89 項 注入傳輸矩陣：跳過（沒有 /bin/dash，或它在這裡跑不起來）"
+    _SKIP_98 = "↷ 第 98 項 哨兵只經 fd 的 dash 路徑：跳過（沒有 /bin/dash，或它在這裡跑不起來）"
+
+    def test_mutation_precheck_reports_items_skipped_for_a_missing_tool(self):
+        """#109：`oracle_selfcheck.py` 缺平台工具時把那一項印成「跳過」、rc 仍是 0，基準驗證是綠的——`mutation_check` 先前完全看不到這件事。
+        `precheck_suites` 收到 `skipped` dict 時要把每個守備單位被跳過的項目填進去；讀的是**完整** stdout（跳過的那幾行在輸出中段，後面還有幾千字），
+        不是回傳給呼叫者的 2000 字尾巴。同一條指令的兩個守備單位都要列到；沒有跳過的不出現；回傳值（紅的清單）不變。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            log = td / "calls.log"
+            skip = td / "skip.sh"
+            skip.write_text('#!/bin/sh\necho x >> "%s"\necho "✓ 第一項：rc=0"\necho "%s"\necho "%s"\ni=0; while [ $i -lt 120 ]; do echo "✓ 後面的項目 $i：rc=1（期待 1）、一段夠長的說明文字出現"; i=$((i+1)); done\n'
+                            'echo "（2 項因為缺少平台工具而跳過——不算通過；\\`REQUIRES\\` 列出哪些）"\nexit 0\n' % (log, self._SKIP_89, self._SKIP_98))
+            skip.chmod(0o755)
+            plain = td / "plain.sh"; plain.write_text('#!/bin/sh\necho "↷ 歷史重抽：跳過（這裡不是 git 工作樹）"\necho "一行提到 跳過（沒有 的說明，但不是那個格式"\nexit 0\n'); plain.chmod(0o755)
+            f = td / "a.py"; f.write_text("a\n")
+            suites = {"oracle-inverted": (f, lambda: [str(skip)], td), "同一條指令": (f, lambda: [str(skip)], td), "validate": (f, lambda: [str(plain)], td)}
+            skipped = {}
+            self.assertEqual(M.precheck_suites(suites, skipped), [], "跳過不是紅：回傳的失敗清單不變")
+            want = [(89, "注入傳輸矩陣", "/bin/dash"), (98, "哨兵只經 fd 的 dash 路徑", "/bin/dash")]
+            self.assertEqual(skipped, {"oracle-inverted": want, "同一條指令": want},
+                             "被跳過的項目要逐個守備單位列出（項次、說明、缺的工具）；別種『↷』行（例如歷史重抽）與沒有跳過的守備單位不算")
+            self.assertEqual(log.read_text().split(), ["x"], "同指令仍然只跑一次")
+            self.assertEqual(M.precheck_suites(suites), [], "不給 skipped 時照舊（既有呼叫者）")
+            self.assertEqual(M.skipped_items("沒有跳過的輸出\n✓ 一項\n"), [])
+            self.assertEqual(M.skip_notice({}), [], "沒有跳過就沒有告示")
+            notice = "\n".join(M.skip_notice({"oracle-inverted": want}, {"validate"}, {"oracle-inverted": 3}))
+            for piece in ("守備單位 `oracle-inverted`（這一輪沒有選到它的靶）：第 89、98 項被跳過，缺 /bin/dash", "第 98 項（缺 /bin/dash）：哨兵只經 fd 的 dash 路徑",
+                          "跳過不算通過", "不能**與有這些工具的平台的結果互相比較", "不寫進快取檔", "`oracle-inverted` 3 筆"):
+                self.assertIn(piece, notice)
+
+    def _two_suite_harness(self, td):
+        """#109 的樁：兩個守備單位各一個靶。`oracle-inverted` 的驗證指令在 `td/no-dash` 存在時印兩行「跳過」（rc 不變）；那個旗標檔不在任何鍵裡，
+        與真實情況相同（指紋沒有記 `/bin/dash` 在不在）。"""
+        import contextlib, io
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        (td / "t.py").write_text("x = 1\n"); (td / "u.py").write_text("y = 1\n")
+        chk = td / "chk.sh"; chk.write_text('#!/bin/sh\ngrep -q MUT "%s" && exit 1\nexit 0\n' % (td / "t.py")); chk.chmod(0o755)
+        chk2 = td / "chk2.sh"
+        chk2.write_text('#!/bin/sh\nif [ -f "%s" ]; then echo "%s"; echo "%s"; fi\ngrep -q MUT "%s" && { echo "✗ 第 3 項"; exit 1; }\nexit 0\n' % (td / "no-dash", self._SKIP_89, self._SKIP_98, td / "u.py"))
+        chk2.chmod(0o755)
+        suites = {"validate": (td / "t.py", lambda: [str(chk)], td), "oracle-inverted": (td / "u.py", lambda: [str(chk2)], td)}
+        muts = [("靶一", "x = 1", "x = 'MUT'"), ("靶二", "y = 1", "y = 'MUT'", "oracle-inverted")]
+        cache = td / "cache.json"
+        def run(*extra):
+            keep = (M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv)
+            buf = io.StringIO()
+            try:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS = suites, muts, {"validate": [(td, ["chk.sh"])], "oracle-inverted": [(td, ["chk2.sh"])]}
+                sys.argv = ["mutation_check.py", "--cache", str(cache), *extra]
+                with contextlib.redirect_stdout(buf):
+                    rc = M.main()
+            finally:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv = keep
+            return rc, buf.getvalue()
+        return M, run, cache
+
+    def test_mutation_run_names_skipped_items_and_keeps_their_results_out_of_the_cache(self):
+        """#109：守備單位的基準驗證有項目因為缺平台工具被跳過時，一輪量測要（一）在輸出裡點名是哪個守備單位的第幾項、缺哪個工具，並說明結果不能與有那個工具的平台比較——
+        前置檢查之後印一次、收尾再印一次；（二）那個守備單位這一輪新量到的結果**不寫進快取檔**（別的守備單位照常寫）。鍵相同的既有條目照常沿用，檔案不因此被改寫。"""
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            M, run, cache = self._two_suite_harness(td)
+            (td / "no-dash").write_text("")
+            rc, out = run()
+            self.assertEqual(rc, 0, out); self.assertIn("殺掉 2", out)
+            head = "守備單位 `oracle-inverted`：第 89、98 項被跳過，缺 /bin/dash"
+            self.assertEqual(out.count(head), 2, "告示要印兩次：前置檢查之後、收尾摘要旁（輸出：%s）" % out)
+            self.assertLess(out.index(head), out.index("殺掉 靶一") if "殺掉 靶一" in out else out.index("靶一"), "第一次要在跑靶之前")
+            self.assertGreater(out.rindex(head), out.index("快取：沿用"), "第二次要在收尾摘要之後")
+            for piece in ("跳過不算通過", "不能**與有這些工具的平台的結果互相比較", "不寫進快取檔", "沒有寫進快取檔的結果：`oracle-inverted` 1 筆"):
+                self.assertIn(piece, out)
+            self.assertNotIn("`validate`", out.split("⚠ 缺少平台工具", 1)[1].split("\n  這些守備單位", 1)[0], "沒有跳過的守備單位不點名")
+            stored = json.loads(cache.read_text())["results"]
+            self.assertEqual(len(stored), 1, "只有沒被跳過的守備單位的結果進快取（%r）" % stored)
+            rc, out = run()
+            self.assertIn("快取：沿用 1 靶、重跑 1 靶", out, "被跳過的守備單位的靶沒有進快取，下一輪重跑")
+            self.assertEqual(len(json.loads(cache.read_text())["results"]), 1)
+            # --only 只選到被跳過的守備單位的靶：新結果全部沒寫，快取檔一個位元組都不動
+            before = cache.read_bytes()
+            rc, out = run("--only", "1")
+            self.assertEqual(rc, 0, out); self.assertIn("RESULT\t1\tkilled", out); self.assertEqual(out.count(head), 2)
+            self.assertEqual(cache.read_bytes(), before)
+            # --no-cache 也一樣不寫那個守備單位
+            rc, out = run("--no-cache")
+            self.assertEqual(len(json.loads(cache.read_text())["results"]), 1); self.assertEqual(out.count(head), 2)
+            # 工具有了（不再跳過）：沒有告示，兩個守備單位都進快取
+            (td / "no-dash").unlink()
+            rc, out = run()
+            self.assertEqual(rc, 0, out); self.assertNotIn("缺少平台工具", out); self.assertNotIn("被跳過", out)
+            self.assertEqual(len(json.loads(cache.read_text())["results"]), 2)
+            # 工具又沒了：鍵相同的既有條目照常沿用（讀的行為不變），告示照印，檔案不被改寫
+            (td / "no-dash").write_text("")
+            before = cache.read_bytes()
+            rc, out = run()
+            self.assertIn("快取：沿用 2 靶、重跑 0 靶", out); self.assertEqual(out.count(head), 2)
+            self.assertNotIn("沒有寫進快取檔的結果", out, "這一輪沒有新結果被擋下，不印那一行")
+            self.assertEqual(cache.read_bytes(), before)
+            # 選到的靶都不屬於被跳過的守備單位：仍然點名，並標明這一輪沒有選到它的靶
+            rc, out = run("--only", "0")
+            self.assertIn("守備單位 `oracle-inverted`（這一輪沒有選到它的靶）：第 89、98 項被跳過", out)
+
+    def test_mutation_skip_line_matches_what_oracle_selfcheck_prints(self):
+        """#109：`mutation_check.SKIP_RE` 讀的是 `oracle_selfcheck.py` 的 `main()` 印的那一行，兩邊各寫一份字樣，這條把它們接起來。
+        這台機器有 `/bin/dash`，所以不拿掉 dash，而是把 `REQUIRES` 裡 dash 的需求指到一個不存在的路徑（真的 `tool_usable`、真的 `main()` 迴圈），
+        神諭本身以樁取代（`run_check` 被呼叫就記下是哪些探針）：三張 dash 探針所屬的項目恰好被跳過、沒有被執行，而且 `SKIP_RE` 讀回的項次與工具正確。
+        同時釘住 `REQUIRES` 列著那三張探針——拿掉任一張，那一項在沒有 dash 的平台上會判紅而不是跳過。"""
+        import json
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        driver = r"""
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import oracle_selfcheck as S
+dash = sorted(n for n, t in S.REQUIRES.items() if t == "/bin/dash")
+S.REQUIRES = {n: ("/nonexistent-for-test/dash" if t == "/bin/dash" else "/nonexistent-for-test/other") for n, t in S.REQUIRES.items()}
+ran = []
+def fake_run_check(extra, files, mut):
+    ran.extend(pathlib.Path(f).name for f in files)
+    return None, "測試樁：不跑神諭"
+S.run_check = fake_run_check
+for name in ("matcher_problems", "sentinel_manifest_problems_real", "xrun_probe_problems_real", "payload_history_problems_real", "target_fulfillment_problems_real"):
+    setattr(S, name, lambda: [])
+S.doc_count_mismatch = lambda: None
+sys.argv = ["oracle_selfcheck.py"]
+rc = S.main()
+items = {n: [i for i, c in enumerate(S.CHECKS, 1) if any(pathlib.Path(f).name == n for f in c[2])] for n in dash}
+print("JSON " + json.dumps({"rc": rc, "dash": dash, "items": items, "ran": sorted(set(ran)), "total": len(S.CHECKS)}))
+"""
+        r = subprocess.run([sys.executable, "-c", driver, str(M.SELFCHECK.parent)], capture_output=True, text=True, timeout=300)
+        self.assertTrue(r.stdout.strip(), r.stderr)
+        info = json.loads(r.stdout.strip().splitlines()[-1].split("JSON ", 1)[1])
+        self.assertEqual(info["dash"], ["injection-5b5a46d-wins.yml", "injection-sentinel-dash-fd-only.yml", "injection-transport-matrix.yml"],
+                         "REQUIRES 要列著這三張以絕對路徑呼叫 /bin/dash 的探針")
+        dash_items = sorted(i for v in info["items"].values() for i in v)
+        self.assertEqual(dash_items, [89, 98, 100], "三張 dash 探針各屬於一項（項次改了的話，REQUIRES 旁的註解與 CHANGELOG 的項次也要改）")
+        got = M.skipped_items(r.stdout)
+        self.assertEqual([(n, t) for n, _w, t in got if t == "/nonexistent-for-test/dash"], [(n, "/nonexistent-for-test/dash") for n in dash_items],
+                         "SKIP_RE 要從 oracle_selfcheck 真正印出的行讀回項次與缺的工具（輸出：%s）" % r.stdout[-1500:])
+        self.assertTrue(all(what for _n, what, _t in got), "每一項的說明都讀得到")
+        self.assertEqual(sorted(set(info["ran"]) & set(info["dash"])), [], "被跳過的項目不能被執行")
+        self.assertIn("（%d 項因為缺少平台工具而跳過" % len(got), r.stdout, "SKIP_RE 讀到的項數與 oracle_selfcheck 自己數的相同")
+        self.assertEqual(info["rc"], 1, "其餘項目由樁回報失敗，rc=1（證明迴圈真的跑過沒被跳過的項目）")
+        self.assertGreater(len(set(info["ran"])), 50)
+
     def test_sandbox_exec_state_distinguishes_five_states(self):
         """R62 Codex 預審 LOW：`_sandbox_exec_state` 的五個狀態各有直接的單元測試（前一版只驗『指紋裡有一行以 `sandbox-exec=` 開頭』，狀態對不對沒人看）。
         用假的 `sandbox-exec`（一支 shell 腳本）：不存在→`absent`；跑得起來（rc=0）→`usable`；跑了但失敗（rc≠0）→`unusable`；跑得比逾時久→`timeout`；存在但不可執行（`OSError`）→`error`。
