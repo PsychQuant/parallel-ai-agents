@@ -1,0 +1,9 @@
+# 大寫 hex：慣例是小寫，Dependabot 寫出來的也是小寫；不一致就拒絕。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@0123456789ABCDEF0123456789ABCDEF01234567 # v4.1.0

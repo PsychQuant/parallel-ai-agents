@@ -1,0 +1,10 @@
+# 同一個 step 兩個 `uses:`（兩個都釘對了，仍然不接受：哪一個生效不猜）。
+# EXPECT: red RULE[shape]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@0123456789abcdef0123456789abcdef01234567 # v4.1.0
+        uses: actions/setup-python@0123456789abcdef0123456789abcdef01234567 # v5.3.0

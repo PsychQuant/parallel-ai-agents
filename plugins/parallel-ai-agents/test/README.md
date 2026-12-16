@@ -31,6 +31,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `lint-bats.sh` | 護欄：bats 檔內不得有裸 `!` 斷言（errexit 不觸發，斷言變 no-op；round 6 RC11）。`--selftest` 對 `fixtures/lint-bats-bad.bats` 必須拒絕 |
 | `lint-changelog-counts.sh` | 護欄：CHANGELOG 每個「N 個 case（`grep -c "^@test" <file>`）」／「N 條（`grep -c …`）」／「N 個（`grep -c …`）」宣稱（三種形式，封閉列舉），N 必須等於那條命令此刻的輸出（RC13 第五度復發後機械化，#37 round 10；#33 verify R13/R14 加後兩種）。指向 sibling plugin 的 `../` 路徑在非 monorepo 佈局缺席時跳過並註明。`--selftest` 對 `fixtures/changelog-count-bad.md` 拒絕、對 `fixtures/changelog-count-sibling-absent.md` 接受、對 `changelog-count-sibling-file-missing.md`（sibling 目錄在、檔不在）拒絕（該斷言只在 monorepo 佈局跑）|
 | `lint-ci-log-filter.sh` | 護欄：`.github/workflows/*.yml`／`*.yaml`（全部 workflow）每一個 `run:` step 都必須經 `../pai-lenses/scripts/neutralise.py`（**`run:` 區塊之內的 pipeline 位置**）或帶 `# LOG-FILTER:` 註解明示不過濾與理由。**R18 起是白名單解析器**：只認明確列出的結構（plain key、block 清單、block scalar），其餘一律 fail-loud——三輪的黑名單特例都被新的合法 YAML 寫法穿過（去重後 7 個根因）。`--selftest` 對 `fixtures/ci-log-filter-bypass-*.yml` **逐一 glob**（不寫死數量），並斷言每個都是**規則**擋的、不是 `seen == 0` 的 vacuity 守衛擋的。 |
+| `lint-actions-pin.sh` | 護欄：`.github/workflows/*.yml`／`*.yaml` 的**每一個** `uses:`（step 層與 job 層的 reusable workflow）必須釘在 40 字元 commit SHA、同一行緊跟 `# vX.Y.Z` 註解；每個 `actions/checkout` 的 `with:` 必須有 `persist-credentials: false`（#75；#58 做完之後這兩件事只有 workflow 裡一段註解守著）。`./…` 只接受 `./.github/workflows/<檔>.yml`（本地 action 的 `action.yml` 這條 lint 看不到，一律拒絕）；`docker://` 必須以 `@sha256:` digest 釘住。用 PyYAML 的節點樹讀（不手寫 YAML 讀取器；缺 PyYAML 時 rc=2）。`--selftest` 對 `fixtures/actions-pin-*.yml` 逐一比對：好的要通過且 `uses` 數相符，壞的要**因宣告的那條規則**而紅；每條規則至少要有一個 fixture 因它而紅。不驗 SHA 是否真的是註解寫的那一版（那要連網）；SHA 的更新由 `.github/dependabot.yml` 開 PR |
 | `oracle.py` | 神諭：對每個 fixture 的每個 `run:` step 用 bash 真的跑一次，**管線的判定由 bash 自己的剖析器給**（DEBUG trap ＋ `${#PIPESTATUS[@]}`；`[ -p /dev/stdin ]` 分不出 heredoc 與管線），宣告的判定用**差分**（把候選文字切掉再跑一次，可觀察結果相同才是註解），與 lint 的逐 step 判定對帳——lint pass 而 runner 沒 pipe（且無 `# LOG-FILTER:` 宣告）＝繞過；lint RULE-red 而 runner 有 pipe＝誤擋。selftest 只證「lint 判定 = 作者宣告」，這支把第三方（runner）拉進來（#33 verify R28 DA）。需 PyYAML；YAML 層是它的盲區（PyYAML ≠ GitHub 的解析器，見 docstring） |
 | `opsweep.py` | 作者無關的運算子突變掃描：對 lint 內嵌的 Python 以固定五種運算子（strip→id、±1、刪布林運算元、startswith→False、==↔!=）逐一突變，每個突變體跑一次 `--selftest`；`--since REF` 只掃自 REF 起被改動的區域。存活的要嘛補會翻色的 fixture，要嘛證明等價後列入 `EXPECTED_SURVIVE`（≤ 突變體數 10%）。第二道判準是 `corpus/shellgen.py` 的產生語料（形狀完整樣本）——selftest 沒抓到而產生語料抓到的會單獨列出，那就是 fixture 集缺的形狀。`--verify-expected` 把每一條 `EXPECTED_SURVIVE` 的等價論證在 468 檔產生語料上真的跑一次。手動跑（每個突變體 6–8 s）；不進 CI |
 | `corpus/shellgen.py` | **詞法對帳產生器**：按封閉的構造維度（分隔字引號擺法 12／引號種類 4／`#` 位置 6／block scalar 形式 8／管線位置 3／內文縮排 2）分三組取笛卡兒積，產生 468 個 workflow 餵給 `oracle.py`。**不列舉已知形狀，列舉維度**——R30 的第 14 類「網的投餵」要防的就是「判準與作者無關了，輸入集合還是作者挑的」。CI 會跑 |
@@ -52,7 +53,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 # 前置（一次性）
 brew install bats-core shellcheck
 
-# 一鍵：shellcheck + py_compile + 四支 lint（各含 selftest）+ oracle + bats + node
+# 一鍵：shellcheck + py_compile + 五支 lint（各含 selftest）+ oracle + bats + node
 ./test/run.sh
 
 # 或分開

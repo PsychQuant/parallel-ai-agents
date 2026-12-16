@@ -1,0 +1,11 @@
+# 檔案裡有 YAML 不允許的控制字元（`name:` 那一行結尾有一個 U+0001）：PyYAML 在讀字元階段就拒絕，沒有行號可報，報第 1 行。
+# EXPECT: red PARSE
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false

@@ -18,6 +18,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.git/config` 的 `GITHUB_TOKEN` 會被之後每個跑 PR 程式碼的 step 讀到。三個 job checkout 之後都沒有
   需要 token 的 git 操作（`manifests-and-lens-pack` 的 `fetch-depth: 0` 在 checkout 當下抓齊歷史，
   `validate.py` 只讀本地物件庫）。
+- **釘住的 action 有了更新管道，「全部釘 SHA、checkout 全部關 persist-credentials」有了機械檢查**（#75）。
+  #58 做完之後，這兩件事靠的是 workflow 裡一段寫著「三個 job 都…」的註解：沒有東西會更新被釘住的 SHA，
+  而第四個 job 寫 `actions/checkout@v4`、不設 `persist-credentials: false` 時 CI 仍然全綠
+  （`lint-ci-log-filter.sh` 只看 `run:` step；實測在 `test.yml` 後面加這樣一個 job，`--strict` 回 0）。
+  - 新增 `.github/dependabot.yml`（`github-actions` 生態，每週）。有新版時 Dependabot 開 pull request，
+    把 `@<SHA>` 與行尾的 `# vX.Y.Z` 註解一起改。**這個檔進到預設分支之後，repo 會開始收到 Dependabot 開的更新 PR**；
+    那些 PR 一樣要過下面這條 lint。
+  - 新增 `test/lint-actions-pin.sh`（`test/run.sh` 會跑）。規則是封閉的一張表：遠端引用（step 層的 action 與 job 層的
+    reusable workflow）的 ref 必須是 40 字元小寫 hex 的 commit SHA，同一行緊跟 `# vX.Y.Z` 註解；`actions/checkout`
+    （owner/repo 不分大小寫）的 `with:` 必須有字面的 `persist-credentials: false`；`uses`／`with`／`persist-credentials`
+    在同一個 mapping 裡重複、merge key、解析失敗一律紅。
+  - 兩個刻意的決定：**本地引用**只接受 `./.github/workflows/<檔>.yml`（本地 reusable workflow，那個檔本來就在掃描範圍內），
+    本地 action 目錄一律拒絕，因為它的 `action.yml` 可以再寫 `uses:` 而這條 lint 看不到（本 repo 今天沒有本地 action）；
+    **`docker://`** 必須以 `@sha256:` digest 釘住，不要求版本註解。
+  - YAML 用 PyYAML 的節點樹讀，不另寫一份手寫讀取器（`"uses":`、`{uses: …}`、`? uses`、block scalar 裡的假 `uses:`
+    都由解析器回答）。缺 PyYAML 時 rc=2，不當成通過；`run.sh` 在本機缺 PyYAML 時明說略過，與 `oracle.py` 同一個做法。
+  - `--selftest` 對 `test/fixtures/actions-pin-*.yml` 逐一比對：11 個正向要通過而且 lint 數到的 `uses` 數與宣告相符，
+    44 個負向要**因宣告的那條規則**而紅（違規行的規則標記要恰好等於宣告，多一條少一條都算失敗），
+    每條規則至少要有一個 fixture 因它而紅，預設模式「一個 `uses:` 都沒看到」的守衛三面都驗。
+  - CI：`shellcheck-bats` job 原本跑 `lint-ci-log-filter` 的那個 step 接著跑 `lint-actions-pin.sh`（selftest 在前，再檢查真的
+    workflow），shellcheck 清單也加上它。兩條 lint 放在同一個 step 是刻意的：另開一個 `run:` step 會讓本檔 R33／R35 兩段裡
+    由 `lint-changelog-counts` 重算的 run step 個數對不上，那是另一個 PR 的歷史數字，不在這裡改。
+    `test.yml` 第一個 job 開頭那段註解不再寫死「三個 job」，改成指向這條 lint 與 `dependabot.yml`。
+  - 已知邊界：不驗 SHA 是否真的是註解寫的那一版（那要連網）；`persist` 規則只認 `actions/checkout` 這個名字；
+    PyYAML 不是 GitHub 的解析器（PyYAML 拒絕的檔在這裡是紅的，兩邊都接受而結構不同的檔是盲區）。
 
 ## [2.24.0] - 2026-09-10
 

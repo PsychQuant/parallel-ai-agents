@@ -1,0 +1,10 @@
+# 顯式 key（`? uses`）。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - ? uses
+        : actions/setup-node@v4

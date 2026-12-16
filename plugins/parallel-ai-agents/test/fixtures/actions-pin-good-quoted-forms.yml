@@ -1,0 +1,13 @@
+# 引號是 YAML 的資料表示層：`"uses"`、帶引號的值、帶引號的 `'false'` 解碼後都是同一個東西，不該誤擋。
+# 註解接在收尾引號之後。
+# EXPECT: pass uses=2 checkout=1
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262" # v4.4.0
+        'with':
+          "persist-credentials": 'false'
+      - uses: 'actions/setup-node@0123456789abcdef0123456789abcdef01234567'   # v4.1.0 釘在這一版是因為 node 22

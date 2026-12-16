@@ -1,0 +1,7 @@
+# 本地 reusable workflow：被引用的檔就在 .github/workflows/ 底下，是這條 lint 自己會掃的檔，所以不需要釘。
+# EXPECT: pass uses=1 checkout=0
+name: t
+on: pull_request
+jobs:
+  call:
+    uses: ./.github/workflows/reusable.yml
