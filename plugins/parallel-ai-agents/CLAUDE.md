@@ -35,7 +35,7 @@ ensemble（以 code profile 為例）
 ## 依賴
 
 - Claude Code orchestrated teams（TeamCreate、SendMessage）
-- **Codex OAuth token**（`~/.codex/auth.json`）— 由 codex CLI 在首次登入時建立。本 plugin 自帶 wrapper `bin/codex-call` 直接讀這個檔案、走 OAuth refresh + HTTP 直連 `chatgpt.com/backend-api`，不再 spawn `codex exec` subprocess（避免 stdin/stdout pipe 互鎖造成的 hang）
+- **Codex OAuth token**（`~/.codex/auth.json`）— 由 codex CLI 在首次登入時建立（`codex-call --auth api-key` 不需要它，改用環境變數裡的 API key，#112）。本 plugin 自帶 wrapper `bin/codex-call` 直接讀這個檔案、走 OAuth refresh + HTTP 直連 `chatgpt.com/backend-api`，不再 spawn `codex exec` subprocess（避免 stdin/stdout pipe 互鎖造成的 hang）
 - Swift toolchain（Xcode CLT 內建；用 `#!/usr/bin/swift` shebang **釘 CLT swift**，第一次跑會 compile cache）。⚠️ 不用 `#!/usr/bin/env swift` —— env 會解到 PATH 上第一個 swift（如 swiftly / Homebrew 安裝的版本），破壞「就用內建 CLT swift」的確定性假設。
 
 ## bin/codex-call
@@ -47,7 +47,7 @@ Swift script wrapper，取代原本的 `codex exec --full-auto`。設計目的�
 | Subprocess hang | 偶發 | ✗ 純 URLSession，無 subprocess |
 | Hard timeout | 不可靠 | ✓ URLSession + DispatchSemaphore wait timeout |
 | OAuth refresh | CLI 自動 | 自帶 refresh + flock 防 race |
-| 計費 | ChatGPT 訂閱 | ChatGPT 訂閱（同一條 OAuth）|
+| 計費 | ChatGPT 訂閱 | ChatGPT 訂閱（同一條 OAuth）；**`--auth api-key`**（#112）改送 `api.openai.com/v1/responses`，key 只從 `CODEX_API_KEY`／`OPENAI_API_KEY` 讀，費用記在那把 key 的 API 帳上；環境裡有 key 不算選了這條路，兩條路之間沒有自動退路 |
 | service_tier=fast | CLI 接受（內部翻譯成 priority）| **接受 `fast`/`priority`/`flex`**，內部翻譯與 codex CLI 一致 |
 | Cold start | ~50ms (subprocess) | ~1.5s（swift compile + cache）|
 | 依賴 | `codex` CLI 安裝 | macOS 內建 swift（Xcode CLT）|
