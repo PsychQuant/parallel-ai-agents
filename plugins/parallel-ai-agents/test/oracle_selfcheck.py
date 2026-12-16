@@ -392,7 +392,14 @@ CHECKS = [
 
 # 需要平台工具才跑得了的項目（探針檔名 → 必須存在的執行檔）：沒有就在 `main()` 印『跳過』，不算通過也不算失敗（Linux 上沒有 `sandbox-exec`）。
 # **沒有任何 CI job 會跑第 105、109、112、114 項**（下面 `REQUIRES` 的四張沙箱探針；R66 更正，R65 requirements／regression：前一版只寫第 105 項，R62、R64 加的兩項沒有跟著改）：ubuntu job 沒有 `sandbox-exec`、macOS job 不跑 `oracle_selfcheck`（R59 G5 要求納入 CI；`.github/` 是這個 PR 的閘門本身，加一步會改變『閘門相對 `6490b57` 沒有變』這個前提，R60 沒有做，列在 CHANGELOG 的〈沒有處理的〉）——這一項只在開發機上跑。
-REQUIRES = {"injection-fs-restricted.yml": "/usr/bin/sandbox-exec", "injection-sentinel-position-sandbox.yml": "/usr/bin/sandbox-exec", "injection-sentinel-shape-sandbox.yml": "/usr/bin/sandbox-exec", "injection-named-shells-sandbox.yml": "/usr/bin/sandbox-exec"}
+REQUIRES = {"injection-fs-restricted.yml": "/usr/bin/sandbox-exec", "injection-sentinel-position-sandbox.yml": "/usr/bin/sandbox-exec", "injection-sentinel-shape-sandbox.yml": "/usr/bin/sandbox-exec", "injection-named-shells-sandbox.yml": "/usr/bin/sandbox-exec",
+            # #109：這三張探針以絕對路徑呼叫 `/bin/dash`（其中兩處經 `env -i`，`PATH` 補不了）。沒有 dash 的 Linux（RHEL 系，`/bin/sh` 是 bash）上第 89、98、100 項會判 ✗，
+            # 訊息讀起來像神諭退步，其實只是少一個執行檔——和 R58 A2 的 `sandbox-exec` 同一類。CI 的 Ubuntu 與 macOS 都有 `/bin/dash`，這三項在 CI 照常跑。
+            # **代價**：第 89 項的十二格裡只有 H、I 兩格用 dash，缺 dash 時整項跳過；只被這三項殺掉的突變靶在那種平台上會存活，`mutation_check.py` 對此另有標示（見它的 `SKIP_RE`）。
+            # 第四張用到 `/bin/dash` 的 `injection-named-shells-sandbox.yml` 已經因為 `sandbox-exec` 列在上面（有 `sandbox-exec` 的 macOS 都有 `/bin/dash`）。
+            "injection-transport-matrix.yml": "/bin/dash", "injection-sentinel-dash-fd-only.yml": "/bin/dash", "injection-5b5a46d-wins.yml": "/bin/dash"}
+# 缺平台工具而跳過的那一行（`main()` 印；`mutation_check.py` 的 `SKIP_RE` 從基準驗證的輸出讀它，據此標示哪些守備單位有項目被跳過——改這一行的字樣要兩邊一起改，`test_validate.py` 有一條把兩邊接起來的測試）。
+SKIP_LINE = "↷ 第 %d 項 %s：跳過（沒有 %s，或它在這裡跑不起來）"
 
 
 def tool_usable(path, timeout=20):
@@ -406,6 +413,54 @@ def tool_usable(path, timeout=20):
         except (OSError, subprocess.SubprocessError):
             return False
     return True
+
+
+def missing_tool(files, requires=None, usable=None):
+    """這一項的探針需要、而這裡沒有（或跑不起來）的平台工具的路徑；都有就回 None。`requires`（探針檔名 → 執行檔）與 `usable`（路徑 → 布林）可注入，預設是 `REQUIRES` 與 `tool_usable`——
+    `--selftest-matcher` 用假的兩者驗跳過這條路，不必真的拿掉 dash（#109）。"""
+    requires = REQUIRES if requires is None else requires
+    usable = tool_usable if usable is None else usable
+    return next((requires[n] for n in (pathlib.Path(f).name for f in files) if n in requires and not usable(requires[n])), None)
+
+
+def requires_problems():
+    """`REQUIRES` 與 `missing_tool` 的單元測試（#109）：三張 dash 探針與四張沙箱探針都列著、各自對到的工具沒有寫錯；工具不可用時回那個工具、可用時回 None、沒列的探針不受影響；
+    探針目錄裡以絕對路徑呼叫 `/bin/dash` 或 `/usr/bin/sandbox-exec` 的檔（非註解行）都要列在 `REQUIRES`——下一張這樣寫的探針忘了列，在缺那個工具的平台上又會判紅而不是跳過。"""
+    problems = []
+    want = {"injection-fs-restricted.yml": "/usr/bin/sandbox-exec", "injection-sentinel-position-sandbox.yml": "/usr/bin/sandbox-exec", "injection-sentinel-shape-sandbox.yml": "/usr/bin/sandbox-exec",
+            "injection-named-shells-sandbox.yml": "/usr/bin/sandbox-exec", "injection-transport-matrix.yml": "/bin/dash", "injection-sentinel-dash-fd-only.yml": "/bin/dash", "injection-5b5a46d-wins.yml": "/bin/dash"}
+    if REQUIRES != want:
+        problems.append("REQUIRES 與這裡的第二份不同（改 REQUIRES 要兩處一起改）：多 %s、少 %s、不同 %s" % (sorted(set(REQUIRES) - set(want)), sorted(set(want) - set(REQUIRES)),
+                                                                                  sorted(k for k in set(want) & set(REQUIRES) if want[k] != REQUIRES[k])))
+    used = {pathlib.Path(f).name for c in CHECKS for f in c[2]}
+    for name in sorted(set(want) - used):
+        problems.append("REQUIRES 列的 %s 沒有任何一項 CHECKS 用到（檔名寫錯的話，那一項不會被跳過）" % name)
+    dash3 = [PROBES / n for n, t in want.items() if t == "/bin/dash"]
+    for what, got, exp in (("dash 不可用（假的 usable 一律回 False）：三張 dash 探針各自回 /bin/dash", [missing_tool([f], usable=lambda p: False) for f in dash3], ["/bin/dash"] * 3),
+                           ("dash 可用（假的 usable 一律回 True）：都不跳過", [missing_tool([f], usable=lambda p: True) for f in dash3], [None] * 3),
+                           ("只有 sandbox-exec 不可用：dash 探針不跳過、沙箱探針跳過", [missing_tool([f], usable=lambda p: p != "/usr/bin/sandbox-exec") for f in (dash3[0], PROBES / "injection-fs-restricted.yml")], [None, "/usr/bin/sandbox-exec"]),
+                           ("只有 dash 不可用：沙箱探針不跳過", [missing_tool([PROBES / "injection-fs-restricted.yml"], usable=lambda p: p != "/bin/dash")], [None]),
+                           ("沒列在 REQUIRES 的探針：工具全都不可用也不跳過", [missing_tool([PROBES / "mustfail-wrong-reason.yml"], usable=lambda p: False)], [None]),
+                           ("一項有兩個檔、第二個才有需求：照樣回那個工具", [missing_tool([PROBES / "mustfail-wrong-reason.yml", dash3[1]], usable=lambda p: False)], ["/bin/dash"]),
+                           ("需求指到不存在的路徑、用真的 tool_usable：跳過（這台有沒有 dash 都一樣）", [missing_tool([dash3[2]], requires={dash3[2].name: "/nonexistent-for-selftest/dash"})], ["/nonexistent-for-selftest/dash"]),
+                           ("需求指到存在的一般執行檔、用真的 tool_usable：不跳過", [missing_tool([dash3[2]], requires={dash3[2].name: sys.executable})], [None])):
+        if got != exp:
+            problems.append("missing_tool：%s：期待 %s、實際 %s" % (what, exp, got))
+    for f in sorted(PROBES.glob("*.yml")):
+        code = "\n".join(l for l in f.read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("#"))
+        for tool in ("/bin/dash", "/usr/bin/sandbox-exec"):
+            if tool in code and f.name not in REQUIRES:
+                problems.append("%s 以絕對路徑呼叫 %s 卻沒有列在 REQUIRES：缺那個工具的平台上它會判紅，不是跳過" % (f.name, tool))
+    if SKIP_LINE % (89, "某一項", "/bin/dash") != "↷ 第 89 項 某一項：跳過（沒有 /bin/dash，或它在這裡跑不起來）":
+        problems.append("SKIP_LINE 的字樣變了：mutation_check.py 的 SKIP_RE 讀的是這一行，兩邊要一起改")
+    import inspect
+    for piece in ("need = missing_tool(files)", "print(SKIP_LINE % (number, what[:60], need))", "in enumerate(CHECKS, 1)"):
+        if piece not in inspect.getsource(main):
+            problems.append("main() 裡沒有 `%s`：缺工具的項目要經 missing_tool 判斷、以 SKIP_LINE 印出項次（項次從 1 起算）" % piece)
+    return problems
+
+
+REQUIRES_CASE_COUNT = 8   # `requires_problems` 裡 `missing_tool` 的案數（`--selftest-matcher` 的摘要印它）
 
 
 def run_check(extra, files, mut):
@@ -718,6 +773,7 @@ def matcher_problems():
             problems.append("抽常數：%s，峰值記憶體 %d MiB" % (what, peak >> 20))
     problems += real_git_problems()
     problems += regen_wiring_problems()
+    problems += requires_problems()   # #109：`REQUIRES`（三張 dash 探針）與可注入的 `missing_tool`
     for fn in ("payload_history_problems_real()", "target_fulfillment_problems_real()"):
         if fn not in inspect.getsource(main):
             problems.append("main() 沒有呼叫 %s" % fn)
@@ -1387,7 +1443,7 @@ def main():
         for x in probs:
             print("✗ " + x)
         if not probs:
-            print("matcher ok（12 案＋tool_usable 6 案＋哨兵位置 manifest %d 案＋XR 探針 %d 案＋歷史 payload %d 案＋歷史重抽 %d 案＋逐目標形狀 %d 案＋逐目標履行 %d 案＋歷史重抽〔假 git〕%d 案＋抽常數 %d 案＋凍結表組裝 %d 案）" % (MANIFEST_CASE_COUNT, len(XRUN_CASES), len(HISTORY_CASES(())), len(REGEN_CASES), len(SHAPE_CASES), len(FULFIL_CASES()), len(REGEN_GIT_CASES), len(EV_CASES), len(REAL_HISTORY_CASES())))
+            print("matcher ok（12 案＋tool_usable 6 案＋哨兵位置 manifest %d 案＋XR 探針 %d 案＋歷史 payload %d 案＋歷史重抽 %d 案＋逐目標形狀 %d 案＋逐目標履行 %d 案＋歷史重抽〔假 git〕%d 案＋抽常數 %d 案＋凍結表組裝 %d 案＋缺工具跳過 %d 案）" % (MANIFEST_CASE_COUNT, len(XRUN_CASES), len(HISTORY_CASES(())), len(REGEN_CASES), len(SHAPE_CASES), len(FULFIL_CASES()), len(REGEN_GIT_CASES), len(EV_CASES), len(REAL_HISTORY_CASES()), REQUIRES_CASE_COUNT))
         return 1 if probs else 0
     bad = 0
     for x in matcher_problems():
@@ -1410,10 +1466,10 @@ def main():
         print("✗ %s" % why)
         bad += 1
     skipped = 0
-    for what, extra, files, want_rc, want_text, *mut in CHECKS:
-        need = next((REQUIRES[pathlib.Path(f).name] for f in files if pathlib.Path(f).name in REQUIRES and not tool_usable(REQUIRES[pathlib.Path(f).name])), None)
+    for number, (what, extra, files, want_rc, want_text, *mut) in enumerate(CHECKS, 1):
+        need = missing_tool(files)
         if need:
-            print("↷ %s：跳過（沒有 %s，或它在這裡跑不起來）" % (what[:60], need))
+            print(SKIP_LINE % (number, what[:60], need))
             skipped += 1
             continue
         rc, out = run_check(extra, files, mut[0] if mut else None)
