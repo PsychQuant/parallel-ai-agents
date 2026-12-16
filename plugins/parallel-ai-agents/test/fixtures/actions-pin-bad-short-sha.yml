@@ -1,0 +1,9 @@
+# 縮寫 SHA（7 碼）不是完整 SHA：前綴可以撞。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@0123456 # v4.1.0
