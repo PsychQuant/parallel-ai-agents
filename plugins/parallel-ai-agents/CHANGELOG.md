@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--selftest` 對 `test/fixtures/actions-pin-*.yml` 逐一比對：11 個正向要通過而且 lint 數到的 `uses` 數與宣告相符，
     44 個負向要**因宣告的那條規則**而紅（違規行的規則標記要恰好等於宣告，多一條少一條都算失敗），
     每條規則至少要有一個 fixture 因它而紅，預設模式「一個 `uses:` 都沒看到」的守衛三面都驗。
+  - CI：`shellcheck-bats` job 原本跑 `lint-ci-log-filter` 的那個 step 接著跑 `lint-actions-pin.sh`（selftest 在前，再檢查真的
+    workflow），shellcheck 清單也加上它。兩條 lint 放在同一個 step 是刻意的：另開一個 `run:` step 會讓本檔 R33／R35 兩段裡
+    由 `lint-changelog-counts` 重算的 run step 個數對不上，那是另一個 PR 的歷史數字，不在這裡改。
+    `test.yml` 第一個 job 開頭那段註解不再寫死「三個 job」，改成指向這條 lint 與 `dependabot.yml`。
   - 已知邊界：不驗 SHA 是否真的是註解寫的那一版（那要連網）；`persist` 規則只認 `actions/checkout` 這個名字；
     PyYAML 不是 GitHub 的解析器（PyYAML 拒絕的檔在這裡是紅的，兩邊都接受而結構不同的檔是盲區）。
 
