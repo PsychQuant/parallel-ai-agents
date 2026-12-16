@@ -157,6 +157,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     的一致：把 harness 的 `cross-model agent did not complete` 改成別的字 → 2 個紅。
   - issue 另外提到的 issue-driven-dev 文件在另一個 repo，不在這裡。
 
+- **舊路徑（Backend B）的 codex 失敗輸出改由程式截斷、遮罩、加 fence（#72）。** Workflow 路徑由 harness 的
+  `codexFailureBody()` 處理 codex-call 的失敗輸出；`Workflow` 不可用時走的 TeamCreate 路徑沒有 harness，過去
+  只靠 SKILL.md 的一句話要求主 session「至多 20 行、自己加 fence、不要貼 token」，做不做得到看模型當下的遵從。
+  - 新增 `bin/pai-bound-external`（node，stdin → stdout，不收參數）。它**不自己實作任何規則**：讀
+    `workflows/ensemble-workflow.js`，取出兩條 `pai-external-text` 標記之間那一段純函式，放進空的 vm context
+    （沒有 `require`、沒有 `process`，與 Workflow runtime 給 harness 的環境一樣）執行，再呼叫同一個
+    `codexFailureBody()`。輸出與 Backend A 的 `cross-model pass incomplete` body 同一個形狀：第 1 行單行摘要，
+    其後 UNTRUSTED 標示行＋fence 區塊，整段 ≤ 3000 code point；#27 的憑證遮罩與 #73 的使用者名稱／信箱／帳號 id
+    遮罩一併套用。harness 只多了兩行標記註解，行為沒有改。
+  - fail-closed：harness 讀不到、標記不見或重複、那一段載不進來或丟例外 → exit 1，stdout 只有一行固定文字
+    （`codex-call failure: (diagnostic output withheld: …)`），stderr 只說在哪一步失敗，**輸入一個字都不印**。
+  - `ensemble-code-review`、`ensemble-academic-review` 的 Phase 3 第 3 步改寫：把失敗那次呼叫的結果與 stderr
+    尾段用 Write 寫進 `mktemp -d` 目錄下的暫存檔（外部文字不得出現在命令字串裡，所以不用 `echo`／`printf`／
+    heredoc），跑 `"$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" < 檔案`，報表原樣貼它的輸出；跑不起來或非零退出
+    時**不退回手動引用**，只寫終端 token、HTTP 狀態碼與 exit code，並註明診斷輸出未附。`ensemble-compose` 的
+    舊路徑本來就寫「同其他 skill 的 legacy 流程」，沒有另外改。
+  - **沒有做到的**：Backend B 沒有任何東西能強制主 session 去跑這支、或只貼它的輸出——那仍然是 SKILL.md 的
+    指示。這次保證的是「交給它的文字，出來一定是有界、遮罩過、框好的，而且與 Workflow 路徑同一份規則」，
+    不是「原文沒有進過主 session 的 context」（主 session 還是先讀到了 codex-call 的輸出）。另外，舊路徑的
+    失敗處理從此需要 node；沒有 node 時走上面那條只寫 token 的退路。
+  - regression：新增 `test/pai-bound-external.test.mjs`（10 個測試）：同一批 14 段輸入經真的 harness（mock
+    agent）與經這支（subprocess、真的 stdin）得到同一個 body（只有 UNTRUSTED 標示行的措辭不同）；1 MiB 輸入
+    的上界；空輸入；非法 UTF-8；帶參數即 exit 2；7 種弄壞的 harness 都 fail-closed；空 context；兩份 SKILL.md
+    的接線。沒有這次的改動時整支測試跑不起來（`bin/pai-bound-external` 不存在）；只補上程式、不改 SKILL.md 時
+    是 9/10（接線那一個紅）。
+
 ## [2.23.0] - 2026-09-10
 
 ### Changed
