@@ -7,7 +7,7 @@
 # 自稱十一列實有十二列。RC13（CHANGELOG 的 case 數）已證明散文規則對數字無效，round 10 把它機械化
 # 了卻只覆蓋 CHANGELOG；本檔把同一個教訓推到它真正的適用範圍——契約。
 #
-# 五項檢查（封閉列舉，加新檢查要附 fixture）：
+# 六項檢查（封閉列舉，加新檢查要附 fixture）：
 #   A  stdout token，依函式分節：doPoll / doAbort / doForceReap 裡每個 print("…") 的字面前綴，
 #      必須出現在契約對應的 `### \`--poll\`` / `### \`--abort\`` / `### \`--force-reap\`` 小節內
 #      （全域出現不算——round 10 的漏項正是「abort 表有、force-reap 節沒有」）。
@@ -17,43 +17,276 @@
 #   C  `--abort` 表的資料列數 = 「上表封閉（N 列）」的中文數字。
 #   D  §6「寫得到 base 者可以」那一個 bullet：(n) 項數 = lead-in 的「封閉列舉 N 項」= 句尾「以上 N 項」。
 #   E  R10-B5s 依賴的三個 grep pattern 在 bin/codex-call 各恰好一次（否則 head -1 靜默選錯）。
+#   F  §6 第 (5) 項「本工具從 meta 讀的欄位共 N 個——`…`、`…`」：列出的欄位名集合 = 從 bin/codex-call
+#      機械抽出的 meta 讀取點的欄位名集合，且 N = 列出的個數（#71；這個數字原本是手動清點）。
+#      抽取不是 grep `meta["…"]`：它從 `readMeta(…)` 的回傳值出發，跟著它走過 `let x = readMeta(…)`、
+#      `if let m = meta`、`meta.map { $0[…] }`、以及把它當引數傳進去的本檔函式的參數，只收這些名字上的
+#      字面字串下標；註解與字串字面裡的字不算，`--detach` 組 meta 的那個字典（寫入）也不算。看不懂的用法
+#      （傳給本檔以外的函式、非字面的 key、整個字典被拿去做別的事）一律報錯而不是略過——抽取靜默少算
+#      一個欄位，正是這項檢查要防的事。
 #
 # 用法：test/lint-contract-enumerations.sh [contract.md] [codex-call]   預設 references/… 與 bin/…
 #       test/lint-contract-enumerations.sh --selftest   對 test/fixtures/contract-enum-bad/ 必須回非零
+#       test/lint-contract-enumerations.sh --meta-reads [codex-call]   只印檢查 F 抽出的欄位與行號
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--selftest" ]; then
-  # 每一項檢查各有一個故意做壞的 fixture；任何一個被接受就是護欄無牙。
+  # 每一項檢查至少有一個故意做壞的 fixture；任何一個被接受就是護欄無牙。檔名第一個字母就是它要觸發的
+  # 檢查（a-… → [A]），而且那個標籤必須真的出現在輸出裡：只看「有沒有被拒絕」的話，一個因為別項檢查而
+  # 被拒絕的 fixture，會讓它自己那一項檢查即使被拿掉也照樣綠。#71 加入 F 之後這不再是假設——舊的
+  # a–d fixture 是加入那一句之前的契約副本，本來就會被 F 拒絕。
   rc=0
-  for f in test/fixtures/contract-enum-bad/*.md; do            # broken CONTRACT, real code
-    if bash test/lint-contract-enumerations.sh "$f" bin/codex-call >/dev/null 2>&1; then
-      echo "lint-contract-enumerations selftest FAILED: $f was accepted" >&2; rc=1
+  expect_rejected_by_own_check() {   # <fixture> <contract> <code>
+    local tag out
+    tag="$(basename "$1" | cut -c1 | tr '[:lower:]' '[:upper:]')"
+    if out="$(bash test/lint-contract-enumerations.sh "$2" "$3" 2>&1)"; then
+      echo "lint-contract-enumerations selftest FAILED: $1 was accepted" >&2; rc=1
+    else
+      case "$out" in
+        *"[$tag] "*) ;;
+        *) echo "lint-contract-enumerations selftest FAILED: $1 was rejected, but not by check $tag" >&2; rc=1 ;;
+      esac
     fi
+  }
+  for f in test/fixtures/contract-enum-bad/*.md; do            # broken CONTRACT, real code
+    expect_rejected_by_own_check "$f" "$f" bin/codex-call
   done
   for f in test/fixtures/contract-enum-bad/*.swift; do         # real contract, broken CODE (check E)
-    if bash test/lint-contract-enumerations.sh references/codex-call-contract.md "$f" >/dev/null 2>&1; then
-      echo "lint-contract-enumerations selftest FAILED: $f was accepted" >&2; rc=1
+    expect_rejected_by_own_check "$f" references/codex-call-contract.md "$f"
+  done
+  # 檢查 F 的抽取本身（#71）：一個小的 Swift 檔把每一種讀取寫法、與每一種「長得像但不是 meta 讀取」的
+  # 寫法各放一次，抽出的欄位必須恰好是下面這一串；另外幾個檔各放一個抽取跟不下去的用法，必須被拒絕
+  # 而不是略過。
+  want="alias_copy alias_unwrap call_direct call_nilcheck closure_named closure_shorthand interpolated optional_chain param_labelled param_positional top_level"
+  got="$(bash test/lint-contract-enumerations.sh --meta-reads test/fixtures/contract-enum-meta-forms.swift 2>&1 | cut -f1 | tr '\n' ' ' | sed 's/ $//')"
+  if [ "$got" != "$want" ]; then
+    echo "lint-contract-enumerations selftest FAILED: check F extracted «$got» from contract-enum-meta-forms.swift, expected «$want»" >&2; rc=1
+  fi
+  for f in test/fixtures/contract-enum-meta-unfollowed-*.swift; do
+    if [ ! -e "$f" ] || bash test/lint-contract-enumerations.sh --meta-reads "$f" >/dev/null 2>&1; then
+      echo "lint-contract-enumerations selftest FAILED: check F accepted a meta use it cannot enumerate ($f)" >&2; rc=1
     fi
   done
   # 對照組：現行契約 + 現行 code 必須通過（否則 selftest 本身是空的）。
   if ! bash test/lint-contract-enumerations.sh >/dev/null 2>&1; then
     echo "lint-contract-enumerations selftest FAILED: the real contract does not pass" >&2; rc=1
   fi
-  [ "$rc" -eq 0 ] && echo "lint-contract-enumerations selftest ok: every bad fixture rejected, real contract accepted"
+  [ "$rc" -eq 0 ] && echo "lint-contract-enumerations selftest ok: every bad fixture rejected by its own check, check F extraction as expected, real contract accepted"
   exit "$rc"
 fi
+
+MODE=lint
+if [ "${1:-}" = "--meta-reads" ]; then MODE=meta-reads; shift; set -- references/codex-call-contract.md "${1:-bin/codex-call}"; fi
 
 CONTRACT="${1:-references/codex-call-contract.md}"
 CODE="${2:-bin/codex-call}"
 
-python3 - "$CONTRACT" "$CODE" <<'PY'
+python3 - "$CONTRACT" "$CODE" "$MODE" <<'PY'
 import re, sys
-contract_path, code_path = sys.argv[1], sys.argv[2]
-C = open(contract_path, encoding="utf-8").read()
+contract_path, code_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 S = open(code_path, encoding="utf-8").read()
 errors = []
 def err(tag, msg): errors.append(f"[{tag}] {msg}")
+
+# ---------- check F's extractor: which meta.json fields does the Swift script read? ----------
+def swift_views(src):
+    """Two same-length views of the Swift source (offsets and line numbers preserved):
+    code — comments blanked, so a `meta["x"]` written in a comment is not a read;
+    skel — comments AND string-literal text blanked, interpolation code kept: brackets, commas and
+           names inside a string can no longer confuse the structure matching below, while a read
+           inside "\\(meta["x"] ?? "")" is still seen."""
+    n = len(src); code = list(src); skel = list(src)
+    def blank(buf, a, b):
+        for k in range(a, min(b, n)):
+            if buf[k] != '\n': buf[k] = ' '
+    def scan_string(i):                      # src[i] opens a string; returns the index past its close
+        q = '"""' if src.startswith('"""', i) else '"'
+        j = seg = i + len(q)
+        while j < n and not src.startswith(q, j) and (len(q) == 3 or src[j] != '\n'):
+            if src.startswith('\\(', j):
+                blank(skel, seg, j + 2)
+                j = scan_code(j + 2, True)
+                blank(skel, j - 1, j)        # the interpolation's own closing paren
+                seg = j
+            elif src[j] == '\\': j += 2
+            else: j += 1
+        blank(skel, seg, j)
+        return min(n, j + len(q))
+    def scan_code(i, in_interpolation):      # returns past the `)` closing an interpolation, else EOF
+        depth = 0
+        while i < n:
+            c = src[i]
+            if c == '"': i = scan_string(i)
+            elif src.startswith('//', i):
+                j = src.find('\n', i); j = n if j < 0 else j
+                blank(code, i, j); blank(skel, i, j); i = j
+            elif src.startswith('/*', i):
+                d, j = 1, i + 2
+                while j < n and d:
+                    if src.startswith('/*', j): d += 1; j += 2
+                    elif src.startswith('*/', j): d -= 1; j += 2
+                    else: j += 1
+                blank(code, i, j); blank(skel, i, j); i = j
+            elif in_interpolation and c == '(': depth += 1; i += 1
+            elif in_interpolation and c == ')':
+                if depth == 0: return i + 1
+                depth -= 1; i += 1
+            else: i += 1
+        return n
+    scan_code(0, False)
+    return ''.join(code), ''.join(skel)
+
+def close_of(text, i, pair='()'):
+    """Index just past the bracket that matches the opener at text[i]."""
+    d = 0
+    for k in range(i, len(text)):
+        if text[k] == pair[0]: d += 1
+        elif text[k] == pair[1]:
+            d -= 1
+            if d == 0: return k + 1
+    return len(text)
+
+def split_top(text, a, b):
+    """(start, end) of each top-level comma-separated piece of text[a:b]."""
+    out, d, s = [], 0, a
+    for k in range(a, b):
+        ch = text[k]
+        if ch in '([{': d += 1
+        elif ch in ')]}': d -= 1
+        elif ch == ',' and d == 0: out.append((s, k)); s = k + 1
+    out.append((s, b))
+    return out
+
+META_DICT_TYPE = re.compile(r'\[\s*String\s*:\s*Any\s*\]\s*[?!]?\Z')
+PLAIN_KEY = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\Z')
+
+def meta_reads(src):
+    """→ ({field: [line, …]}, [problem, …]).
+
+    Starts from every `readMeta(…)` call and follows the dictionary it returns — never from a
+    variable NAME, because `m`, `$0` and even `meta` mean other things elsewhere in the file
+    (`--detach` builds the dictionary it WRITES in a `var meta`). A name is a meta dictionary when
+    it is bound to a `readMeta(…)` result, bound to another such name (`if let m = meta`), is the
+    parameter of a `.map { … }` on one, or is the parameter that receives one in a function defined
+    in this file (a bound name counts from its binding to the end of that function). Every use of such a name must be one the extractor understands; anything else is
+    a problem, not a skip — an extractor that silently loses a read is the failure this check is for."""
+    code, skel = swift_views(src)
+    problems = []
+    def line(i): return skel.count('\n', 0, i) + 1
+    def src_line(i):
+        a = src.rfind('\n', 0, i) + 1; b = src.find('\n', i)
+        return src[a:(len(src) if b < 0 else b)].strip()[:110]
+
+    # column-0 functions: name → [(start, end, [(external label | None, name, type)])]
+    funcs = {}
+    for m in re.finditer(r'^func\s+(\w+)\s*(?:<[^>\n]*>)?\s*\(', skel, re.M):
+        pend = close_of(skel, m.end() - 1)
+        params = []
+        for a, b in split_top(skel, m.end(), pend - 1):
+            pm = re.match(r'\s*(?:(\w+)\s+)?(\w+)\s*:\s*(.*?)\s*(?:=.*)?\Z', skel[a:b], re.S)
+            if pm:
+                ext = pm.group(1) or pm.group(2)
+                typ = re.sub(r'^(?:(?:inout|@\w+)\s+)+', '', pm.group(3))
+                params.append((None if ext == '_' else ext, pm.group(2), typ))
+        eol = skel.find('\n', pend); eol = len(skel) if eol < 0 else eol
+        if skel[pend:eol].rstrip().endswith('}'): end = eol                      # one-line function
+        else:
+            e = re.compile(r'^\}', re.M).search(skel, pend)
+            end = e.end() if e else len(skel)
+        funcs.setdefault(m.group(1), []).append((m.start(), end, params))
+    spans = sorted((s, e, name) for name, defs in funcs.items() for s, e, _ in defs)
+    for (s1, e1, n1), (s2, _, n2) in zip(spans, spans[1:]):
+        if e1 > s2: problems.append(f"cannot delimit `func {n1}` (L{line(s1)}): no column-0 `}}` before `func {n2}`")
+    if len(funcs.get('readMeta', [])) != 1:
+        problems.append(f"expected exactly one top-level `func readMeta(`, found {len(funcs.get('readMeta', []))}")
+    top = list(skel)                                       # everything outside the functions is one more scope
+    for s, e, _ in spans:
+        for k in range(s, e):
+            if top[k] != '\n': top[k] = ' '
+    scopes = [(name, skel, s, e, params) for name, defs in funcs.items() for s, e, params in defs]
+    scopes.append(('<top level>', ''.join(top), 0, len(skel), []))
+
+    def analyse(view, lo, hi, seeds):
+        reads, passes, probs = [], [], []
+        def bad(i, what): probs.append(f"L{line(i)}: {what} — `{src_line(i)}`")
+        work, seen = [(nm, lo, hi) for nm in seeds], set()
+        def use(a, b, is_name):
+            """Classify the use of a meta dictionary expression occupying view[a:b]."""
+            pre = view[max(lo, a - 240):a]
+            def post(rx): return re.compile(rx).match(view, b)
+            if is_name and re.search(r'[(,]\s*(?:\w+\s+)?\Z', pre) and post(r'\s*:'): return      # declaration or argument label
+            if is_name and re.search(r'\b(?:let|var)\s+\Z', pre): return                           # the binding itself
+            sub = post(r'\s*[?!]?\s*\[')
+            if sub:
+                q1 = re.compile(r'\s*"').match(view, sub.end())
+                q2 = view.find('"', q1.end()) if q1 else -1
+                close = re.compile(r'\s*\]').match(view, q2 + 1) if q2 >= 0 else None
+                key = code[q1.end():q2] if close else ''
+                if not PLAIN_KEY.match(key): return bad(a, "meta is subscripted with something other than a plain string literal, so the field cannot be enumerated")
+                if re.compile(r'\s*=(?!=)').match(view, close.end()): return bad(a, f"assigns to `{key}` through a dictionary read from meta.json — not a read; teach check F what it means")
+                reads.append((key, line(a))); return
+            clo = post(r'\s*\??\s*\.\s*(?:map|flatMap)\s*\(?\s*\{')
+            if clo:
+                named = re.compile(r'\s*(\w+)\s+in\b').match(view, clo.end())
+                cend = close_of(view, clo.end() - 1, '{}')
+                work.append((named.group(1), named.end(), cend) if named else ('$0', clo.end(), cend)); return
+            bound = re.search(r'\b(?:let|var)\s+(\w+)\s*=\s*\Z', pre)
+            if bound and post(r'[ \t]*(?:,|\{|\)|;|\n|else\b|\?\?|\Z)'):
+                work.append((bound.group(1), a, hi)); return                                         # valid from the binding on
+            if post(r'\s*[!=]=\s*nil\b'): return
+            if re.search(r'[(,]\s*(?:\w+\s*:\s*)?\Z', pre) and post(r'\s*[,)]'):                   # passed as an argument
+                d, k = 0, a - 1
+                while k >= lo:
+                    if view[k] == ')': d += 1
+                    elif view[k] == '(':
+                        if d == 0: break
+                        d -= 1
+                    k -= 1
+                shown = re.search(r'([\w.]*)\s*\Z', view[max(lo, k - 120):max(lo, k)]).group(1)
+                callee = re.search(r'(?<![\w.])(\w+)\s*\Z', view[max(lo, k - 120):max(lo, k)])
+                defs = funcs.get(callee.group(1), []) if callee else []
+                if len(defs) != 1:
+                    return bad(a, f"the meta dictionary is passed to `{shown}(…)`, which is not a (single) column-0 function of this file, so what is read from it there cannot be followed")
+                piece = next(view[s:e] for s, e in split_top(view, k + 1, close_of(view, k) - 1) if s <= a < e)
+                lab = re.match(r'\s*(\w+)\s*:', piece)
+                lab = lab.group(1) if lab else None
+                cand = [p for p in defs[0][2] if p[0] == lab and META_DICT_TYPE.match(p[2])]
+                if len(cand) != 1:
+                    return bad(a, f"cannot tell which `[String: Any]` parameter of `{callee.group(1)}` receives the meta dictionary")
+                passes.append((callee.group(1), cand[0][1])); return
+            bad(a, "unrecognised use of a dictionary read from meta.json (check F only follows `x[\"key\"]`, optional binding, `.map { }`, `== nil` and passing it to a function of this file)")
+        for m in re.compile(r'(?<![\w.])readMeta\s*\(').finditer(view, lo, hi):
+            if re.search(r'\bfunc\s+\Z', view[max(lo, m.start() - 40):m.start()]): continue        # the definition
+            use(m.start(), close_of(view, m.end() - 1), False)
+        while work:
+            item = work.pop()
+            if item in seen: continue
+            seen.add(item)
+            nm, a0, b0 = item
+            for m in re.compile(r'(?<![\w.$])' + re.escape(nm) + r'(?!\w)').finditer(view, a0, b0):
+                use(m.start(), m.end(), True)
+        return reads, passes, probs
+
+    meta_params = set()                                    # (function, parameter) that receive a meta dictionary
+    while True:
+        reads, probs, found = [], [], set()
+        for name, view, lo, hi, params in scopes:
+            r, p, pr = analyse(view, lo, hi, [prm[1] for prm in params if (name, prm[1]) in meta_params])
+            reads += r; probs += pr; found |= set(p)
+        if found <= meta_params: break
+        meta_params |= found
+    fields = {}
+    for key, ln in sorted(set(reads), key=lambda t: (t[1], t[0])): fields.setdefault(key, []).append(ln)
+    return fields, problems + sorted(set(probs), key=lambda s: (int(re.match(r'L(\d+)', s).group(1)), s))
+
+if mode == "meta-reads":
+    fields, problems = meta_reads(S)
+    for p in problems: print(f"{code_path}: {p}", file=sys.stderr)
+    for k in sorted(fields): print(k + "\t" + ",".join(f"L{n}" for n in fields[k]))
+    sys.exit(1 if problems or not fields else 0)
+
+C = open(contract_path, encoding="utf-8").read()
 
 # ---------- helpers ----------
 def section(heading_re):
@@ -184,9 +417,28 @@ for pat, label in ((r'O_RDWR \| O_CREAT \| O_EXCL \| O_NOFOLLOW', 'create'),
     n = len(re.findall(pat, S, re.M))
     if n != 1: err("E", f"R10-B5s pattern for {label} matches {n} lines in {code_path} (must be exactly 1, or head -1 silently picks the wrong one)")
 
+# ---------- F: §6 item (5) meta field list + count vs the meta reads in the code ----------
+if s6 is not None:
+    sent = re.findall(r'本工具從 meta 讀的欄位共\s*([一二三四五六七八九十\d]+)\s*個(?:——|：|:)\s*((?:`[^`\n]+`[、，,]?\s*)+)', s6)
+    if len(sent) != 1:
+        err("F", f"§6 must contain the sentence 「本工具從 meta 讀的欄位共 N 個——`…`、`…`」 exactly once, found {len(sent)}")
+    else:
+        listed = re.findall(r'`([^`\n]+)`', sent[0][1])
+        fields, problems = meta_reads(S)
+        for p in problems: err("F", f"{code_path} {p}")
+        if not fields: err("F", f"extracted zero meta reads from {code_path} — the extractor is broken, not the contract")
+        dup = sorted({x for x in listed if listed.count(x) > 1})
+        if dup: err("F", "§6 (5) lists a meta field more than once: " + ", ".join(f"`{x}`" for x in dup))
+        if cn2int(sent[0][0]) != len(listed):
+            err("F", f"§6 (5) says 「共{sent[0][0]}個」 but lists {len(listed)} meta fields")
+        for k in sorted(set(fields) - set(listed)):
+            err("F", f"{code_path} reads meta field `{k}` ({', '.join('L%d' % n for n in fields[k])}) but the §6 (5) sentence does not list it")
+        for k in sorted(set(listed) - set(fields)):
+            err("F", f"§6 (5) lists meta field `{k}` but nothing in {code_path} reads it from meta")
+
 if errors:
     print(f"{contract_path}: {len(errors)} enumeration drift(s) vs {code_path}", file=sys.stderr)
     for e in errors: print("  " + e, file=sys.stderr)
     sys.exit(1)
-print(f"lint-contract-enumerations ok: {contract_path} agrees with {code_path} (A stdout tokens, B exit-1 answers, C abort rows, D §6 cardinality, E B5s uniqueness)")
+print(f"lint-contract-enumerations ok: {contract_path} agrees with {code_path} (A stdout tokens, B exit-1 answers, C abort rows, D §6 cardinality, E B5s uniqueness, F meta fields)")
 PY
