@@ -162,7 +162,7 @@ esac
    - **`checkpointRun`（路徑模式）**：審閱開始時決定一次，記在這次審閱的工作筆記；以 `resumeFromRunId` 接回時照原 args 傳同一個值。對同一個路徑重新審就換一個新值，否則會接著上一次中斷的席次做。
    - **path 模式傳 `file`、diff 模式傳 `diffFile`（擇一，不要兩個都傳）**。harness 的 `code` lens 與 Codex 都會用 file-read tool 讀 `diffFile` 並當 diff 審；`--replicas` 帶入時覆蓋預設 1。
 
-   - `codexEnabled: true` → Codex（gpt-5.x）作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）。
+   - `codexEnabled: true` → Codex（gpt-5.x）作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 只看 artifact，結果多一則 INFO `codex: context not sent`。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast = 2.5× credit）。
 6. Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
 
@@ -310,6 +310,9 @@ Agent:
 # 第四條是早停（context 快耗盡）或輪詢到上限時的 --abort '<id>'。
 # 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 直接以 path 當 prompt-file，
 #    bytes 不進命令列、不進 agent context。
+#    Backend B 的 Codex 只收到 artifact，收不到 context。Backend A 的 engine 在 contextBlock 不超過
+#    8,000 字元時會把它（標明是資料）連同 artifact 經 stdin 交給 codex-call（#108）；那條命令由 engine
+#    組好，不要在這裡自己仿寫。
 "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
   --model "$CODEX_MODEL" --effort "$CODEX_EFFORT" \
   --service-tier fast --max-time 600 \
@@ -372,7 +375,10 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > 燒到 976k token，tool call 之間的模型延遲超過 runtime 的 180s no-progress 門檻，整條 leg 被
 > 判成 stall、從零重試五次。改成只傳 path 的 `cat` 串接後，bytes 完全不經過 agent。
 > **注意這不是把注入禁令放寬**：傳 path 當參數安全（bytes 不會變成 shell token），把 content
-> 內插進命令（`echo` / `printf` / heredoc）仍然禁止。
+> 內插進命令（`echo` / `printf` / heredoc）仍然禁止。這條禁令管的是 agent 自己組的命令與被審的
+> artifact。engine 會把 `contextBlock` 以 `shQuote()` 包成一個單引號字放進它組好的命令（沒有 artifact
+> 時當 PROMPT 引數；有 artifact 時經 `printf` 送進 codex-call 的 stdin，#108），shell 不展開那段文字；
+> artifact 的內容仍然不進任何命令。
 >
 > **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
 >
