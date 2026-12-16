@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **審查席次的暫存檔有指定位置，席次自己刪、run 結束再清一次（#137）**。席次原本在 `/tmp` 底下自己取名建暫存資料夾、結束時不刪，workflow 也沒有清理步驟。一次 security 席次為了重現路徑處理缺陷，留下 canonical path 超過 `PATH_MAX` 的資料夾；重開機後它卡在系統的待刪區，系統清理反覆失敗，Time Machine 備份也失敗。
   - **CLEANUP 段落**（lens 與 devil's-advocate，接在 SAFETY 之後；Backend B 的 13 個模板與 compose 的 legacy 說明同步）：為了重現缺陷而建的超長路徑、深層巢狀、連結迴圈，用完當場 `rm -rf`，不留到最後；回報前刪掉整個拋棄式目錄並確認；刪不掉的以 INFO finding 報出絕對路徑。
-  - **SCRATCH 段落**（只有 engine）：暫存目錄固定在 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，由引擎給建立與刪除兩條命令，席次不再自己取名、不呼叫 `mktemp`。`<run>` 與 checkpoint 目錄用同一個 `dirKey`（加 `checkpointRun`），所以只到 codex 的參數不會改到 lens 的提示。base 必須是自己的真目錄（0700），否則回 `PAI_SCRATCH UNAVAILABLE`、席次改用 `mktemp -d`。只讀檔的席次不需要建。
+  - **SCRATCH 段落**（只有 engine）：暫存目錄固定在 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，由引擎給建立與刪除兩條命令，席次不再自己取名、不呼叫 `mktemp`。`<run>` 與 checkpoint 目錄用同一個 `dirKey`（加 `checkpointDir`、`checkpointRun`），所以只到 codex 的參數不會改到 lens 的提示。base 必須是自己的真目錄（0700），否則回 `PAI_SCRATCH UNAVAILABLE`、席次改用 `mktemp -d`。只讀檔的席次不需要建。
   - **`scratch-cleanup` 席次**：devil's-advocate 之後每個 run 多派一個 agent（`effort: low`），刪掉這個 run 的暫存目錄，並清掉 base 底下超過期限沒動過的其他 run 目錄（整個 run 被砍掉時留下的）。前面的席次出錯或被略過時照樣派。不算在 `maxAgents` 與 `stats.agents`；排在派發順序最後。`meta.phases` 多一個 `cleanup`。
   - **回報**：`stats.scratch = { dir, cleanupDispatched, cleaned }`；沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict。
   - **位置選系統暫存目錄、失敗的輪次也照清**：issue 的兩個待答問題在這裡先取了預設值，理由與清不到的情形（整個 run 被砍掉、同一組輸入同時跑兩個 run、Backend B 沒有結尾清理）寫在 `references/scratch-directory.md`。

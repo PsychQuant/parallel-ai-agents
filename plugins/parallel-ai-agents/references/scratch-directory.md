@@ -15,7 +15,7 @@ ${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/
 ```
 
 - `<uid>`：`id -u`。`TMPDIR` 沒設、是空的或是相對路徑時用 `/tmp`。
-- `<run>`：與 checkpoint 目錄相同的 `dirKey`（profile、artifact 路徑、contextBlock 的雜湊）；有 `checkpointRun` 時再接 `.run-<標籤>`。checkpoint 開或關都是同一個目錄。
+- `<run>`：與 checkpoint 目錄相同的 `dirKey`（profile、artifact 路徑、contextBlock 的雜湊）；給了 `checkpointDir` 時接 `.dir-<雜湊>`，有 `checkpointRun` 時再接 `.run-<標籤>`。checkpoint 開或關都是同一個目錄。`ensemble-eval` 同一組 args 跑 K 次、各給自己的 `checkpointDir`，所以各次的暫存目錄也分開。
 - `<席次>`：席次標籤轉成的檔名（與 checkpoint 部分結果檔同一套規則）。codex、`checkpoint-init` 只跑固定命令，沒有暫存目錄。
 
 放在系統暫存目錄、不放在 `~/.cache/pai-ensemble/` 的 run 目錄底下：事故裡那個資料夾還在 `/tmp` 時備份不受影響；放進家目錄的話，一旦沒清掉就直接進備份。這是推論，沒有在 macOS 上實測。
@@ -40,7 +40,7 @@ base 目錄（`pai-ensemble-scratch-<uid>`）必須是這個使用者自己的�
 ## 清不到的情形
 
 - **整個 run 被砍掉**（session 重啟、使用者中止）：`scratch-cleanup` 根本沒被派。留下的 `<run>` 目錄由下一次任何 ensemble run 的清理步驟刪掉，條件是它超過期限沒動過：`find -mtime +1`，BSD find（macOS）是超過 24 小時，GNU find 是 48 小時以上。在那之前重開機，留下的超長路徑仍可能卡住系統清理。接回同一個 run（`resumeFromRunId`）會在結尾清掉。
-- **同一組輸入同時跑兩個 run**：兩邊的 `<run>` 相同，先結束的那個會刪掉另一個還在用的目錄（席次的 `cd … || exit 1` 會讓後續命令停下，不會改到別處）。要同時跑就給不同的 `checkpointRun`。
+- **同一組輸入同時跑兩個 run**：兩邊的 `<run>` 相同，先結束的那個會刪掉另一個還在用的目錄（席次的 `cd … || exit 1` 會讓後續命令停下，不會改到別處）。要同時跑就給不同的 `checkpointDir` 或 `checkpointRun`。
 - **席次與 `scratch-cleanup` 看到的 `TMPDIR` 不同**：清理步驟找不到那個目錄。
 - **建立命令回 `UNAVAILABLE`**：席次改用 `mktemp -d`，目錄名是隨機的，只有席次自己能刪。
 - **Backend B（TeamCreate）**：沒有引擎，模板只帶 CLEANUP 段落（席次用 `mktemp -d` 並自己刪），沒有指定位置，也沒有結尾的清理步驟。

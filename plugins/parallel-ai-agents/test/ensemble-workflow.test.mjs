@@ -614,7 +614,7 @@ test('#137 lens 與 devil\'s-advocate 的提示都帶 CLEANUP 與 SCRATCH 段落
   }
 })
 
-test('#137 run 目錄只看席次共用的輸入與 checkpointRun：改 codexModel 不動 lens 的提示；換 artifact 或 checkpointRun 就換目錄', async () => {
+test('#137 run 目錄只看席次共用的輸入、checkpointDir 與 checkpointRun：改 codexModel 不動 lens 的提示；換 artifact、checkpointDir 或 checkpointRun 就換目錄', async () => {
   const runOf = async (args) => sweepOf((await promptsFor(args)).seen.get('scratch-cleanup')).match(/r="\$b\/([^"]+)"/)[1]
   const base = { ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call' }
   const a = await promptsFor(base)
@@ -627,6 +627,13 @@ test('#137 run 目錄只看席次共用的輸入與 checkpointRun：改 codexMod
   const k1 = await runOf({ ...base, checkpointRun: 'round 2/../x' })
   assert.match(k1, /^[0-9a-f]{16}\.run-[A-Za-z0-9._-]+$/, `checkpointRun 沒有被轉成安全的目錄名：${k1}`)
   assert.notEqual(k1, await runOf({ ...base, checkpointRun: 'round 3' }))
+  // ensemble-eval：同一組 args 跑 K 次、各給自己的 checkpointDir，暫存目錄也要分開
+  const d1 = await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-1' })
+  assert.match(d1, /^[0-9a-f]{16}\.dir-[0-9a-f]{8}$/, d1)
+  assert.equal(d1.slice(0, 16), k0)
+  assert.notEqual(d1, await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-2' }))
+  assert.equal(d1, await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-1//' }), '結尾的斜線不該換目錄')
+  assert.match(await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-1', checkpointRun: 'r' }), /^[0-9a-f]{16}\.dir-[0-9a-f]{8}\.run-[A-Za-z0-9._-]+$/)
 })
 
 test('#137 scratch-cleanup 每個 run 派一次、排最後、用 AGENT_MODEL 與 effort low、不算進 stats.agents；席次出錯或被略過時照樣派', async () => {

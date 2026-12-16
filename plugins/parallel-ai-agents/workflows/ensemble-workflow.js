@@ -440,25 +440,31 @@ const CLEANUP_RULE =
 //   ${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<seat>
 // The script has no filesystem, so the directory is created, used and removed by commands assembled
 // here; like the checkpoint commands they are a pure function of args, so a resumed run re-issues
-// byte-identical prompts. <run> is DIR_KEY (+ checkpointRun), the same identity the checkpoint
-// directory uses — not the whole-args digest, so an args edit that does not reach a seat (codexModel,
-// another lens's priors) leaves that seat's prompt and its checkpoint untouched. Under the system temp
+// byte-identical prompts. <run> is DIR_KEY (+ checkpointDir, + checkpointRun) — what tells one
+// checkpoint directory from another — not the whole-args digest, so an args edit that does not reach a
+// seat (codexModel, another lens's priors) leaves that seat's prompt and its checkpoint untouched.
+// checkpointDir is part of it because ensemble-eval runs the same args K times, each with its own
+// checkpointDir: without it those runs would share one scratch directory and the first to finish
+// would remove what the others are still using. Under the system temp
 // directory, not under $HOME/.cache/pai-ensemble: the incident's tree did not block backups while it
 // was still in /tmp, and a tree left under $HOME would be in every backup at once.
 // The base directory must be a real directory owned by this user (0700): /tmp is shared, and the name
 // is predictable. Every path a command removes ends in engine-written components, so an empty or
 // relative TMPDIR, or a failing `id`, still cannot make it "/" or a relative path.
 // Known limits (references/scratch-directory.md): two runs over the same inputs at the same time share
-// <run> unless checkpointRun tells them apart; a run killed as a whole dispatches no cleanup seat — the
+// <run> unless checkpointDir or checkpointRun tells them apart; a run killed as a whole dispatches no cleanup seat — the
 // next run's cleanup sweeps run directories untouched for more than a day; seats and the cleanup seat
 // must see the same TMPDIR.
 const SCRATCH_BASE_SH =
   't="${TMPDIR:-/tmp}"; case "$t" in /*) ;; *) t=/tmp ;; esac\n' +
   'b="${t%/}/pai-ensemble-scratch-$(id -u)"'
 const SCRATCH_UNLOCK_SH = (v) => `if [ -d "$${v}" ] && [ ! -L "$${v}" ]; then chmod -R u+rwx "$${v}" 2>/dev/null; fi`
-function scratchFor(dirKey, runLabel) {
-  // [A-Za-z0-9._-] only (hex key + fileTag), so it is safe inside the double-quoted paths below.
-  const run = dirKey + (typeof runLabel === 'string' && runLabel !== '' ? '.run-' + fileTag(runLabel) : '')
+function scratchFor(dirKey, ckDir, runLabel) {
+  // [A-Za-z0-9._-] only (hex keys + fileTag), so it is safe inside the double-quoted paths below.
+  const run =
+    dirKey +
+    (typeof ckDir === 'string' && ckDir !== '' ? '.dir-' + fnv1a64Hex(ckDir.replace(/(.)\/+$/, '$1')).slice(0, 8) : '') +
+    (typeof runLabel === 'string' && runLabel !== '' ? '.run-' + fileTag(runLabel) : '')
   return {
     run,
     display: '${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/' + run,
@@ -1275,7 +1281,7 @@ const ckStats = (initResult, resumedSeats = [], disabledSeats = []) =>
     ? { enabled: true, dir: CKPT.display, argsDigest: ARGS_DIGEST, argsFile: CKPT.argsName, initDispatched: !!initResult, argsSaved: !!(initResult && initResult.saved), resumedSeats, disabledSeats }
     : { enabled: false, argsDigest: ARGS_DIGEST }
 // #137: independent of checkpointing — the same directory whether it is on or off.
-const SCRATCH = scratchFor(DIR_KEY, A.checkpointRun)
+const SCRATCH = scratchFor(DIR_KEY, A.checkpointDir, A.checkpointRun)
 
 // Guard an unknown profile. (The empty-lens case — including profile:"custom" which ships no
 // built-in lenses — is handled AFTER composition below, where division-by-zero / false-PASS would
