@@ -893,6 +893,159 @@ test('#27 r3 T28 dataBlock（CONTEXT／PRIOR）的 sentinel 中和：單行偽�
   }
 })
 
+// ── #73：本機路徑與帳號資訊不逐字進報表 ─────────────────────────────────────────
+// 失敗 body 轉述的是 codex-call 的 stderr：家目錄底下的絕對路徑（run 目錄、--output、--prompt-file）
+// 與後端錯誤本文裡的帳號資訊（信箱、account／user／organization id）。報表會貼到公開的 PR／issue。
+// engine 沒有檔案系統也沒有環境變數——不知道家目錄是什麼——所以只能依形狀遮。
+// 測試資料裡的信箱一律組出來：原始碼不寫字面的信箱，路徑裡的使用者名稱也只用代號。
+const AT = U(0x40)
+const mailOf = (local, domain) => local + AT + domain
+const R_USER = '[REDACTED-USER]'
+const R_MAIL = '[REDACTED-EMAIL]'
+async function relayed(body) {
+  const { f } = await failFinding(body)
+  const q = fencedPart(f.body)
+  assert.ok(q, `沒有引用區塊：${f.body}`)
+  return { f, inner: q.inner }
+}
+
+test('#73 T1 家目錄路徑：使用者名稱換成標記，路徑其餘部分留著（/Users、/home、file://、巢狀前綴、Windows、JSON 跳脫）', async () => {
+  const cases = [
+    // [輸入, 不得出現的名稱, 必須原樣留下的片段]
+    ['FAILED 2 cannot finalize run: left in place at /Users/localuser01/.cache/codex-call/runs/abc.done (exit code 1)', 'localuser01', `/Users/${R_USER}/.cache/codex-call/runs/abc.done (exit code 1)`],
+    ['error: cannot read /home/ci-runner/.codex/auth.json', 'ci-runner', `/home/${R_USER}/.codex/auth.json`],
+    ['[codex-call] wrote 5120 chars to file:///Users/localuser01/work/out.md', 'localuser01', `file:///Users/${R_USER}/work/out.md`],
+    ['realpath /System/Volumes/Data/Users/localuser01/x.diff', 'localuser01', `/System/Volumes/Data/Users/${R_USER}/x.diff`],
+    ['open failed: /var/home/localuser01/x', 'localuser01', `/var/home/${R_USER}/x`],
+    ['ENOENT C:\\Users\\localuser01\\AppData\\Local\\x.log', 'localuser01', `C:\\Users\\${R_USER}\\AppData\\Local\\x.log`],
+    ['{"path":"C:\\\\Users\\\\localuser01\\\\x.log"}', 'localuser01', `C:\\\\Users\\\\${R_USER}\\\\x.log`],
+    ['{"path":"\\/Users\\/localuser01\\/.codex\\/auth.json"}', 'localuser01', `\\/Users\\/${R_USER}\\/.codex\\/auth.json`],
+    ['run left in place at /home/localuser01 (exit code 2)', 'localuser01', `/home/${R_USER} (exit code 2)`],
+    ['The file ' + U(0x201c) + '/Users/first.last' + U(0x201d) + ' could not be opened', 'first.last', `/Users/${R_USER}` + U(0x201d) + ' could not be opened'],
+    ['PATH=/Users/acct111/bin:/home/acct222/bin', 'acct111', `/Users/${R_USER}/bin:/home/${R_USER}/bin`],
+    ['PATH=/Users/acct111/bin:/home/acct222/bin', 'acct222', '/bin'],
+    ['no such file: /Users/' + U(0x4f7f, 0x7528, 0x8005) + '/x.md', U(0x4f7f, 0x7528, 0x8005), `/Users/${R_USER}/x.md`],
+    ['no such file: /Users/' + mailOf('acct333', 'corp.example') + '/x.md', 'acct333', `/Users/${R_USER}/x.md`],
+  ]
+  for (const [body, name, kept] of cases) {
+    const { f, inner } = await relayed(body)
+    assert.ok(!f.body.includes(name), `使用者名稱沒被遮：${body} → ${f.body}`)
+    assert.ok(inner.includes(kept), `路徑其餘部分沒有留下（應含 ${kept}）：${inner}`)
+  }
+})
+
+test('#73 T2 信箱：整個位址換成標記，前後文留著', async () => {
+  const cases = [
+    [mailOf('acct.one', 'example.com'), 'acct.one', 'example.com'],
+    [mailOf('acct+tag', 'mail.corp.example.org'), 'acct+tag', 'corp.example.org'],
+    [mailOf('ACCT_9', 'EXAMPLE.IO'), 'ACCT_9', 'EXAMPLE.IO'],
+  ]
+  for (const [mail, local, domain] of cases) {
+    for (const wrap of [(m) => `FAILED 2 HTTP 403: {"detail":"workspace of ${m} is deactivated"} (exit code 2)`,
+      (m) => `error: signed in as <${m}>, plan expired`, (m) => `mailto:${m}?subject=x`, (m) => `HTTP 401 ${m}`]) {
+      const body = wrap(mail)
+      const { f, inner } = await relayed(body)
+      assert.ok(!f.body.includes(local) && !f.body.includes(domain), `信箱沒被遮：${body} → ${f.body}`)
+      assert.equal(inner, wrap(R_MAIL), `信箱以外的文字被動到了：${inner}`)
+    }
+  }
+})
+
+test('#73 T3 帳號識別：account／user／organization id、email、username 等 key 的值，以及內文裡的 org-…／user-… id', async () => {
+  const uuid = '0f1e2d3c-4b5a-4978-8a9b-0c1d2e3f4a5b'
+  const keyed = [
+    [`{"account_id":"${uuid}","type":"usage_limit_reached"}`, uuid],
+    [`x-backend-account-id: ${uuid}`, uuid],
+    [`{"backend_account_id":"${uuid}"}`, uuid],
+    ['{\\"user_id\\":\\"user-short1\\",\\"message\\":\\"quota\\"}', 'user-short1'],
+    ['{"accountId":"acc 77 x"}', 'acc 77 x'],
+    ['{"organization_id":"org-short9"}', 'org-short9'],
+    ['{"org_id":123456}', '123456'],
+    ['x-organization: tenant-zz', 'tenant-zz'],
+    [`{"email":"${mailOf('acct.one', 'example.com')}"}`, 'acct.one'],
+    ['{"user_email":"not-an-address-shape"}', 'not-an-address-shape'],
+    ['username=localuser01', 'localuser01'],
+    ["'user_name': 'local user'", 'local user'],
+  ]
+  for (const [shape, secret] of keyed) {
+    const { f } = await failFinding(`FAILED 2 HTTP 403 ${shape} (exit code 2)`)
+    assert.ok(!f.body.includes(secret), `帳號識別沒被遮：${shape} → ${f.body}`)
+    assert.ok(f.body.includes('(exit code 2)'), `(exit code N) 被吃掉：${f.body}`)
+  }
+  // 沒有 key 的 id：只認 org-／user- 加上 16 個以上、含數字的英數字元；前綴留著，讀者看得出遮的是哪一種
+  const org = 'org-Ab12Cd34Ef56Gh78Ij90Kl12'
+  const usr = 'user-Zz99Yy88Xx77Ww66Vv55Uu44'
+  const body = `FAILED 2 HTTP 429: Rate limit reached for model-x in organization ${org} on requests per min (for ${usr}). (exit code 2)`
+  const { f, inner } = await relayed(body)
+  assert.ok(!f.body.includes(org.slice(4)) && !f.body.includes(usr.slice(5)), `內文裡的 id 沒被遮：${f.body}`)
+  assert.equal(inner, 'FAILED 2 HTTP 429: Rate limit reached for model-x in organization org-[REDACTED] on requests per min (for user-[REDACTED]). (exit code 2)')
+})
+
+test('#73 T4 一般的診斷文字原樣留著：不是家目錄的路徑、~、URL、request id、run id、帶連字號的普通字、不成信箱的 @', async () => {
+  const body = [
+    'FAILED 2 HTTP 429: {"error":{"type":"usage_limit_reached","plan_type":"plus","resets_in_seconds":470169}} (exit code 2)',
+    '[codex-call] worker.log tail:',
+    '[codex-call] wrote 1234 chars to ~/.cache/codex-call/out.md',
+    'error: cannot read prompt file: /tmp/pai-ensemble/artifact.diff',
+    'POST https://backend.example/backend-api/codex/responses request-id: r-123',
+    'run 0123456789abcdef0123456789abcdef is gone, removed by the caller that reported it; do not retry',
+    '/var/folders/zz/abc123/T/x /usr/bin/swift /private/tmp/claude-501/out $HOME/.codex ~/.codex/auth.json',
+    'docs say /Users/<name>/.codex and /home/<name>; see /home/ for details; /usr/home is unused',
+    'user-supplied value, user-agent codex_cli_rs, org-wide setting, user-0000 short, org-abcdefghijklmnopqrstuvwx letters only',
+    '@test annotation, a @ b, x@y without a domain, 3 @ 4.5, pkg@1.2.3, @scope/pkg',
+    'lock already held by pid 4242; HTTP 401; id resp_0123456789abcdef; model m-1',
+  ].join('\n')
+  const { inner } = await relayed(body)
+  assert.equal(inner, body, '一般的診斷文字被改動了')
+})
+
+test('#73 T5 title 與 integrity 路徑（agent 的錯誤訊息）也遮路徑與信箱', async () => {
+  const mail = mailOf('acct.one', 'example.com')
+  const { f } = await codexFindingTitled({ severity: 'LOW', title: `Cross-model pass incomplete: cannot read /Users/localuser01/x.md (${mail})`, file: null, body: 'b' },
+    (x) => /^Cross-model pass incomplete: cannot read/.test(x.title))
+  assert.equal(f.title, `Cross-model pass incomplete: cannot read /Users/${R_USER}/x.md (${R_MAIL})`)
+  const thrower = async (_p, o) => {
+    if (o && o.label === 'codex') throw new Error(`ENOENT: no such file or directory, open '/home/localuser01/.claude/x.json' (${mail})`)
+    return { findings: [] }
+  }
+  const [g] = codexOut(await runEnsemble(CODEX_ON, thrower))
+  assert.ok(!g.body.includes('localuser01') && !g.body.includes('acct.one'), `agent 錯誤訊息裡的路徑／信箱沒被遮：${g.body}`)
+  const q = fencedPart(g.body)
+  assert.equal(q && q.inner, `ENOENT: no such file or directory, open '/home/${R_USER}/.claude/x.json' (${R_MAIL})`)
+})
+
+test('#73 T6 遮罩是冪等的，遮過的標記不會再被當成路徑／信箱／id', async () => {
+  const once = (await relayed(`FAILED 2 /Users/localuser01/x ${mailOf('acct.one', 'example.com')} org-Ab12Cd34Ef56Gh78Ij90Kl12 (exit code 2)`)).inner
+  assert.equal(once, `FAILED 2 /Users/${R_USER}/x ${R_MAIL} org-[REDACTED] (exit code 2)`)
+  assert.equal((await relayed(once)).inner, once)
+})
+
+test('#73 T6b pre-clamp 不能把信箱截成沒遮的 local part＋半個網域', async () => {
+  // 7000 多個會被剝掉的零寬字元把信箱推到 8000 字元 pre-clamp 的邊界：網域只剩前 4 個字元、還沒有句點
+  const head = 'FAILED 2 HTTP 403 signed in as '
+  const mail = mailOf('acct.one', 'example.com')
+  const { f } = await failFinding(head + U(0x200b).repeat(8000 - head.length - 'acct.one'.length - 1 - 4) + mail)
+  assert.ok(!f.body.includes('acct.one'), `被 pre-clamp 截斷的信箱未遮罩：${f.body.slice(0, 200)}`)
+  // 沒被截斷的文字結尾不套用這條規則：「x@y」這種不成信箱的字樣留著（T4 也守著這一點）
+  const { inner } = await relayed('FAILED 2 mention of x' + AT + 'y')
+  assert.equal(inner, 'FAILED 2 mention of x' + AT + 'y')
+})
+
+test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、很長的 local part／網域、大量 org-／user-、大量帳號 key', async () => {
+  const N = 7900
+  const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
+  // 基準用 `#`：它不屬於任何一條規則的字元集（用 `a` 當基準的話，信箱 local part 的掃描退化時基準會一起變慢）
+  const baseline = await fastestMs(() => failFinding('FAILED 2 ' + '#'.repeat(N)))
+  for (const [name, body] of [['long local, no @', 'a'.repeat(N)], ['/Users/ repeats', rep('/Users/')], ['/home// repeats', rep('/home//')], ['long name', '/Users/' + 'a'.repeat(N)],
+    ['backslash separators', '\\Users' + '\\'.repeat(N)], ['a@ repeats', rep('a@')], ['@ run', AT.repeat(N)], ['long domain', 'x' + AT + 'a'.repeat(N)],
+    ['dotted domain', 'x' + AT + rep('a.')], ['dotted local', rep('a.') + AT], ['a@a. repeats', rep('a@a.')], ['org- repeats', rep('org-')],
+    ['user- long', 'user-' + 'a'.repeat(N)], ['"account_id":" repeats', rep('"account_id":"')], ['email= repeats', rep('email=')],
+    ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)]]) {
+    const ms = await fastestMs(() => failFinding(body))
+    assert.ok(ms - baseline < 20, `${name}：${ms.toFixed(1)} ms（基準 ${baseline.toFixed(1)} ms）——不是線性時間`)
+  }
+})
+
 // ── runner ── 新案請加在這條線之上；迴圈之後註冊的 test() 不會執行。
 let pass = 0
 let fail = 0

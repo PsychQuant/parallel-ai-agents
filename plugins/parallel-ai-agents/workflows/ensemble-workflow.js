@@ -364,7 +364,8 @@ function dataBlock(label, text) {
 //   3. strip ANSI, C0/C1 controls, bidi, zero-width, BOM, soft hyphen, CGJ, variation selectors,
 //      Hangul fillers, Tags block (superset of codex-call's sanitizeBackendText+stripInvisibleUnicode),
 //      and U+E000 (the masker's own placeholder, so input cannot forge one);
-//   4. mask credentials (maskSecrets — the shapes it covers are listed there);
+//   4. mask credentials (maskSecrets — the shapes it covers are listed there), then who and where
+//      (maskLocalIdentity, #73: the user name in a home-directory path, email addresses, account ids);
 //   5. collapse every run of 8+ backticks to 7 + '…' and neutralise sentinels, BEFORE the clamp, so
 //      what the clamp counts is what gets rendered: no fence the engine builds around this text is
 //      longer than 8 backticks, and a neutralised marker's growth (24 → 34 chars) is inside the budget;
@@ -386,7 +387,14 @@ const EXIT_PH = '\uE000'
 // PWD=/some/dir is masked too, a harmless over-mask). The lookbehind anchors it to a key start, so
 // the lookahead runs once per key and the scan stays linear; the key itself is then consumed whole.
 const SECRET_WORDS = 'token|secret|api[_-]?key|apikey|password|passwd|passphrase|credential|private[_-]?key|authorization|cookie'
-const SECRET_KEY = String.raw`(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:${SECRET_WORDS})|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pwd)(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]+`
+// #73: keys that name WHOSE account this is rather than a credential — account_id (also as the
+// …-account-id request header codex-call sends), user_id, org_id / organization(_id), email,
+// username; like the credential words, anywhere in the key. The report these bodies land in may be posted
+// publicly, and a backend error body can carry them. They ride the same key machinery (quoted, escaped
+// JSON, unquoted, numeric) and get the same [REDACTED]. Deliberately NOT here: plan_type, request ids,
+// run ids, model names — diagnostics, and none of them says who the account belongs to.
+const IDENTITY_WORDS = 'account[_-]?id|user[_-]?id|org[_-]?id|organi[sz]ation|email|user[_-]?name'
+const SECRET_KEY = String.raw`(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:${SECRET_WORDS}|${IDENTITY_WORDS})|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pwd)(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]+`
 // The ONLY keys whose all-digit value is kept: token COUNTS (input_tokens, output_tokens,
 // total_tokens, max_tokens, prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
 // max_output_tokens, num_tokens, token_count, tokens — and *_tokens_details, whose {…} value is left
@@ -551,6 +559,34 @@ function maskSecrets(s) {
   let k = 0
   return t.replace(/\uE000/g, () => (k < suffixes.length ? suffixes[k++] : ''))
 }
+// #73: who ran this and where. codex-call's stderr names files under the home directory (the run
+// directory, --output, --prompt-file, auth.json) and a backend error body can name the account. The
+// engine has no filesystem and no environment — it cannot ask what the home directory or the user
+// name is — so this is by SHAPE only:
+//   - a home-directory path: the component after /Users/ or /home/ (any prefix before it — file://,
+//     /System/Volumes/Data, /var; either separator, also JSON-escaped: C:\Users\x, \/Users\/x) is
+//     replaced by a marker. Everything else in the path stays, so "which file" is still readable.
+//     The name runs to the next separator, whitespace, quote, bracket or `:` — a name with a space in
+//     it is masked only up to the space. /Users/<name> (a placeholder) and ~/… are left alone.
+//   - an email address (ASCII local part @ dotted domain), whole — and, when the pre-clamp cut the
+//     text, an address the cut left unfinished at the very end (local part @ partial domain);
+//   - an account id standing in prose, in the backend's own format: org-… / user-… followed by 16+
+//     alphanumerics with at least one digit (so user-supplied, org-wide and the like are not ids).
+//     The prefix is kept.
+// Account ids under a key (account_id, user_id, …) are IDENTITY_WORDS, handled by maskSecrets.
+// NOT covered: a user name outside these path shapes (a bare word, a host name), a home directory
+// somewhere else (/root, /var/root, a custom location), UUID-shaped ids with no key, and the
+// directory names UNDER the home directory (they are kept on purpose — see above).
+// Every pattern is anchored so the scan stays linear on adversarial input (test #73 T7).
+const HOME_PATH_RE = /([\\/](?:Users|home)[\\/]+)[^\\/\s"'`<>|:*?,;()[\]{}=&#\u2018\u2019\u201C\u201D\uE000]+/g
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/g
+const EMAIL_CUT_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$/
+const BARE_ACCOUNT_ID_RE = /(?<![A-Za-z0-9])(org|user)-(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,}/g
+function maskLocalIdentity(s, cut = false) {
+  let t = s.replace(HOME_PATH_RE, '$1[REDACTED-USER]').replace(EMAIL_RE, '[REDACTED-EMAIL]')
+  if (cut) t = t.replace(EMAIL_CUT_RE, '[REDACTED-EMAIL]')
+  return t.replace(BARE_ACCOUNT_ID_RE, `$1-${REDACTED}`)
+}
 function neutraliseSentinels(s) {
   return s.replace(SENTINEL_RE, '<<<PAI_ENSEMBLE_MARKER_STRIPPED>>>')
 }
@@ -576,7 +612,7 @@ function boundExternalText(text, maxLines = EXTERNAL_MAX_LINES, maxChars = EXTER
     .replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\u3164\uE000\uFE00-\uFE0F\uFEFF\uFFA0]/g, '') // soft hyphen, CGJ, ALM, Hangul fillers, zero-width, bidi, EXIT_PH, variation selectors, BOM
     .replace(/[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu, '')                                 // Tags block, variation selectors supplement
     .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')      // lone surrogates in the input → U+FFFD
-  s = maskSecrets(s)
+  s = maskLocalIdentity(maskSecrets(s), truncated)   // truncated here = the pre-clamp cut the input
   s = neutraliseSentinels(s.replace(/`{8,}/g, '`'.repeat(MAX_BACKTICK_RUN) + '…')).trim()
   if (!s) return { text: null, truncated }
   const lines = s.split('\n')
