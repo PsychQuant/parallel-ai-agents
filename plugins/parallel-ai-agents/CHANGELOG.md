@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **codex 席次只讀、只刪本次 run 自己的輸出檔，輪詢有呼叫端的上限（#76）**。原本 `--poll` 印出 `DONE <path>` 之後，prompt 叫包裝用的 agent 讀那個路徑、再 `rm -f '<path>'`，路徑是什麼就刪什麼；輪詢則是「印 RUNNING 就再問一次」，沒有次數上限，而 prompt、`bin/codex-call` 的一行註解與兩份 SKILL.md 都寫著不會無限輪詢。`codex-call` 的期限是從 `meta.json` 讀出來的，寫得進 run 目錄的人改掉裡面的值，它就一直回 `RUNNING`。
+  - **輸出路徑由 shell 比對**：輪詢命令把 `--poll` 的答案和 `DONE $HOME/.cache/codex-call/runs/<id>.out.md`（engine 沒傳 `--output`，所以這就是本次 run 的輸出）做整個字串的比對，相同才把那一行印給 agent。`RUNNING`、`TIMEOUT` 與 `FAILED` 開頭的行照樣印出，`FAILED` 之後的行是原因的延續，前面加上 `| ` 印出；其他的行（指向別的路徑的 `DONE` 在內）只印 `PAI_CODEX_OUTPUT_MISMATCH`，agent 看不到那一行，這次 cross-model pass 回報為未完成，不讀檔、不刪檔，接回時也不重新 detach。
+  - **刪除命令只由 run id 組出來**：`rm -f -- "$HOME/.cache/codex-call/runs/<id>.out.md"`，id 不是純英數就印 `PAI_CODEX_RM_REFUSED`、什麼都不刪。`DONE` 印出的路徑不再進任何命令。
+  - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
+  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時視為從頭開始，輪詢中則 `--abort` 後回報未完成。
+  - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
+  - `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"），Swift 的行為沒有變；檔案的位元組因此不同，以雜湊 vendoring 這個檔的下游會看到差異。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）。
+
+### Changed
+
+- **codex 席次的 prompt 變了（#76）**，所以它的席次鍵也變了：升級後第一輪，舊版 run 留下的 codex 席次紀錄與 journal 快取對不上，接回舊 run 時 codex 席次會從頭做（開新的 codex-call）。其他席次的 prompt 沒有變。
+
 ## [2.26.0] - 2026-11-02
 
 ### Added
