@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`test/codex-call-detach.bats` 在非 macOS 上會 `rm -rf` 外部環境的 `$TMP`（#152）**。`setup()` 在 `TMP="$(mktemp -d)"` 之前就 skip（不是 macOS 或沒有 swift），bats 照樣跑 `teardown()`，而 `teardown()` 無條件 `rm -rf "$TMP"`，刪掉的是外部環境繼承來的值（很多容器 export `TMP=/tmp`）；同一個 teardown 還會在 `BASE` 沒設時對 `/*/` 的每個目錄名呼叫 `--abort`，並在 `HOME_ORIG` 沒設時把 `HOME` 設成空字串。現在 `setup()` 一開頭 `unset SETUP_DONE BASE`，`mktemp` 之後才設 `SETUP_DONE=1`，`teardown()` 第一行 `[ -n "${SETUP_DONE:-}" ] || return 0`，`BASE` 沒設時不迴圈。`codex-call-json-schema.bats` 與 `codex-call-stream-framing.bats` 的 teardown（只還原 `HOME`，不刪東西）加上同樣的記號。macOS + swift 上 setup 不 skip，清理行為不變；會踩到的是在 Linux、容器或沒有 swift 的機器上跑整個 `test/`、環境裡又有 `TMP` 的情形。修正後不論環境裡有沒有 `TMP`，skip 路徑都不清任何東西。
+  - 測試：新增 `test/bats-teardown-safety.bats`，2 個 case（`grep -c "^@test" test/bats-teardown-safety.bats`）。在那幾支會 skip 的地方（macOS + swift 上自己 skip），以 `TMP` 指向 canary 目錄、並帶入外部環境同名的 `SETUP_DONE=1`、`BASE`、`HOME_ORIG` 跑每一支 `codex-call-*.bats`，斷言每一則都 skip、canary 還在（`setup()` 開頭的 `unset` 拿掉也會轉紅）；另以留下標記的 `chflags` stub 斷言 detach 的 teardown 沒有往下做。
+
 ## [2.26.0] - 2026-11-02
 
 ### Added

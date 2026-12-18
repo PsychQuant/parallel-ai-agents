@@ -18,16 +18,20 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  unset SETUP_DONE                           # #152：外部環境帶進來的同名變數不算數
   BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
     || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
   T="$BATS_TEST_TMPDIR"
   export HOME_ORIG="$HOME"
+  SETUP_DONE=1
   export HOME="$T/home"; mkdir -p "$HOME"
   printf '%s\n' '{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}' >"$T/schema.json"
 }
 
 teardown() {
+  # #152：bats 在 setup 裡 skip 之後照樣跑 teardown；那時 HOME_ORIG 沒設（或是外部環境的值），不還原
+  [ -n "${SETUP_DONE:-}" ] || return 0
   export HOME="$HOME_ORIG"
 }
 
