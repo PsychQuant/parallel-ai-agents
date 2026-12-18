@@ -14,10 +14,15 @@
 bats_require_minimum_version 1.5.0   # `run --separate-stderr`（round 7 起使用）
 
 setup() {
+  # #152：bats 在 setup 裡 skip 之後照樣跑 teardown。teardown 只在這個記號設了之後才清東西，
+  # 否則 $TMP／$BASE 是外部環境繼承來的值（很多容器 export TMP=/tmp），rm -rf 會刪掉它。
+  # 先 unset，外部環境帶進來的同名變數不算數。
+  unset SETUP_DONE BASE
   BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
     || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
   TMP="$(mktemp -d)"
+  SETUP_DONE=1                               # 從這裡起 $TMP 是本測試自己建的
   export HOME_ORIG="$HOME"
   # 隔離 base：contract §3 說 base 在 $HOME 之下，測試用假 HOME 免得污染真的
   # 注意：HOME 只隔離 run base，不隔離憑證（AUTH_FILE 走 passwd db，round 4 R4-6）——擋住測試打線上
@@ -73,12 +78,16 @@ time.sleep(30)' "$1" >/dev/null 2>&1 &
 }
 
 teardown() {
+  [ -n "${SETUP_DONE:-}" ] || return 0       # #152：setup 在 mktemp 之前 skip／失敗，沒有東西要清
   # 清掉本測試留下的 worker —— 走契約的 --abort，不用 pkill -f 盲殺
   # （`pkill -f _worker` 會殺到任何 argv 含 _worker 的無關程序）。
-  for d in "$BASE"/*/; do
-    [ -d "$d" ] || continue
-    "$BIN" --abort "$(basename "$d")" >/dev/null 2>&1 || true
-  done
+  # BASE 沒設（setup 在設它之前失敗）時不迴圈：否則展開成 `/*/`。
+  if [ -n "${BASE:-}" ]; then
+    for d in "$BASE"/*/; do
+      [ -d "$d" ] || continue
+      "$BIN" --abort "$(basename "$d")" >/dev/null 2>&1 || true
+    done
+  fi
   export HOME="$HOME_ORIG"
   chflags -R nouchg "$TMP" 2>/dev/null || true       # round 5 F-11：uchg 案例被中途殺掉時 rm -rf 會失敗
   rm -rf "$TMP"
