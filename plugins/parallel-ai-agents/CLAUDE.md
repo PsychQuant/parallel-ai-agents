@@ -30,7 +30,9 @@ ensemble（以 code profile 為例）
 └── Codex（gpt-5.x — model 由 codex-pro 治理契約解析（references/codex-governance.md，#23）；跨模型盲驗，--codex 開）
 ```
 
-`Workflow` tool 不存在的舊版 Claude Code → fallback **Backend B — legacy TeamCreate fan-out**（同一 message 啟動 N 個 general-purpose Agent + Codex Bash）。兩 backend 報表一致。
+skill 以名字 `parallel-ai-agents:pai-ensemble` 呼叫這支 harness，不傳 plugin 目錄裡的路徑（Workflow 會拒絕，#154）。呼叫方式與各種失敗的處置：`references/engine-dispatch.md`。
+
+workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒）→ fallback **Backend B — legacy TeamCreate fan-out**（同一 message 啟動 N 個 general-purpose Agent + Codex Bash）。兩 backend 報表一致。例外：`ensemble-eval` 與 `ensemble-minutes-review` 沒有 Backend B。
 
 ## 依賴
 

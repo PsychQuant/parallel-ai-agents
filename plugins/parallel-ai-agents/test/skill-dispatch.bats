@@ -1,0 +1,68 @@
+#!/usr/bin/env bats
+# ensemble-* skill 怎麼把 engine 交給 Workflow tool（#154）。
+# Workflow 只收它自己回傳過的 script 路徑，或 session 的工作目錄與 /add-dir 目錄裡的檔；plugin 目錄裡的
+# 路徑會被拒。Claude Code 會把 plugin 的 workflows/ 以「<plugin 名稱>:<meta.name>」註冊成具名 workflow，
+# 所以 skill 一律以名字呼叫。名字從 plugin.json 與 engine 的 meta 讀出來組，兩邊任一改名這裡就紅。
+
+setup() {
+  ROOT="${BATS_TEST_DIRNAME}/.."
+  SKILLS="$ROOT/skills"
+  ENGINE="$ROOT/workflows/ensemble-workflow.js"
+  PLUGIN_NAME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "$ROOT/.claude-plugin/plugin.json")"
+  META_NAME="$(sed -n "/^export const meta = {/,/^}/s/^  name: '\([^']*\)',\$/\1/p" "$ENGINE")"
+  NAME="$PLUGIN_NAME:$META_NAME"
+}
+
+@test "名字組得出來：plugin 名稱與 meta.name 都不是空的（#154）" {
+  [ -n "$PLUGIN_NAME" ]
+  [ -n "$META_NAME" ]
+}
+
+@test "六個 skill 都以 name 呼叫 engine，沒有一個傳 scriptPath（#154）" {
+  local f n=0
+  for f in "$SKILLS"/ensemble-*/SKILL.md; do
+    n=$((n + 1))
+    grep -qF "name: \"$NAME\"" "$f" || { echo "沒有以 $NAME 呼叫：$f"; return 1; }
+    if grep -n 'scriptPath' "$f"; then echo "還在傳 scriptPath：$f"; return 1; fi
+  done
+  [ "$n" -eq 6 ]
+}
+
+@test "有 legacy 流程的四個 skill：開新的 run 被拒時改走 legacy，不停住，也指到處置表（#154）" {
+  local s f line
+  for s in code-review lecture-review academic-review; do
+    f="$SKILLS/ensemble-$s/SKILL.md"
+    line="$(grep 'workflow backend 不可用' "$f")"
+    [[ "$line" == *'開新的 run 被拒'*'fallback 到 Backend B'*'不要停在這裡'*'被權限擋下都不算不可用'*'references/engine-dispatch.md'* ]] || { echo "處置不完整：$f"; return 1; }
+  done
+  f="$SKILLS/ensemble-compose/SKILL.md"
+  line="$(grep '開新的 run 被拒' "$f")"
+  [[ "$line" == *'時走這裡，不要停下來'*'被權限擋下都不算不可用'*'references/engine-dispatch.md'* ]] || { echo "處置不完整：$f"; return 1; }
+}
+
+@test "ensemble-eval 沒有 legacy 流程：backend 不可用時停下來、不評分（#154）" {
+  local f="$SKILLS/ensemble-eval/SKILL.md"
+  grep -q 'workflow backend 不可用時不評分' "$f"
+  grep -q '第一次被拒就停，跳過 Phase 2 與 3' "$f"
+}
+
+@test "engine-dispatch.md：以 name 呼叫，被權限擋下與接回被拒都不改跑 legacy（#154）" {
+  local f="$ROOT/references/engine-dispatch.md" line
+  grep -qF "Workflow({name: \"$NAME\", args})" "$f"
+  line="$(grep '^| 被權限擋下' "$f")"
+  [[ "$line" == *'停下來告訴使用者，不改跑 legacy 流程'* ]]
+  line="$(grep '^| 接回' "$f")"
+  [[ "$line" == *'還在跑時，不得改跑 legacy 流程'* ]]
+}
+
+@test "接回的寫法也以 name 呼叫（checkpoint-protocol.md，#154）" {
+  grep -qF "Workflow({name: \"$NAME\", resumeFromRunId, args})" "$ROOT/references/checkpoint-protocol.md"
+  run grep -nF 'Workflow({scriptPath' "$ROOT/references/checkpoint-protocol.md"
+  [ "$status" -eq 1 ]
+}
+
+@test "engine 檔頭寫出名字，不再說 plugin 不能註冊具名 workflow（#154）" {
+  grep -qF "name: \"$NAME\"" "$ENGINE"
+  run grep -n 'cannot register a NAMED workflow' "$ENGINE"
+  [ "$status" -eq 1 ]
+}

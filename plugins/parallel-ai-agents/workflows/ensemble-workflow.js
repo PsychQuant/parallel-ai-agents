@@ -1,10 +1,12 @@
 /**
  * pai-ensemble — dynamic-workflow backend for the parallel-ai-agents ensemble-* skills.
  *
- * Shipped as a plain version-controlled file (mirrors idd-verify design D2): Claude Code
- * plugins cannot register a NAMED workflow, so each ensemble-* skill READS this file and
- * passes it to the Workflow tool's `scriptPath`/`script` parameter at call time, supplying
- * inputs via `args`. The legacy TeamCreate + single-message fan-out backend emits the SAME
+ * Shipped as a plain version-controlled file in the plugin's `workflows/` directory. Claude Code
+ * registers it under the plugin's namespace, so every ensemble-* skill calls the Workflow tool with
+ * `name: "parallel-ai-agents:pai-ensemble"` (<plugin name>:<meta.name>) and supplies inputs via
+ * `args`. Do not pass this file's path as `scriptPath`: Workflow loads only a script path it
+ * returned itself or a file the session may already read (such as one in its working directory), so
+ * it refuses one in the plugin directory (#154; references/engine-dispatch.md). The legacy TeamCreate + single-message fan-out backend emits the SAME
  * findings shape, so everything downstream (the comparison-table report, the next-step menu)
  * is backend-agnostic — the skill renders identically whichever backend ran.
  *

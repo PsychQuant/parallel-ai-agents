@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **五個 ensemble skill 改以名字呼叫 engine，不再傳會被拒的 `scriptPath`（#154）**。`ensemble-code-review`、`ensemble-lecture-review`、`ensemble-academic-review`、`ensemble-compose`、`ensemble-eval` 原本把 plugin 目錄裡的 `workflows/ensemble-workflow.js` 當 `scriptPath` 傳，但 Workflow 只收它自己回傳過的路徑，或 session 本來就讀得到的檔（例如工作目錄裡的），所以呼叫被拒。現在和 `ensemble-minutes-review` 一樣傳 `name: "parallel-ai-agents:pai-ensemble"`：Claude Code 會把 plugin 的 `workflows/` 以 plugin 名稱註冊成具名 workflow，不需要讀檔權限，也不必在使用者的工作目錄放一份副本。
+- **開新的 run 被拒時，視為 workflow backend 不可用，不再停住**：code、lecture、academic、compose 改走 legacy 流程，並在報告裡寫出錯誤原文；`ensemble-eval` 沒有 legacy 流程，停下來、不評分。參數寫錯、接回被拒、被權限擋下都不算不可用，各自的處置寫在新的 `references/engine-dispatch.md`。
+- `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫。新增 `test/skill-dispatch.bats`。
+
 ## [2.26.0] - 2026-11-02
 
 ### Added

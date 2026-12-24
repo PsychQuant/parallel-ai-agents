@@ -45,7 +45,7 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
 ### Phase 1: 跑 K 次真 ensemble
 
 1. 解析 `FIX=${CLAUDE_PLUGIN_ROOT}/eval/fixtures/<fixture>`；`mktemp -d` 建 results 目錄。
-2. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。然後 **K 次**呼叫 `Workflow` tool（`scriptPath` = `${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js`）：
+2. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。然後 **K 次**呼叫 `Workflow` tool（`name: "parallel-ai-agents:pai-ensemble"`，不要傳 plugin 目錄裡的檔案路徑，#154）：
 
    ```json
    {
@@ -69,6 +69,10 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
    ⚠️ **contextBlock 必須中性** —— 跟真實審閱一模一樣。**絕不提「eval」「fixture」「埋了缺陷」
    「manifest」**，否則 reviewer 會被 prime 去找碴，偵測率失真（量到的是 prompted recall 不是
    natural recall）。
+   ⚠️ **workflow backend 不可用時不評分（#154）**：`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID。
+   本 skill 沒有 legacy 流程可以代替：第一次被拒就停，跳過 Phase 2 與 3，不要報成偵測率 0；有跑完的 run 就留著
+   results 目錄並印出路徑（Phase 4 不刪）。被權限擋下時也停下來告訴使用者。細節見
+   [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
 3. 每次 Workflow 回傳的 `{findings, verdict, stats}` **原封不動**用 Write 存 `results/run-<i>.json`。
    某 run 若 `stats.integrity > 0`（有 lens 沒跑完），照存 —— grader 會把 integrity 列在報表，
    integrity 多的 run 結果不可信，考慮補跑。
