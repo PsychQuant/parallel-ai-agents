@@ -11,6 +11,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### `pai-lenses` 併回本 repo（#33）：範圍
+
+> 版本：這一段原本先後記成 2.24.0、2.25.0；兩個編號後來都被 main 上的其他版本用掉（#88 的 `--image`、#92 的 `--json-schema`），所以改放 [Unreleased]，版本號在發版時決定。文中的「本版」指這一段。
+
+`pai-lenses` 從獨立 repo 併回本 repo 成為第二個 plugin，並把三層 lens 疊加的文件與 CI 閘門補齊。
+
+> **範圍說明**：本版**不含**層 ③ 的自動回流工具。它原本在同一個 PR 裡，經多輪 6-AI verify
+> （HIGH 數 15 → 18 → 32 → 14 → 15 → 4 → 3 → R8 降級 → 11 → 7 → …，逐輪見下方各 Fixed 段；R8 只有 1/6 agent 完成，
+> 不計入序列但其 CRITICAL 已修。R9 的 11 個 HIGH 偏高是因為四個 core lens **從未審過**
+> R8 之後新增的 `scripts/`，那是那批程式碼的第一次真正審閱）後拆出到 **#39**。R3 的 32 個 HIGH 有 **29 個**落在
+> 回流工具上；剩下 3 個在 `validate.py`（**本版出貨的內容**，已於 R4 修掉）。
+> 收斂之後的 R4／R5／R6／R7／R9 共 47 個 HIGH **全部**落在本版出貨的內容裡並已逐條修掉 ——
+> 也就是說「另一半很乾淨」從來不是收斂的理由（見下方 Fixed 段）。理由是**缺陷密度差了
+> 一個量級**，且回流工具連三輪不收斂（每輪的修法都讓 HIGH 變多）。拆開之後：使用者現在
+> 裝得到層 ②，回流工具在自己的 issue 裡從頭想。三輪換來的 29 條缺陷清單已逐條寫進 #39 當規格。
+> #33 的另外兩項待決需求（user 層單檔 vs 一檔一 profile、公共層更新後的 reverse 提示）
+> **不在 #39 範圍內**，已另開 **#41**；層 ① 的 lens 沒有 bump 閘門則是 **#42**。
+
+### Security
+
+- **CI 的 `actions/checkout` 釘到完整 commit SHA**（`# v4.4.0` 註解保留版號），並在三個 job 都設
+  `persist-credentials: false`（#58）。tag 可被重新指向而安靜換掉 checkout 的程式碼；預設留在
+  `.git/config` 的 `GITHUB_TOKEN` 會被之後每個跑 PR 程式碼的 step 讀到。三個 job checkout 之後都沒有
+  需要 token 的 git 操作（`manifests-and-lens-pack` 的 `fetch-depth: 0` 在 checkout 當下抓齊歷史，
+  `validate.py` 只讀本地物件庫）。
+
 ### Added
 
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
@@ -28,6 +54,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`agentEffort`：指定 lens reviewer 與 devil's-advocate 的 effort（#115）**。值是 `low`、`medium`、`high`、`xhigh`、`max`；套到每個 lens（含各 replica）與 devil's-advocate，兩者用同一個值。驅動 codex-call 的包裝 agent、`checkpoint-init` 與 `scratch-cleanup`（#137）做的是機械性的工作，維持原設定（不帶 effort／`low`）。沒給、`null` 或 `''` 時不送 effort，每個 `agent()` 的 prompt 與 opts 與 2.26.0 逐字相同。明寫的不合法值在派發前 throw，比照 `agentModel`。`stats.dispatchEffort` 回報要求的 effort（沒給時是 `null`），early-return 的結果也帶；和 `dispatchModel` 一樣是要求值，不是量到的值。存檔：給了 effort 時，lens 與 devil's-advocate 的席次鍵加上 effort，改 effort 和改 model 一樣讓這些席次從頭做；codex 席次的鍵不變；沒給時鍵與 2.26.0 相同，舊的部分結果照樣接回。external-consumer contract 的派發前 throw 從三種變成四種。
 - **lens 與 devil's-advocate 的呼叫失敗時重派一次，再記為沒完成（#124）**。原本 `agent()` 一 reject 就記為沒完成、出 HIGH integrity，暫時性的錯誤（例如 `ENOTFOUND`）也一樣，要靠接回（會連帶重跑排在後面、已經做完的席次）或另派一個 devil's-advocate 看不到的 agent 補救。現在以同一個 prompt 與設定再派一次；第二次也失敗，維持原本的 fail-closed HIGH。重派在該席次自己的 thunk 裡，barrier 等它結束，devil's-advocate 看得到每個完成的席次；devil's-advocate 自己失敗也重派一次。不重派的情形：使用者略過（`null`）、錯誤訊息看起來是用量上限、拒答、取消或中斷（runtime 會不會把原因放進 reject 沒有文件，比對的字樣是猜的；沒有訊息時一律重派一次）、codex 席次（非阻擋，而且重派要再付一次 codex-call）與 `checkpoint-init`。各 replica 各自重派。`stats.retriedSeats = [{ seat, recovered }]` 列出重派過的席次；這些多出的派發不算在 `stats.agents` 與 `maxAgents` 裡。存檔開啟時，第二次呼叫從第一次寫下的紀錄接著做，可能列在 `stats.checkpoint.resumedSeats`。五個審閱 skill 的報告在 `retriedSeats` 非空時寫出重派過的席次與是否成功。
 - **`contextFile`：context 可以只給路徑（#117）**。比照 `diffFile`，engine 把路徑交給原本收 `contextBlock` 的席次（每個 reviewer lens、codex 的包裝席次），由它們用檔案工具讀，內容照舊當成 DATA，放在 `DATA_GUARD` 之後；devil's-advocate 照舊收不到。codex 沒有 `file`／`diffFile` 時，`contextFile` 以 `--prompt-file` 交給 codex-call；這時若也給了 `contextBlock`，codex-call 只收 `--prompt-file <contextFile>`，`contextBlock` 只進 codex 包裝席次的 prompt，不再成為 codex-call 的 positional prompt。`contextBlock` 與 `contextFile` 可以同時給，兩者都交付（區塊在前）：artifact 指紋那一行要留在 `contextBlock`，因為 args 只存 `contextFile` 的路徑。checkpoint：路徑進 `dirKey`，檔案的位元組進 lens 與 devil's-advocate 的 artifact 雜湊（codex 只在它是 codex-call 的 prompt 檔時），context 檔改了，跑讀檔器的席次不接回舊紀錄。比照 `diffFile`，engine 只看有沒有值、不檢查型別。沒給 `contextFile`（含 `null`、空字串）時，所有席次的 prompt 與 checkpoint 目錄逐字不變。協定見 `references/checkpoint-protocol.md`。
+- **`bin/pai-list-profiles`** — 印出 `PROFILES` 的 profile key。**profile 的存在性必須查真源**：
+  `references/builtin-lenses.csv` 是**由 lens 產生**的投影，`lenses: []` 的 profile（`custom`）
+  在裡面一列都沒有。拿投影問存在性對 `custom` 必定答錯。
+- **root `README.md` 補上 `pai-lenses` 的安裝路徑**（先前完全沒有）。舊 repo 封存後，
+  README 是唯一的入口 —— 沒寫等於使用者裝不到層 ②，而沒裝時 collector 回 `absent`
+  （靜默、依設計不警告），整個層 ② 會安靜地不存在。
+- **`references/lens-layers.md` 的「我想加一條 lens，該去哪」決策表**（四種情況直接對到動作）。
+- **`plugins/pai-lenses/scripts/validate.py` 的機械閘門**，先前都只寫在散文裡：
+  - `check_marketplace_sync` — **雙向**：每一個相對路徑 plugin 的 `plugin.json` 與 marketplace
+    entry 版本必須一致（不只 `pai-lenses`；主 plugin 先前完全沒有閘門），且每一個
+    `plugins/*/` 目錄都必須有 entry 指向它。路徑一律做 containment 判定，且判定的是
+    **實際要讀的那個檔**而非它的祖先目錄
+  - `check_bumped` — 改了 `lenses/*.csv` 就必須 bump（相對 base ref 增加）。
+    equality 守得住「同步」，守不住「有 bump」。**git 跑不起來時報錯而非略過** ——
+    「閘門沒跑」與「無需 bump」是兩回事
+  - `check_csvs` 內的 profile 檢查 — CSV 檔名必須是既有 profile（真源查 `bin/pai-list-profiles`）；
+    並對「lens 進不到該 profile 專屬 skill」的情況發警告：`minutes` **有**專屬 skill
+    （`/ensemble-minutes-review`，v2.22.0 出貨）但尚未呼叫 collector（接線缺口，追蹤於 #40），
+    `general` / `custom` 則本來就沒有專屬 skill。兩種情況下該 profile 的層 ②③ lens 都只在
+    `/ensemble-compose --base <profile>` 生效。**這個警告是掃 SKILL.md 文字的啟發式，
+    可能誤判**（R5 實測：註解掉的呼叫會被判成沒接、散文提及會被判成已接），訊息本身有標注
+  - CSV 形狀：未知 header 欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus` 的列、
+    整份複製 catalog 造成的欄位錯位，全部改為 error
+- CI 帶 `--base` 並改 `fetch-depth: 0` —— 預設 shallow clone 會讓 `git diff base...HEAD` 失敗，
+  bump 檢查會安靜地不存在。
 
 ### Changed
 
@@ -36,6 +87,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile`／`contextFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock`，所以 `daFocus` 不能引用只寫在 `contextBlock` 的內容，也不能要它去讀逐字稿。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次；`ensemble-compose` 的 `--focus` 說明補上同一件事。行為不變（沒有新增 `daContext`，devil's-advocate 的 prompt 不變），新增一則測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
 - **有 artifact 也有 `contextBlock`（8,000 字元以內）時，codex 席次的 prompt 變了（#108）**，它的席次鍵跟著變；包裝 agent 的 prompt 多出一份 context（在命令裡），而且要在一次 Bash 呼叫裡把它寫出來。
 - **codex 席次的 prompt 變了（#76）**，所以它的席次鍵也變了：升級後第一輪，舊版 run 留下的 codex 席次紀錄與 journal 快取對不上，接回舊 run 時 codex 席次會從頭做（開新的 codex-call）。其他席次的 prompt 沒有變。
+- **`pai-lenses` 併回 `plugins/pai-lenses/`**（`git subtree`，保留其 3 個原始 commit）。
+  marketplace source 由 `{"source":"github",...}` 改為 `./plugins/pai-lenses`，與主 plugin 一致。
+  併回理由：`bin/pai-collect-lens-layers` 的 `PACK_PLUGIN` 寫死單一 pack 名、只 glob `*/pai-lenses`，
+  架構只認一個官方 pack，「讓第三方各自發 pack」的分離理由不成立；且層 ③ 要回流時，
+  判定目標層與開 PR 都得跨兩個 repo。舊 repo 已封存並在 README 指向新位置。
+- **`test/assert-tap-complete.sh` 可以在標籤之後接錨點案例名**：給了錨點時別的案例可以 skip，每個錨點都必須有一條沒有 skip 的 `ok`。
+  macOS job 的 pai-codex-bundle step（#45）原本把同一套守衛手寫在 workflow 裡，而那段寫法不在 `lint-ci-log-filter.sh --strict` 的文法內；合併時改成呼叫這一支。`--selftest` 由六種 TAP 輸入增為十種。
+- 其 `validate.yml` 併入 root `test.yml` 為獨立 job（`manifests-and-lens-pack`）——
+  併入後落在 `plugins/` 下的 workflow 不會被 GitHub 執行，故移除以免誤導。
+- **主 plugin 的 `description` 不再累積歷代 release note**，只保留功能敘述 + 當版一行（合併時再依 #86 拿掉當版那一行）。
+  > **揭露（#33 verify R10 M9）**：這個動作刪掉了 v2.19.0–v2.22.0 之間的版號註記（兩份 manifest 在 base 上各四段且不一致：marketplace.json 領頭 v2.21.0、plugin.json 領頭 v2.22.0——正是 R11 抓到的不同步；聯集五個版號），而那些是使用者
+  > 在 `/plugin` 清單裡看得到的唯一版本說明（CHANGELOG 不在 plugin UI 裡）。先前 Fixed 段
+  > 只寫「接回功能敘述」，讀起來像單純還原，**沒有揭露刪除** —— 本 PR 一路在抓的
+  > 「修一半的宣稱」在變更紀錄層的鏡像。歷史註記從此以 CHANGELOG 為準。
+  > 本 PR 新立的 description-drift 閘門對此結構上是盲的（它只比對兩份是否相同）。
 
 ### Fixed
 
@@ -69,182 +135,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **`contextBlock` 超過 8,000 字元時不送**：命令維持 `--prompt-file <artifact>`，結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來，寫太久會撞上 #37 的 no-progress 門檻。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過，那些 run 的 Codex 和以前一樣只看 `file`，並多這一則 INFO。
   - 沒有 `contextBlock` 時命令與 prompt 逐字不變；沒有 artifact 時 `contextBlock` 仍是 `codex-call` 的 PROMPT 引數（不受 8,000 字元限制，也沒有包 sentinel，這次沒有動）。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
   - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。`bin/codex-call` 沒有改。
-
-## [2.26.0] - 2026-11-02
-
-### Added
-
-- **席次存檔與接續（#103）**。每個席次（lens reviewer、codex、devil's-advocate）邊做邊把進度寫進檔案；session 在 run 跑到一半時中斷，以 `resumeFromRunId` 接回後，沒跑完的席次從檔案接著做。起因：2026-10-19 一組 5 個 ensemble 被 session 重啟打斷兩次，派出的 47 個 agent 只有 7 個留下結果。
-  - **預設開啟**：沒給 `checkpointDir` 就存到 `$HOME/.cache/pai-ensemble/<dirKey>/`，**永久保留、手動清**（使用者裁決）。`dirKey` 只看所有席次共用的輸入（profile、artifact 路徑、contextBlock）。`checkpointDir`（絕對路徑）指定位置；`checkpointRun` 在目錄底下再分一層，給同一組輸入刻意獨立的多輪用；`checkpoint: false` 關閉。不合法的 `checkpointDir`（相對路徑、含控制字元或反引號）或非字串的 `checkpointRun` 在派發前 throw，比照 `agentModel`。
-  - **接回與重跑**：每個席次以自己的輸入（checkpoint 關閉時會收到的 prompt，加上 dispatch model）與它讀的檔的位元組為鍵（不是裁決字面的整組 args 雜湊，使用者 2026-11-02 接受）；兩者都相同、而且沒有完成記號，才沿用先前的紀錄，否則舊檔改名為 `.prev-N`、從頭做。所以只改一個 lens 的 `priors` 或 `codexModel` 時，其他席次的 prompt 與部分結果不受影響；devil's-advocate 的鍵含各 reviewer 的結果摘要。journal 是前綴快取：派發順序中第一個沒有快取的呼叫（改過 args 的，或上一次被打斷或出錯的）之後，所有呼叫都再跑，上一次已經做完的席次看到完成記號就從頭做；只有沒做完的席次從檔案接著做（實測與已知限制見協定）。完成記號讓「同一組輸入的新的一輪」不沿用上一輪的結論。
-  - **codex 席次**：detach 後記下 run id；沒做完的 codex 席次接回時先 `--poll` 最新的那一個，worker 還在跑或已經完成就不再開新的、不重付額度。已經做完、但排在第一個沒有快取的呼叫之後的 codex 席次會從頭做，開新的 codex-call，額度再付一次，結論也可能不同（協定的已知限制）。
-  - **args 存檔**：新的 `checkpoint-init` 席次把 args 寫成 `args.json`（這個目錄最近一次的那一份）與 `args-<argsDigest>.json`（同一目錄不同 args 並存）。args 以 base64 交給它（contextBlock 可能是不受信任的內容，照抄命令的席次不應讀到其中可讀的文字），它對解碼後的位元組重算雜湊，與 engine 算的比對；不符只多一則 INFO `checkpoint: args.json not saved`，不影響 verdict，也不算進 `stats.integrity`。接回仍要帶 args，這兩個檔只是可以讀回的副本（issue 的 Expected 3 只做到這裡）。它在 barrier 裡最後派發（journal 的快取鍵依派發順序串接，而它的 prompt 帶著整份 args），不算在 `stats.agents` 與 `maxAgents` 裡。
-  - **檔案是私有的**：目錄 0700、檔案 0600，目錄必須是本人擁有的絕對路徑真目錄；通往它的路徑照 kernel 的方式逐層解析（symlink 從目標路徑重走），每一個做查找的目錄都要由 root 或本人擁有、不能讓他人寫入（sticky 的 `/tmp` 與本人專屬群組除外），否則存檔停用。席次被交代不要把秘密的值寫進紀錄。所有命令以 `python3 -I` 執行，席次工作目錄（被審的 repo）裡的 `json.py` 之類不會被載入。紀錄命令的 heredoc 分隔符取自席次的鍵，被審內容裡的分隔符行無法提早結束它。
-  - **artifact 雜湊看實際路徑與內容，不看席次的工作目錄**：路徑解析成實際的絕對路徑，席次先 `cd` 再跑讀檔器也接得回；相對路徑解析成別的檔、symlink 改指都不接回。`diffFile` 與 `file` 都給時兩個都算。artifact 是目錄時雜湊整棵樹的 metadata（每個目錄的相對路徑與權限，每個檔案與 symlink 的相對路徑、權限、大小、修改時間與連結目標）。checkpoint 目錄本身與 `.git`、`node_modules` 等一組依賴目錄（依名稱、任何深度）不算；其餘超過 20,000 個項目（目錄也算）或讀不了時，讀檔器回 `DISABLED`，這一席這一輪不存檔，列在 `stats.checkpoint.disabledSeats`。
-  - **中斷之後改過 artifact 就不接回**：由 journal 回答的席次不重新檢查 artifact，engine 讀不到檔案、發現不了版本混用，所以由呼叫端處理。五個審閱 skill 在 `contextBlock` 第一行寫 `artifact sha256: <hash> inputs: <給工具的參數>`，hash 來自新的 `bin/pai-artifact-fingerprint`（雜湊內容與權限，不看修改時間；任何失敗都是 stdout 空、exit 非零，失敗時不輸出常數；0 byte 的檔照常雜湊，指紋只由權限決定，權限相同的空檔指紋相同；在被審的目錄裡不執行 repo 設定的程式）。接回之前以 `inputs:` 的參數重算、和存下的 args 比對，不同就開新的 run。重算比對過的呼叫端不會沿用舊版本的結論；直接拿存下的 args 接回的呼叫端會。`checkpoint: false` 時沒有這一行；工具失敗時審閱照跑，改用 `checkpoint: false`，報告裡寫出這一輪沒有接回保護。
-  - **派發順序**：開啟 checkpoint 時是各 lens、codex、`checkpoint-init`、devil's-advocate（配合 journal 的串接快取）；`checkpoint: false` 時維持 codex 在前。回傳結果一律排回 codex 在前，所以 `stats.reviewers` 的順序與並列重複的 finding 的歸屬不受存檔開關影響，只有開始的先後不同。
-  - **init 沒成功時的 INFO**：只有 init 席次被略過、出錯，或回 `PAI_ARGS MISMATCH`（含 base64 抄錯）時，才說各席次的部分結果仍存著；其餘情形說可能每個席次都沒存檔。
-  - **接回時的輸出有上限**：先印最新的 run id 與 finding，總量 20,000 字元；一般文字（含中文）原樣印出，控制、格式、雙向等字元依 Unicode 類別跳脫。放不下的，prompt 要席次自己從檔案讀。只有檔頭、沒有任何紀錄的檔印 `FRESH` 並沿用，不算接回。
-  - **紀錄命令只收形狀正確的一行**：finding 的形狀與 schema 的 finding 相同（`severity` 是五個值之一、非空的 `title` 與 `body`、`file` 是字串或 null、`line` 是整數或 null、可另給 `lens`，沒有其他鍵），checked 只有非空的 `item`。不是 JSON、不是 UTF-8、空的、巢狀深到無法解析、形狀不對或有多餘的鍵，都印 `REJECTED`、exit 0、不寫入，席次修好再寫；NaN 與 Infinity 也寫不進去。紀錄以 ASCII 寫入（非 ASCII 以 `\uXXXX` 跳脫），從 artifact 引來的控制字元與雙向覆寫字元不會原樣留在檔案裡。
-  - `stats.checkpoint = { enabled, dir, argsDigest, argsFile, initDispatched, argsSaved, resumedSeats, disabledSeats }`，early-return 的結果也帶；開局 `log()` 印出目錄。`resumedSeats` 列出在回傳裡自報 `checkpointState: RESUME` 的席次（接回時讀到至少一筆紀錄），`disabledSeats` 列出自報 `DISABLED` 的席次（這一輪沒有存檔）；開啟存檔時 schema 多 `checkpointState` 這一個選填欄位。
-  - 協定（檔案格式、接回規則、journal 快取怎麼對應的實測、呼叫端契約、artifact 指紋、已知限制）：`references/checkpoint-protocol.md`。五個審閱 skill（academic、code、compose、lecture、minutes）的 Backend A 段說明預設存檔的行為，args 範本的 `contextBlock` 第一行是 artifact 指紋，報告裡寫出 `stats.checkpoint` 的接回席次、停用席次與 args 沒存的情形。
-  - `ensemble-eval` 的 K 次 run 各給自己的 `checkpointDir`；`ensemble-academic-review` 每一輪給自己的 `checkpointRun`。兩者都是為了不讓第 i+1 次接著第 i 次中斷的部分結果做。
-
-### Changed
-
-- **所有席次的 prompt 都多了 checkpoint 段**（`checkpoint: false` 時除外）。升級後第一輪，舊版 run 的 journal 快取一律對不上，接回舊 run 會從頭跑。
-- **預設開啟時多派一個 agent**（`checkpoint-init`），每個席次的 prompt 變長（內嵌的讀檔器與紀錄命令），並多跑一個讀檔命令；席次每記一筆就要輸出一次紀錄命令。args 很大時 init 的成本也大。實測都在協定的已知限制。
-- **`bin/pai-build-diff` 不執行被審 repo 的 core.fsmonitor、hook、外部 diff、textconv 與 transport 設定**：加上 `-c core.fsmonitor=false`、`-c core.hooksPath=/dev/null`、`-c protocol.allow=never`、`GIT_NO_LAZY_FETCH=1`（partial clone 缺物件時不 lazy fetch，也就不經 transport 呼叫 `core.gitProxy`）、`--no-ext-diff`、`--no-textconv`。使用者自己設定的 textconv 與外部 diff 也因此不套用，輸出一律是 git 原生的 unified diff。filter 的 clean 與 process 仍會在 `--diff` 模式執行：關掉它們，LFS 這類合法 filter 的 diff 就失真。`--diff` 遇到 stat 過期的檔時，會和 `git diff` 一樣改寫被審 repo 的 `.git/index`。
-- **`ensemble-eval` 量的 reviewer prompt 也變了**：存檔開啟時每個 reviewer 多了上面那段 prompt，並被要求邊審邊記錄，所以 2.26.0 前後量到的偵測率不能直接比較。eval 的每次 run 仍各給自己的 `checkpointDir`。
-- external-consumer contract 的派發前 throw 從一種（`agentModel`）變成三種（另加不合法的 `checkpointDir`／`checkpointRun`，以及不是布林值的 `checkpoint`，`null` 也算）。
-
-### 依賴
-
-- 讀檔器與紀錄命令用 python3（語法限 3.8）。沒有 python3 時命令印不出任何 `PAI_CHECKPOINT` 行，prompt 交代這時視同 `DISABLED`：席次照常審閱、不存檔。
-
-## [2.25.1] - 2026-10-12
-
-### Fixed
-
-- **`codex-call` 的 SSE 分幀改在位元組層做（#28）**。修正 2.25.0「已知限制（#28）」列的兩項：
-  - `didReceive` 交付的 chunk 與 UTF-8 字元邊界無關，舊程式逐 chunk 解碼，切點落在多位元組字中間時整個
-    chunk（含其中完整的事件）被丟掉。繁中輸出時這是常態：長篇的結構化回答會丟掉 `response.completed`、
-    以 `stream ended without a completion event` 失敗；丟掉的若是中間的 delta，剩下的仍是合法 JSON
-    而被接受。現在 bytes 先累積、以位元組 `\n\n` 切事件，只解碼完整的事件（lossy：合法字元被截斷的前綴整段換成
-    一個 U+FFFD，其餘每個不合法的位元組各一個，規則見契約 §2；不再丟整塊；呼叫端不會收到提示，契約 §2 已寫明）。
-  - 最後一個事件沒有結尾空行時，串流正常結束（200、沒有傳輸錯誤）後仍會處理它。只在還沒有錯誤時處理：
-    終端事件誰勝出的政策（待 trace，#100）不變；有傳輸錯誤時不處理，逾時等錯誤分類不受影響。
-  - 仍未處理（寫在程式註解的 KNOWN GAP）：同一個 callback 內的 early bail、CRLF 分隔的事件，改由 #100 追蹤。
-    `sanitizeBackendText` 註解列的清理缺口原本也寫「tracked in #28」，但從不在 #28 的範圍內，改由 #101 追蹤。
-- 結束處理抽成 `StreamCollector.complete(transportError:)`、收到的 bytes 一律經 `ingest()`，真實串流與
-  `--_selftest-stream` 的重播走同一段程式。`--_selftest-stream` 改讀位元組（以前讀成字串，不合法的 UTF-8
-  直接被拒，壞位元組的處理無從測起）。
-- 新隱藏旗標 `--_selftest-cuts N,N,…|all`（只能與 `--_selftest-stream` 並用）：依位元組位移切段重播；
-  `all` 在同一個程序內窮舉每個單一切點，結果與不切時不同就失敗並印出位移。格式不對、不嚴格遞增、
-  超出範圍一律拒絕，不夾到範圍內。契約 §7 已更新。
-- 新隱藏旗標 `--_selftest-end clean|timeout`（只能與 `--_selftest-stream` 並用）：`timeout` 以真實串流逾時時的
-  同一個 `NSURLErrorTimedOut` 結束重播，讓「有傳輸錯誤時不處理殘留的事件」可以測。其他值一律拒絕。
-- 測試：`test/codex-call-stream-framing.bats`，24 個 case（`grep -c "^@test" test/codex-call-stream-framing.bats`）。
-  - 最初 12 個：在加上重播鉤子、尚未改分幀的程式上跑，7 個失敗；其餘 5 個守既有行為（一個 chunk 多個事件、
-    已有錯誤時不處理殘留事件）與鉤子本身。
-  - verify 第 1 輪後加 8 個：issue 第 2 點本身的情境（單獨一個沒有結尾空行的 error 事件）、bail 之後留在
-    buffer 的完整 error 事件不處理（只在同一個 chunk 送達時成立，不代表勝出政策，見 #100）、`trailing` 與
-    `broken-byte` 兩份 capture 的窮舉切點，以及 `--_selftest-end` 的四則。壞位元組那則改成斷言確切輸出，
-    原本的 glob 讓「整個事件被丟掉」也會過關。
-  - verify 第 2 輪後加 3 個：被截斷的中文字只換成一個 U+FFFD、沒有結尾的最後一個事件也做 lossy 解碼、
-    五份 capture 逐位元組切開重播與不切相同。
-  - verify 第 3 輪後加 1 個：連續的延續位元組（`80 80`）不合併、各換一個 U+FFFD。逐位元組重播改成先斷言
-    基準本身成功、有輸出（相對比對不能讓兩邊一起失敗而空過）。
-  - 突變（記在測試檔開頭）：改回「解不開的 chunk 整塊丟掉」、拿掉結束時的 flush、拿掉 `complete()` 的「沒有傳輸
-    錯誤」條件、拿掉 `finishStream()` 的「還沒有錯誤」條件、`finishStream()` 改成嚴格解碼，各自讓對應的測試轉紅。
-  - 測不到、刻意保留的：`complete()` 的 `statusCode == 200` 是縱深防禦——非 200 時資料進 `firstBytes`、不進 buffer，
-    拿掉它不會改變任何行為。
-  - 刪掉的：`finishStream()` 原本另有一次 `drain()` 與第二道條件。那段多餘：`ingest()` 每次都已 drain、`drain()`
-    只在記下錯誤後提早停、`streamError` 設定後不會被清除，所以執行到那裡時 buffer 裡一定沒有完整的事件。
-- **下游 vendor 的副本要重新 vendor**：codex-pro 以 SHA 釘住 `codex-call`（codex-pro#29）。
-
-## [2.25.0] - 2026-10-11
-
-### Added
-
-- **`codex-call --json-schema FILE`（#92，同步模式與 `--detach` 皆可）**：把回覆格式鎖在 API 層。schema 放進
-  `text.format`（`type: json_schema`，`name` 固定 `codex_call_output`，`strict` 固定開啟），既有的
-  `text.verbosity` 保留。對本後端實測：合法 strict schema 照格式回覆；與 `--image` 並用可行；不合 strict 規則的
-  schema 由後端回 `invalid_json_schema`，錯誤轉出（截至 500 字）。
-  - **schema 以原文送出**：驗證過的檔案文字直接嵌進請求，property 順序與數值寫法都不變。strict 輸出依 schema
-    順序生成欄位，所以「理由在分數之前」這類設計會照寫的順序執行。先解析再序列化會讓順序每次執行都不同
-    （verify round 1 抓到）。`--detach` 也帶原文。
-  - 送出前驗證，任一項不符 exit 1、不讀 auth、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄、
-    不是合法 JSON（含空檔與尾逗號）、頂層不是 object（陣列或純量）、旗標給了兩次。Foundation 的
-    `JSONSerialization` 接受尾逗號，而 schema 以原文送出，所以另外掃描字串外的尾逗號（verify round 2 抓到）。與 `--poll`／`--abort`／`--force-reap`
-    並用被拒絕。
-  - 回覆端（只在帶旗標時）：**只接受狀態為 `completed` 的回覆**；拒答、`incomplete`、沒收到完成事件或其他狀態、
-    輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、不寫檔。`response.completed` 的 `status`
-    欄位缺少或不是字串時視為 completed。重複的 key 語法合法、本地不擋，以哪一個為準由後端決定。訊息裡引用的後端文字經過與背景模式相同的
-    sanitizer（去控制字元、不可見字元，限長）。不帶旗標時行為不變；一般模式的拒答與截斷另見 #93。
-  - 已知限制（#28）：UTF-8 chunk 丟失仍在，丟在 JSON 字串值中間時，剩下的仍是合法 JSON，會被接受；最後一個 SSE
-    事件若沒有結尾空行會被丟掉，丟的是完成事件時會誤拒（失敗方向，不會誤收）。
-  - `--detach`：schema 原文寫進 `meta.json` 的 `json_schema`；該欄位不是合法 JSON object 時 worker 失敗結束，
-    不會改送沒有 schema 的請求。
-  - 串流收尾抽成 `finalizeOutput()`、切事件抽成 `StreamCollector.feed()`，真實串流與測試共用同一段程式。
-  - 隱藏旗標 `--_selftest-stream FILE`：把 SSE 事件檔餵進上述收尾邏輯，不發 HTTP，供 bats 測回覆端。
-  - 下游以 `codex-call --help` 是否含 `--json-schema FILE` 判斷支援與否。契約 §1、§2、§7 已更新。
-  - 測試：`test/codex-call-json-schema.bats`，41 個 case（`grep -c "^@test" test/codex-call-json-schema.bats`）。
-    對修改前的 `codex-call` 跑同一份檔，38 個失敗；其餘 3 個是確認既有行為不變的回歸守門
-    （不帶旗標時的 `text`、頂層欄位、detach 的 meta 不含 `json_schema`）。
-## [2.25.0] - 2026-10-08
-
-> 版本改記：本 PR 原本記 2.24.0（當時 2.23.0 被 #47 佔用）；#88 先合併進 main 並用掉 2.24.0（`codex-call --image`），所以這一段改記 2.25.0，plugin.json／marketplace.json／description 前綴同步，下方的 `[2.24.0] - 2026-10-07` 是 main 上的原文。
-### Security
-
-- **CI 的 `actions/checkout` 釘到完整 commit SHA**（`# v4.4.0` 註解保留版號），並在三個 job 都設
-  `persist-credentials: false`（#58）。tag 可被重新指向而安靜換掉 checkout 的程式碼；預設留在
-  `.git/config` 的 `GITHUB_TOKEN` 會被之後每個跑 PR 程式碼的 step 讀到。三個 job checkout 之後都沒有
-  需要 token 的 git 操作（`manifests-and-lens-pack` 的 `fetch-depth: 0` 在 checkout 當下抓齊歷史，
-  `validate.py` 只讀本地物件庫）。
-
-## [2.24.0] - 2026-09-10
-
-`pai-lenses` 從獨立 repo 併回本 repo 成為第二個 plugin，並把三層 lens 疊加的文件與 CI 閘門補齊。
-
-> **範圍說明**：本版**不含**層 ③ 的自動回流工具。它原本在同一個 PR 裡，經多輪 6-AI verify
-> （HIGH 數 15 → 18 → 32 → 14 → 15 → 4 → 3 → R8 降級 → 11 → 7 → …，逐輪見下方各 Fixed 段；R8 只有 1/6 agent 完成，
-> 不計入序列但其 CRITICAL 已修。R9 的 11 個 HIGH 偏高是因為四個 core lens **從未審過**
-> R8 之後新增的 `scripts/`，那是那批程式碼的第一次真正審閱）後拆出到 **#39**。R3 的 32 個 HIGH 有 **29 個**落在
-> 回流工具上；剩下 3 個在 `validate.py`（**本版出貨的內容**，已於 R4 修掉）。
-> 收斂之後的 R4／R5／R6／R7／R9 共 47 個 HIGH **全部**落在本版出貨的內容裡並已逐條修掉 ——
-> 也就是說「另一半很乾淨」從來不是收斂的理由（見下方 Fixed 段）。理由是**缺陷密度差了
-> 一個量級**，且回流工具連三輪不收斂（每輪的修法都讓 HIGH 變多）。拆開之後：使用者現在
-> 裝得到層 ②，回流工具在自己的 issue 裡從頭想。三輪換來的 29 條缺陷清單已逐條寫進 #39 當規格。
-> #33 的另外兩項待決需求（user 層單檔 vs 一檔一 profile、公共層更新後的 reverse 提示）
-> **不在 #39 範圍內**，已另開 **#41**；層 ① 的 lens 沒有 bump 閘門則是 **#42**。
-
-### Changed
-
-- **`pai-lenses` 併回 `plugins/pai-lenses/`**（`git subtree`，保留其 3 個原始 commit）。
-  marketplace source 由 `{"source":"github",...}` 改為 `./plugins/pai-lenses`，與主 plugin 一致。
-  併回理由：`bin/pai-collect-lens-layers` 的 `PACK_PLUGIN` 寫死單一 pack 名、只 glob `*/pai-lenses`，
-  架構只認一個官方 pack，「讓第三方各自發 pack」的分離理由不成立；且層 ③ 要回流時，
-  判定目標層與開 PR 都得跨兩個 repo。舊 repo 已封存並在 README 指向新位置。
-- 其 `validate.yml` 併入 root `test.yml` 為獨立 job（`manifests-and-lens-pack`）——
-  併入後落在 `plugins/` 下的 workflow 不會被 GitHub 執行，故移除以免誤導。
-- **主 plugin 的 `description` 不再累積歷代 release note**，只保留功能敘述 + 當版一行。
-  > **揭露（#33 verify R10 M9）**：這個動作刪掉了 v2.19.0–v2.22.0 之間的版號註記（兩份 manifest 在 base 上各四段且不一致：marketplace.json 領頭 v2.21.0、plugin.json 領頭 v2.22.0——正是 R11 抓到的不同步；聯集五個版號），而那些是使用者
-  > 在 `/plugin` 清單裡看得到的唯一版本說明（CHANGELOG 不在 plugin UI 裡）。先前 Fixed 段
-  > 只寫「接回功能敘述」，讀起來像單純還原，**沒有揭露刪除** —— 本 PR 一路在抓的
-  > 「修一半的宣稱」在變更紀錄層的鏡像。歷史註記從此以 CHANGELOG 為準。
-  > 本 PR 新立的 description-drift 閘門對此結構上是盲的（它只比對兩份是否相同）。
-
-### Added
-
-- **`bin/pai-list-profiles`** — 印出 `PROFILES` 的 profile key。**profile 的存在性必須查真源**：
-  `references/builtin-lenses.csv` 是**由 lens 產生**的投影，`lenses: []` 的 profile（`custom`）
-  在裡面一列都沒有。拿投影問存在性對 `custom` 必定答錯。
-- **root `README.md` 補上 `pai-lenses` 的安裝路徑**（先前完全沒有）。舊 repo 封存後，
-  README 是唯一的入口 —— 沒寫等於使用者裝不到層 ②，而沒裝時 collector 回 `absent`
-  （靜默、依設計不警告），整個層 ② 會安靜地不存在。
-- **`references/lens-layers.md` 的「我想加一條 lens，該去哪」決策表**（四種情況直接對到動作）。
-- **`plugins/pai-lenses/scripts/validate.py` 的機械閘門**，先前都只寫在散文裡：
-  - `check_marketplace_sync` — **雙向**：每一個相對路徑 plugin 的 `plugin.json` 與 marketplace
-    entry 版本必須一致（不只 `pai-lenses`；主 plugin 先前完全沒有閘門），且每一個
-    `plugins/*/` 目錄都必須有 entry 指向它。路徑一律做 containment 判定，且判定的是
-    **實際要讀的那個檔**而非它的祖先目錄
-  - `check_bumped` — 改了 `lenses/*.csv` 就必須 bump（相對 base ref 增加）。
-    equality 守得住「同步」，守不住「有 bump」。**git 跑不起來時報錯而非略過** ——
-    「閘門沒跑」與「無需 bump」是兩回事
-  - `check_csvs` 內的 profile 檢查 — CSV 檔名必須是既有 profile（真源查 `bin/pai-list-profiles`）；
-    並對「lens 進不到該 profile 專屬 skill」的情況發警告：`minutes` **有**專屬 skill
-    （`/ensemble-minutes-review`，v2.22.0 出貨）但尚未呼叫 collector（接線缺口，追蹤於 #40），
-    `general` / `custom` 則本來就沒有專屬 skill。兩種情況下該 profile 的層 ②③ lens 都只在
-    `/ensemble-compose --base <profile>` 生效。**這個警告是掃 SKILL.md 文字的啟發式，
-    可能誤判**（R5 實測：註解掉的呼叫會被判成沒接、散文提及會被判成已接），訊息本身有標注
-  - CSV 形狀：未知 header 欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus` 的列、
-    整份複製 catalog 造成的欄位錯位，全部改為 error
-- CI 帶 `--base` 並改 `fetch-depth: 0` —— 預設 shallow clone 會讓 `git diff base...HEAD` 失敗，
-  bump 檢查會安靜地不存在。
-
-### Fixed
-
 - **測試 harness 自己的三個脆弱點**（#33 verify R9 MEDIUM）：`Fixture` 的複製清單寫死
   （新增第三個 plugin 會讓**所有 assertGreen 同時轉紅**，訊息還指著真實 repo 裡存在的路徑 ——
   諷刺的是那正是 root `CLAUDE.md` 這次的賣點「新增第三個 plugin 時自動涵蓋」：閘門會，
@@ -2150,6 +2040,109 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   靶清單 98 → 100 個（3 個 EXPECTED_SURVIVE；lint 形式的宣稱只留在最新一段）。
   量測（R17 後）：單一副本完整一輪 100 靶 → 97 殺 / 0 存活 / 0 靶壞（另 3 個 `EXPECTED_SURVIVE`），
   實測 46.3 分鐘 = 每靶 27.8 s（由 `mutation_check.py` 自己印）；細節與前一輪的兩個真缺口見 `scripts/test_validate.py` 檔頭。
+
+## [2.26.0] - 2026-11-02
+
+### Added
+
+- **席次存檔與接續（#103）**。每個席次（lens reviewer、codex、devil's-advocate）邊做邊把進度寫進檔案；session 在 run 跑到一半時中斷，以 `resumeFromRunId` 接回後，沒跑完的席次從檔案接著做。起因：2026-10-19 一組 5 個 ensemble 被 session 重啟打斷兩次，派出的 47 個 agent 只有 7 個留下結果。
+  - **預設開啟**：沒給 `checkpointDir` 就存到 `$HOME/.cache/pai-ensemble/<dirKey>/`，**永久保留、手動清**（使用者裁決）。`dirKey` 只看所有席次共用的輸入（profile、artifact 路徑、contextBlock）。`checkpointDir`（絕對路徑）指定位置；`checkpointRun` 在目錄底下再分一層，給同一組輸入刻意獨立的多輪用；`checkpoint: false` 關閉。不合法的 `checkpointDir`（相對路徑、含控制字元或反引號）或非字串的 `checkpointRun` 在派發前 throw，比照 `agentModel`。
+  - **接回與重跑**：每個席次以自己的輸入（checkpoint 關閉時會收到的 prompt，加上 dispatch model）與它讀的檔的位元組為鍵（不是裁決字面的整組 args 雜湊，使用者 2026-11-02 接受）；兩者都相同、而且沒有完成記號，才沿用先前的紀錄，否則舊檔改名為 `.prev-N`、從頭做。所以只改一個 lens 的 `priors` 或 `codexModel` 時，其他席次的 prompt 與部分結果不受影響；devil's-advocate 的鍵含各 reviewer 的結果摘要。journal 是前綴快取：派發順序中第一個沒有快取的呼叫（改過 args 的，或上一次被打斷或出錯的）之後，所有呼叫都再跑，上一次已經做完的席次看到完成記號就從頭做；只有沒做完的席次從檔案接著做（實測與已知限制見協定）。完成記號讓「同一組輸入的新的一輪」不沿用上一輪的結論。
+  - **codex 席次**：detach 後記下 run id；沒做完的 codex 席次接回時先 `--poll` 最新的那一個，worker 還在跑或已經完成就不再開新的、不重付額度。已經做完、但排在第一個沒有快取的呼叫之後的 codex 席次會從頭做，開新的 codex-call，額度再付一次，結論也可能不同（協定的已知限制）。
+  - **args 存檔**：新的 `checkpoint-init` 席次把 args 寫成 `args.json`（這個目錄最近一次的那一份）與 `args-<argsDigest>.json`（同一目錄不同 args 並存）。args 以 base64 交給它（contextBlock 可能是不受信任的內容，照抄命令的席次不應讀到其中可讀的文字），它對解碼後的位元組重算雜湊，與 engine 算的比對；不符只多一則 INFO `checkpoint: args.json not saved`，不影響 verdict，也不算進 `stats.integrity`。接回仍要帶 args，這兩個檔只是可以讀回的副本（issue 的 Expected 3 只做到這裡）。它在 barrier 裡最後派發（journal 的快取鍵依派發順序串接，而它的 prompt 帶著整份 args），不算在 `stats.agents` 與 `maxAgents` 裡。
+  - **檔案是私有的**：目錄 0700、檔案 0600，目錄必須是本人擁有的絕對路徑真目錄；通往它的路徑照 kernel 的方式逐層解析（symlink 從目標路徑重走），每一個做查找的目錄都要由 root 或本人擁有、不能讓他人寫入（sticky 的 `/tmp` 與本人專屬群組除外），否則存檔停用。席次被交代不要把秘密的值寫進紀錄。所有命令以 `python3 -I` 執行，席次工作目錄（被審的 repo）裡的 `json.py` 之類不會被載入。紀錄命令的 heredoc 分隔符取自席次的鍵，被審內容裡的分隔符行無法提早結束它。
+  - **artifact 雜湊看實際路徑與內容，不看席次的工作目錄**：路徑解析成實際的絕對路徑，席次先 `cd` 再跑讀檔器也接得回；相對路徑解析成別的檔、symlink 改指都不接回。`diffFile` 與 `file` 都給時兩個都算。artifact 是目錄時雜湊整棵樹的 metadata（每個目錄的相對路徑與權限，每個檔案與 symlink 的相對路徑、權限、大小、修改時間與連結目標）。checkpoint 目錄本身與 `.git`、`node_modules` 等一組依賴目錄（依名稱、任何深度）不算；其餘超過 20,000 個項目（目錄也算）或讀不了時，讀檔器回 `DISABLED`，這一席這一輪不存檔，列在 `stats.checkpoint.disabledSeats`。
+  - **中斷之後改過 artifact 就不接回**：由 journal 回答的席次不重新檢查 artifact，engine 讀不到檔案、發現不了版本混用，所以由呼叫端處理。五個審閱 skill 在 `contextBlock` 第一行寫 `artifact sha256: <hash> inputs: <給工具的參數>`，hash 來自新的 `bin/pai-artifact-fingerprint`（雜湊內容與權限，不看修改時間；任何失敗都是 stdout 空、exit 非零，失敗時不輸出常數；0 byte 的檔照常雜湊，指紋只由權限決定，權限相同的空檔指紋相同；在被審的目錄裡不執行 repo 設定的程式）。接回之前以 `inputs:` 的參數重算、和存下的 args 比對，不同就開新的 run。重算比對過的呼叫端不會沿用舊版本的結論；直接拿存下的 args 接回的呼叫端會。`checkpoint: false` 時沒有這一行；工具失敗時審閱照跑，改用 `checkpoint: false`，報告裡寫出這一輪沒有接回保護。
+  - **派發順序**：開啟 checkpoint 時是各 lens、codex、`checkpoint-init`、devil's-advocate（配合 journal 的串接快取）；`checkpoint: false` 時維持 codex 在前。回傳結果一律排回 codex 在前，所以 `stats.reviewers` 的順序與並列重複的 finding 的歸屬不受存檔開關影響，只有開始的先後不同。
+  - **init 沒成功時的 INFO**：只有 init 席次被略過、出錯，或回 `PAI_ARGS MISMATCH`（含 base64 抄錯）時，才說各席次的部分結果仍存著；其餘情形說可能每個席次都沒存檔。
+  - **接回時的輸出有上限**：先印最新的 run id 與 finding，總量 20,000 字元；一般文字（含中文）原樣印出，控制、格式、雙向等字元依 Unicode 類別跳脫。放不下的，prompt 要席次自己從檔案讀。只有檔頭、沒有任何紀錄的檔印 `FRESH` 並沿用，不算接回。
+  - **紀錄命令只收形狀正確的一行**：finding 的形狀與 schema 的 finding 相同（`severity` 是五個值之一、非空的 `title` 與 `body`、`file` 是字串或 null、`line` 是整數或 null、可另給 `lens`，沒有其他鍵），checked 只有非空的 `item`。不是 JSON、不是 UTF-8、空的、巢狀深到無法解析、形狀不對或有多餘的鍵，都印 `REJECTED`、exit 0、不寫入，席次修好再寫；NaN 與 Infinity 也寫不進去。紀錄以 ASCII 寫入（非 ASCII 以 `\uXXXX` 跳脫），從 artifact 引來的控制字元與雙向覆寫字元不會原樣留在檔案裡。
+  - `stats.checkpoint = { enabled, dir, argsDigest, argsFile, initDispatched, argsSaved, resumedSeats, disabledSeats }`，early-return 的結果也帶；開局 `log()` 印出目錄。`resumedSeats` 列出在回傳裡自報 `checkpointState: RESUME` 的席次（接回時讀到至少一筆紀錄），`disabledSeats` 列出自報 `DISABLED` 的席次（這一輪沒有存檔）；開啟存檔時 schema 多 `checkpointState` 這一個選填欄位。
+  - 協定（檔案格式、接回規則、journal 快取怎麼對應的實測、呼叫端契約、artifact 指紋、已知限制）：`references/checkpoint-protocol.md`。五個審閱 skill（academic、code、compose、lecture、minutes）的 Backend A 段說明預設存檔的行為，args 範本的 `contextBlock` 第一行是 artifact 指紋，報告裡寫出 `stats.checkpoint` 的接回席次、停用席次與 args 沒存的情形。
+  - `ensemble-eval` 的 K 次 run 各給自己的 `checkpointDir`；`ensemble-academic-review` 每一輪給自己的 `checkpointRun`。兩者都是為了不讓第 i+1 次接著第 i 次中斷的部分結果做。
+
+### Changed
+
+- **所有席次的 prompt 都多了 checkpoint 段**（`checkpoint: false` 時除外）。升級後第一輪，舊版 run 的 journal 快取一律對不上，接回舊 run 會從頭跑。
+- **預設開啟時多派一個 agent**（`checkpoint-init`），每個席次的 prompt 變長（內嵌的讀檔器與紀錄命令），並多跑一個讀檔命令；席次每記一筆就要輸出一次紀錄命令。args 很大時 init 的成本也大。實測都在協定的已知限制。
+- **`bin/pai-build-diff` 不執行被審 repo 的 core.fsmonitor、hook、外部 diff、textconv 與 transport 設定**：加上 `-c core.fsmonitor=false`、`-c core.hooksPath=/dev/null`、`-c protocol.allow=never`、`GIT_NO_LAZY_FETCH=1`（partial clone 缺物件時不 lazy fetch，也就不經 transport 呼叫 `core.gitProxy`）、`--no-ext-diff`、`--no-textconv`。使用者自己設定的 textconv 與外部 diff 也因此不套用，輸出一律是 git 原生的 unified diff。filter 的 clean 與 process 仍會在 `--diff` 模式執行：關掉它們，LFS 這類合法 filter 的 diff 就失真。`--diff` 遇到 stat 過期的檔時，會和 `git diff` 一樣改寫被審 repo 的 `.git/index`。
+- **`ensemble-eval` 量的 reviewer prompt 也變了**：存檔開啟時每個 reviewer 多了上面那段 prompt，並被要求邊審邊記錄，所以 2.26.0 前後量到的偵測率不能直接比較。eval 的每次 run 仍各給自己的 `checkpointDir`。
+- external-consumer contract 的派發前 throw 從一種（`agentModel`）變成三種（另加不合法的 `checkpointDir`／`checkpointRun`，以及不是布林值的 `checkpoint`，`null` 也算）。
+
+### 依賴
+
+- 讀檔器與紀錄命令用 python3（語法限 3.8）。沒有 python3 時命令印不出任何 `PAI_CHECKPOINT` 行，prompt 交代這時視同 `DISABLED`：席次照常審閱、不存檔。
+
+## [2.25.1] - 2026-10-12
+
+### Fixed
+
+- **`codex-call` 的 SSE 分幀改在位元組層做（#28）**。修正 2.25.0「已知限制（#28）」列的兩項：
+  - `didReceive` 交付的 chunk 與 UTF-8 字元邊界無關，舊程式逐 chunk 解碼，切點落在多位元組字中間時整個
+    chunk（含其中完整的事件）被丟掉。繁中輸出時這是常態：長篇的結構化回答會丟掉 `response.completed`、
+    以 `stream ended without a completion event` 失敗；丟掉的若是中間的 delta，剩下的仍是合法 JSON
+    而被接受。現在 bytes 先累積、以位元組 `\n\n` 切事件，只解碼完整的事件（lossy：合法字元被截斷的前綴整段換成
+    一個 U+FFFD，其餘每個不合法的位元組各一個，規則見契約 §2；不再丟整塊；呼叫端不會收到提示，契約 §2 已寫明）。
+  - 最後一個事件沒有結尾空行時，串流正常結束（200、沒有傳輸錯誤）後仍會處理它。只在還沒有錯誤時處理：
+    終端事件誰勝出的政策（待 trace，#100）不變；有傳輸錯誤時不處理，逾時等錯誤分類不受影響。
+  - 仍未處理（寫在程式註解的 KNOWN GAP）：同一個 callback 內的 early bail、CRLF 分隔的事件，改由 #100 追蹤。
+    `sanitizeBackendText` 註解列的清理缺口原本也寫「tracked in #28」，但從不在 #28 的範圍內，改由 #101 追蹤。
+- 結束處理抽成 `StreamCollector.complete(transportError:)`、收到的 bytes 一律經 `ingest()`，真實串流與
+  `--_selftest-stream` 的重播走同一段程式。`--_selftest-stream` 改讀位元組（以前讀成字串，不合法的 UTF-8
+  直接被拒，壞位元組的處理無從測起）。
+- 新隱藏旗標 `--_selftest-cuts N,N,…|all`（只能與 `--_selftest-stream` 並用）：依位元組位移切段重播；
+  `all` 在同一個程序內窮舉每個單一切點，結果與不切時不同就失敗並印出位移。格式不對、不嚴格遞增、
+  超出範圍一律拒絕，不夾到範圍內。契約 §7 已更新。
+- 新隱藏旗標 `--_selftest-end clean|timeout`（只能與 `--_selftest-stream` 並用）：`timeout` 以真實串流逾時時的
+  同一個 `NSURLErrorTimedOut` 結束重播，讓「有傳輸錯誤時不處理殘留的事件」可以測。其他值一律拒絕。
+- 測試：`test/codex-call-stream-framing.bats`，24 個 case（`grep -c "^@test" test/codex-call-stream-framing.bats`）。
+  - 最初 12 個：在加上重播鉤子、尚未改分幀的程式上跑，7 個失敗；其餘 5 個守既有行為（一個 chunk 多個事件、
+    已有錯誤時不處理殘留事件）與鉤子本身。
+  - verify 第 1 輪後加 8 個：issue 第 2 點本身的情境（單獨一個沒有結尾空行的 error 事件）、bail 之後留在
+    buffer 的完整 error 事件不處理（只在同一個 chunk 送達時成立，不代表勝出政策，見 #100）、`trailing` 與
+    `broken-byte` 兩份 capture 的窮舉切點，以及 `--_selftest-end` 的四則。壞位元組那則改成斷言確切輸出，
+    原本的 glob 讓「整個事件被丟掉」也會過關。
+  - verify 第 2 輪後加 3 個：被截斷的中文字只換成一個 U+FFFD、沒有結尾的最後一個事件也做 lossy 解碼、
+    五份 capture 逐位元組切開重播與不切相同。
+  - verify 第 3 輪後加 1 個：連續的延續位元組（`80 80`）不合併、各換一個 U+FFFD。逐位元組重播改成先斷言
+    基準本身成功、有輸出（相對比對不能讓兩邊一起失敗而空過）。
+  - 突變（記在測試檔開頭）：改回「解不開的 chunk 整塊丟掉」、拿掉結束時的 flush、拿掉 `complete()` 的「沒有傳輸
+    錯誤」條件、拿掉 `finishStream()` 的「還沒有錯誤」條件、`finishStream()` 改成嚴格解碼，各自讓對應的測試轉紅。
+  - 測不到、刻意保留的：`complete()` 的 `statusCode == 200` 是縱深防禦——非 200 時資料進 `firstBytes`、不進 buffer，
+    拿掉它不會改變任何行為。
+  - 刪掉的：`finishStream()` 原本另有一次 `drain()` 與第二道條件。那段多餘：`ingest()` 每次都已 drain、`drain()`
+    只在記下錯誤後提早停、`streamError` 設定後不會被清除，所以執行到那裡時 buffer 裡一定沒有完整的事件。
+- **下游 vendor 的副本要重新 vendor**：codex-pro 以 SHA 釘住 `codex-call`（codex-pro#29）。
+
+## [2.25.0] - 2026-10-11
+
+### Added
+
+- **`codex-call --json-schema FILE`（#92，同步模式與 `--detach` 皆可）**：把回覆格式鎖在 API 層。schema 放進
+  `text.format`（`type: json_schema`，`name` 固定 `codex_call_output`，`strict` 固定開啟），既有的
+  `text.verbosity` 保留。對本後端實測：合法 strict schema 照格式回覆；與 `--image` 並用可行；不合 strict 規則的
+  schema 由後端回 `invalid_json_schema`，錯誤轉出（截至 500 字）。
+  - **schema 以原文送出**：驗證過的檔案文字直接嵌進請求，property 順序與數值寫法都不變。strict 輸出依 schema
+    順序生成欄位，所以「理由在分數之前」這類設計會照寫的順序執行。先解析再序列化會讓順序每次執行都不同
+    （verify round 1 抓到）。`--detach` 也帶原文。
+  - 送出前驗證，任一項不符 exit 1、不讀 auth、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄、
+    不是合法 JSON（含空檔與尾逗號）、頂層不是 object（陣列或純量）、旗標給了兩次。Foundation 的
+    `JSONSerialization` 接受尾逗號，而 schema 以原文送出，所以另外掃描字串外的尾逗號（verify round 2 抓到）。與 `--poll`／`--abort`／`--force-reap`
+    並用被拒絕。
+  - 回覆端（只在帶旗標時）：**只接受狀態為 `completed` 的回覆**；拒答、`incomplete`、沒收到完成事件或其他狀態、
+    輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、不寫檔。`response.completed` 的 `status`
+    欄位缺少或不是字串時視為 completed。重複的 key 語法合法、本地不擋，以哪一個為準由後端決定。訊息裡引用的後端文字經過與背景模式相同的
+    sanitizer（去控制字元、不可見字元，限長）。不帶旗標時行為不變；一般模式的拒答與截斷另見 #93。
+  - 已知限制（#28）：UTF-8 chunk 丟失仍在，丟在 JSON 字串值中間時，剩下的仍是合法 JSON，會被接受；最後一個 SSE
+    事件若沒有結尾空行會被丟掉，丟的是完成事件時會誤拒（失敗方向，不會誤收）。
+  - `--detach`：schema 原文寫進 `meta.json` 的 `json_schema`；該欄位不是合法 JSON object 時 worker 失敗結束，
+    不會改送沒有 schema 的請求。
+  - 串流收尾抽成 `finalizeOutput()`、切事件抽成 `StreamCollector.feed()`，真實串流與測試共用同一段程式。
+  - 隱藏旗標 `--_selftest-stream FILE`：把 SSE 事件檔餵進上述收尾邏輯，不發 HTTP，供 bats 測回覆端。
+  - 下游以 `codex-call --help` 是否含 `--json-schema FILE` 判斷支援與否。契約 §1、§2、§7 已更新。
+  - 測試：`test/codex-call-json-schema.bats`，41 個 case（`grep -c "^@test" test/codex-call-json-schema.bats`）。
+    對修改前的 `codex-call` 跑同一份檔，38 個失敗；其餘 3 個是確認既有行為不變的回歸守門
+    （不帶旗標時的 `text`、頂層欄位、detach 的 meta 不含 `json_schema`）。
 
 ## [2.24.0] - 2026-10-07
 
