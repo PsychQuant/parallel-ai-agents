@@ -19,6 +19,10 @@
 # 且先確認移除後的解析值仍符合所需 model / effort。
 
 setup() {
+  # 先拿掉呼叫者環境裡 git 的 repo-local 變數（#121）：linked worktree 的 rebase --exec 匯出 GIT_DIR，
+  # 帶著它 `rev-parse --show-toplevel` 印的是目前目錄，不是 repo root，下面就找不到 profile。
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   REPO_ROOT="$(git -C "$BATS_TEST_DIRNAME" rev-parse --show-toplevel 2>/dev/null)" \
     || skip "not a git checkout（tarball / 安裝目錄）—— 本檔以 git toplevel 定位 profile"
   PROFILE="$REPO_ROOT/.codex-pro/profile.yaml"

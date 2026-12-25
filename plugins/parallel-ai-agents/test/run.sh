@@ -3,6 +3,9 @@
 # 前置：brew install bats-core shellcheck
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# 從 git hook 或 linked worktree 的 `rebase --exec` 跑時，環境裡有 GIT_DIR、GIT_INDEX_FILE 等變數，
+# 底下的檢查會照它們去看（甚至寫）呼叫者的 repo。先全部拿掉（#121）。
+for v in $(git rev-parse --local-env-vars); do unset "$v"; done
 
 echo "── shellcheck (bash scripts) ──"
 shellcheck bin/pai-build-diff bin/pai-codex-bundle bin/pai-parse-verdict bin/pai-iter-commit test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh
