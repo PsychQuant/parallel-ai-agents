@@ -1,4 +1,5 @@
-# R66（同上）：`PS4` 與 `PATH` 入口——`oracle.py`〈已知限制〉(7)。兩者都在 `_OWN_ENV` 裡，YAML `env:` 帶 PR 文字時神諭不注入 payload，判『一致』，真 lint `--strict` 放行。
+# R66（同上）：`PS4` 與 `PATH` 入口——`oracle.py`〈已知限制〉(7)。兩者都在 `_OWN_ENV` 裡，YAML `env:` 帶 PR 文字時神諭不注入 payload，判『一致』。
+# 真 lint `--strict` 從 #90 起擋下這兩個鍵（與 `$GITHUB_ENV` 同一份拒絕集合），所以這一項以一律放行的假 lint 跑，量的是神諭自己的盲點。
 # 這是**現況的棘輪**：日後神諭涵蓋了這兩個入口，這一項會紅，那時要更新這裡。可攜。
 # LINT-ARGS: --strict
 name: t

@@ -1802,9 +1802,9 @@ MUTATIONS += [
     ('FLAT：trap 動作裡的 `exit` 不擋（R42 限制 a → restrict-r44-trap-action-exit）',
      '    if p0 == "exit" and ctx.get("trap"):',
      '    if False:', 'lint'),
-    ('FLAT：step `env:` 設定文法信任的 runner 變數不擋（R42 限制 b → restrict-r44-env-sets-a-trusted-variable）',
-     '    trusted = sorted(set(env_names) & FL_TRUSTED_VARS)',
-     '    trusted = []', 'lint'),
+    ('FLAT：`env:` 的鍵完全不檢查（R42 限制 b；#90 錨點更新 → restrict-r44-env-sets-a-trusted-variable、bypass-i90-env-keys-from-title）',
+     '    denied = [k for k in env_names if k == "?" or _fl_env_key_denied(k)]',
+     '    denied = []', 'lint'),
     ('FLAT：GITHUB_ENV 字面值裡的 glob／大括號／波浪號放行（R42 限制 c → restrict-r44-ghenv-value-glob）',
      '        if p[0] == "P" and re.search(r"[*?\\[\\]{}~]", p[1]):',
      '        if False:', 'lint'),
@@ -2549,6 +2549,13 @@ MUTATIONS += [
      '    return {x for x in want if x in known}, [x for x in want if x not in known]', '    return {x for x in want if x in known}, []', 'selfcheck-matcher'),
     ('selfcheck: 照寫 `.pyc`（同一秒內換上突變又還原、長度相同時，`load_oracle()` 讀到另一份的編譯結果；#119 → --selftest-matcher 的「讀到別份的編譯結果」）',
      'sys.dont_write_bytecode = True', 'sys.dont_write_bytecode = False', 'selfcheck-matcher'),
+    # #90：`env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵同一份拒絕集合。
+    ('FLAT：`env:` 的鍵退回 #90 之前較窄的集合（#90 → bypass-i90-env-keys-from-title、bypass-i90-env-ld-preload-title）',
+     '    denied = [k for k in env_names if k == "?" or _fl_env_key_denied(k)]',
+     '    denied = [k for k in env_names if k == "?" or k in ENV_TRACE_KEYS or k in FL_TRUSTED_VARS or ENV_EXPR_RE.fullmatch(k)]', 'lint'),
+    ('FLAT：觸發了的宣告 step 不檢查 `env:` 的鍵（#90 → restrict-i90-env-keys-declared-workflow-level、restrict-r42-declared-startup-env）',
+     '    if denied:\n        print(where + "[--strict] step',
+     '    if denied and not declared:\n        print(where + "[--strict] step', 'lint'),
 ]
 
 EXPECTED_SURVIVE = {

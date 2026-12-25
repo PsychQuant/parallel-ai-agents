@@ -207,12 +207,12 @@ if [ "${1:-}" = "--selftest" ]; then
   if [ -n "${LINT_SELFTEST_FAILFAST:-}" ] && [ "${fail}" -ne 0 ]; then exit 1; fi
   # R24 regression F9：門檻寫成 `>=` 而實際值更高時，那個差額**沒有網**——刪掉一個 fixture 仍然綠。
   # 三個門檻一律改成**等於實測值**：要加 fixture 就同步改這裡，讓「少了一個」立刻紅。
-  if [ "${n_pass}" -ne 290 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 290（改動 fixture 請同步改這個數字）" >&2
+  if [ "${n_pass}" -ne 291 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 291（改動 fixture 請同步改這個數字）" >&2
     fail=1
   fi
-  if [ "${n_rule}" -ne 508 ]; then
-    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 508" >&2
+  if [ "${n_rule}" -ne 512 ]; then
+    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 512" >&2
     fail=1
   fi
   if [ "${fail}" -ne 0 ]; then exit 1; fi
@@ -220,12 +220,12 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: parse-red 是 ${n_parse} 個，預期恰好 160（先前這一類完全沒有下限）" >&2
     exit 1
   fi
-  if [ "${n_msg}" -ne 114 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 114" >&2
+  if [ "${n_msg}" -ne 117 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 117" >&2
     exit 1
   fi
-  if [ "${n_each}" -ne 33 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 33" >&2
+  if [ "${n_each}" -ne 36 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 36" >&2
     exit 1
   fi
   echo "lint-ci-log-filter selftest ok: ${n_pass} 正向通過、${n_rule} 條規則紅、${n_parse} 條解析紅、${n_msg} 張訊息斷言（來源逐一比對相符）、${n_each} 張逐步斷言；${cg}"
@@ -2745,7 +2745,8 @@ def _logical_lines(code_lines):
 #      不生效——`false | tee log && echo ok` 在 pipefail 之下管線與清單的退出碼都是 1，但 errexit 不因此結束；後面還有命令（`; echo after`）
 #      時，step 的 rc 由後面的命令決定（bash 5.2.21 與 5.3.15 實測：這一行單獨是 rc=1，後面接 `echo after` 是 rc=0；R43 第 21 列）。
 #      P2 保證的是「管線跑在 pipefail 之下」，不是「管線的失敗一定讓 step 失敗」。
-# 另外 FL_STARTUP_KEYS 仍是否定清單（bash 啟動時讀的 env 鍵；權威是 bash 的 INVOCATION 一節，神諭的 pipefail 探針在執行時看它的效果）。
+# 另外環境變數鍵名的拒絕集合（`_fl_env_key_denied`：FL_SPECIAL_VARS、FL_ENV_DENY_KEYS、FL_ENV_DENY_PREFIXES）仍是否定清單，`env:` 與寫進 `$GITHUB_ENV` 的鍵
+# 共用（#90）：別的程式讀的變數（`PERL5OPT`、`RUBYOPT`…）不在裡面。bash 啟動時讀的鍵的權威是 bash 的 INVOCATION 一節，神諭的 pipefail 探針在執行時看它的效果。
 FL_GRAMMAR_TAG = "不在 `--strict` 的正面文法裡"     # 每一則文法 RULE 都帶這句；restrict fixture 的 EXPECT-MSG 以它斷言擋下的原因
 # bash 5.3 的 `compgen -b` 與 `compgen -k`：這兩份是 bash 自己的輸出，不是拼法清單。命令名落在裡面而不在 FL_INERT 就拒絕。
 FL_BUILTINS = frozenset(". : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs "
@@ -2791,18 +2792,18 @@ FL_SPECIAL_VARS = frozenset(("BASH BASHOPTS BASHPID BASH_ALIASES BASH_ARGC BASH_
                              "PS2 PS3 PS4 PWD RANDOM REPLY SECONDS SHELL SHELLOPTS SHLVL SRANDOM TIMEFORMAT TMOUT TMPDIR UID "
                              "GLOBSORT auto_resume histchars").split())
 FL_SPECIAL_PREFIXES = ("BASH_", "COMP_", "LC_", "READLINE_")
-# R44（第 8 列）：寫進 `$GITHUB_ENV` 的鍵不得是這些——bash 或 python3 在群組存在之前就讀它們（FL_STARTUP_KEYS 與 `env:` 規則同一個標準）、
+# R44（第 8 列）：寫進 `$GITHUB_ENV` 的鍵、以及 `--strict` 下 step／job／workflow `env:` 的鍵（#90）不得是這些——bash 或 python3 在群組存在之前就讀它們、
 # 文法信任的 runner 變數、bash 的特殊變數、動態連結器與直譯器的載入路徑。前綴一併擋：`GITHUB_*`／`RUNNER_*` 是 runner 自己的，
 # `PYTHON*`／`NODE_*`／`LD_*`／`DYLD_*` 改直譯器與載入器。
 FL_ENV_DENY_PREFIXES = ("GITHUB_", "RUNNER_", "BASH", "PYTHON", "NODE_", "LD_", "DYLD_", "COMP_", "LC_", "READLINE_", "GIT_")
 # R46（#33 verify R45 security 第 4 列）：`GIT_*`（`GIT_SSH_COMMAND`、`GIT_EXTERNAL_DIFF`、`GIT_ASKPASS` 讓 git 執行命令）已進前綴；glibc 的 `LOCPATH`、`GCONV_PATH`、`NLSPATH`
 # 讓動態載入的 locale／字元集模組被換掉——整個名字比對，不是前綴。
 FL_ENV_DENY_KEYS = frozenset(("LOCPATH", "GCONV_PATH", "NLSPATH"))
+# 兩個入口（`env:`、寫進 `$GITHUB_ENV`）共用的理由（#90：判定與訊息都只有一份）。
+FL_ENV_DENY_WHY = ("拒絕集合裡的鍵有三種：bash 啟動時就讀它們（可以在 run 之前執行別的程式碼、開 xtrace、關掉 pipefail）；動態連結器、python3、node、git 照它們載入或執行別的東西；"
+                   "文法信任這些變數是 runner 給的值。`env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵是同一份拒絕集合")
 FL_TEMP_TARGET_RE = re.compile(r'"(?:\$RUNNER_TEMP|\$\{RUNNER_TEMP(?::-/tmp)?\})/([A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*)"')
 FL_REL_TARGET_RE = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9_.+-]*(?:/[A-Za-z0-9_.+-]+)*")
-# bash 啟動時讀、可以在 run 之前關掉 pipefail 的 env 鍵（R3 的清單去掉只影響 xtrace 輸出位置的 BASH_XTRACEFD）。這一份仍是否定清單，
-# 權威是 bash 的 INVOCATION 一節；神諭的 pipefail 探針在執行時觀察它的效果。
-FL_STARTUP_KEYS = tuple(k for k in ENV_TRACE_KEYS if k != "BASH_XTRACEFD")
 # R41 第 19 列：管線接到了 neutralise.py、只是過濾器前多了直譯器選項（`python3 -u`）或路徑不是字面——R1 原本的訊息說「沒有經
 # neutralise.py」，誤導。只換訊息，判定不變。
 FL_NEUT_NEAR_RE = re.compile(r"\|&?\s*python3\b[^|;&]*neutralise\.py")
@@ -3136,15 +3137,17 @@ def _fl_test_ok(p0, args):
 
 
 def _fl_env_key_denied(key):
-    """`$GITHUB_ENV` 的鍵能不能寫：bash 特殊變數，或 `FL_ENV_DENY_PREFIXES` 開頭。R44 區域 opsweep：前一版另外列了 `FL_STARTUP_KEYS`、`FL_TRUSTED_VARS`、`FL_SPECIAL_PREFIXES`
+    """這個鍵能不能放進環境：寫進 `$GITHUB_ENV` 的鍵與 step／job／workflow `env:` 的鍵用**同一份**拒絕集合（#90：前一版 `env:` 只擋 `ENV_TRACE_KEYS`、`FL_TRUSTED_VARS` 與值是
+    運算式的 `PYTHON*`，`PATH`、`LD_PRELOAD`、`NODE_OPTIONS`、`PS4`… 放行）。只看鍵名、不看值。`_env_names` 的 `PYTHON…=${{ … }}` 記法由前綴命中。
+    bash 特殊變數，或 `FL_ENV_DENY_PREFIXES` 開頭。R44 區域 opsweep：前一版另外列了 `FL_STARTUP_KEYS`（#90 刪除，由 `ENV_TRACE_KEYS` 取代）、`FL_TRUSTED_VARS`、`FL_SPECIAL_PREFIXES`
     三個運算元，**沒有任何一個鍵只被它們命中**（三個運算元各有存活突變體）——它們被這兩條涵蓋，載入時由 `_fl_env_key_cover_problems` 斷言，哪天加了只有它們命中的鍵
     就具名退出，不是靜默地多一個冗余運算元。"""
     return key in FL_SPECIAL_VARS or key in FL_ENV_DENY_KEYS or key.startswith(FL_ENV_DENY_PREFIXES)
 
 
 def _fl_env_key_cover_problems():
-    probs = ["`%s`（FL_STARTUP_KEYS／FL_TRUSTED_VARS）不被 `_fl_env_key_denied` 擋" % k
-             for k in sorted(set(FL_STARTUP_KEYS) | set(FL_TRUSTED_VARS)) if not _fl_env_key_denied(k)]
+    probs = ["`%s`（ENV_TRACE_KEYS／FL_TRUSTED_VARS）不被 `_fl_env_key_denied` 擋" % k
+             for k in sorted(set(ENV_TRACE_KEYS) | set(FL_TRUSTED_VARS)) if not _fl_env_key_denied(k)]
     probs += ["FL_SPECIAL_PREFIXES 的 `%s` 沒有被 FL_ENV_DENY_PREFIXES 涵蓋" % p for p in FL_SPECIAL_PREFIXES if not p.startswith(FL_ENV_DENY_PREFIXES)]
     return probs
 
@@ -3155,7 +3158,7 @@ if _fl_env_key_cover_problems():
 
 def _fl_chan_line_ok(p0, args, chan):
     """runner 通道的字面寫入，每一行寫進去的內容（R44，#33 verify R43 第 8 列）。`GITHUB_ENV`：單行、鍵是字面的 `NAME=`、鍵不在
-    `_fl_env_key_denied`——與 step `env:` 擋 BASH_ENV／SHELLOPTS 同一個標準；`GITHUB_PATH`：單行、絕對路徑（或 `$HOME`／`$RUNNER_TEMP` 開頭）、
+    `_fl_env_key_denied`——與 step `env:` 同一份拒絕集合（#90）；`GITHUB_PATH`：單行、絕對路徑（或 `$HOME`／`$RUNNER_TEMP` 開頭）、
     不碰 `$GITHUB_WORKSPACE`。echo 的選項、printf 格式裡的 `\\`（除了結尾的 `\\n`）與 `%`（除了 `%s`）、printf 參數個數多於 `%s` 都拒絕
     （寫出第二行就能夾帶第二個鍵）。其餘三個通道沒有額外限制（值都是字面）。"""
     if p0 == "echo":
@@ -3190,8 +3193,7 @@ def _fl_chan_line_ok(p0, args, chan):
         if not m:
             raise FlatReject("寫進 `$GITHUB_ENV` 的每一行必須以字面的 `NAME=` 開頭（鍵不能來自展開，`NAME<<EOF` 的多行形式不收）")
         if _fl_env_key_denied(m.group(1)):
-            raise FlatReject("`$GITHUB_ENV` 的鍵 `%s`：bash 或 python3 在群組存在之前就讀它（%s、runner 變數、bash 特殊變數、`BASH*`／`PYTHON*`／"
-                             "`LD_*`…）——與 step `env:` 擋同一組鍵" % (m.group(1), "、".join(FL_STARTUP_KEYS)))
+            raise FlatReject("`$GITHUB_ENV` 的鍵 `%s`：%s" % (m.group(1), FL_ENV_DENY_WHY))
         return
     first = parts[0] if parts else ("L", "")
     nxt = parts[1] if len(parts) > 1 else ("L", "")
@@ -3496,8 +3498,8 @@ def _fl_declared_trigger(text):
     return flat_trigger(text) or flat_trigger(flat_substitute(text, drop_nonliteral=True))
 
 
-def flat_step_rules(where, name, ok, declared, logical, env_names, env_hit, text, tmpl):
-    """`--strict` 的整條規則鏈（R42）：R1 → R4 → R3 → 信任變數的 env → 觸發了的宣告 step 的啟動 env → 正面文法 → pipefail。
+def flat_step_rules(where, name, ok, declared, logical, env_names, text, tmpl):
+    """`--strict` 的整條規則鏈（R42；#90 把三條 env 規則併成一條）：R1 → R4 → `env:` 的鍵（`_fl_env_key_denied`）→ 正面文法 → pipefail。
     第一條不過的印一行 RULE、回傳 1；全過回傳 0。"""
     if not ok:
         if any(FL_NEUT_NEAR_RE.search(l) for l in logical):
@@ -3511,28 +3513,15 @@ def flat_step_rules(where, name, ok, declared, logical, env_names, env_hit, text
         print(where + "step '%s' 靠管線過濾，而 run 裡直接寫了 runner 運算式 `${{ … }}`（純字面常數與 GitHub 產生的編號／SHA 除外）——"
               "runner 在 bash 解析之前代換，值裡的 PR 文字可以收掉引號與群組；改經 step 的 `env:` 傳進來" % name, file=sys.stderr)
         return 1
-    if not declared and env_hit:
-        print(where + "step '%s' 靠管線過濾，而 env（workflow／job／step）帶了 %s——bash（或過濾器 python3）啟動時就讀它們："
-              "可以開 xtrace、在 run 之前執行別的程式碼，或把值印在管線右端的 stderr，那些輸出不經過管線" % (name, "、".join(
-                  "`%s`" % k if k != "?" else "看不到鍵名的運算式" for k in env_hit)), file=sys.stderr)
-        return 1
     triggered = not declared or _fl_declared_trigger(text)
-    trusted = sorted(set(env_names) & FL_TRUSTED_VARS)
-    if trusted and triggered:
-        print(where + "[--strict] step '%s' 的 env（workflow／job／step）設了 %s——文法信任這些變數是 runner 給的值"
-              "（`$GITHUB_ENV` 寫入的值、重導向目標、mktemp 的目錄），不得由 workflow 覆寫（這個 step %s）"
-              % (name, "、".join("`%s`" % k for k in trusted), FL_GRAMMAR_TAG),
-              file=sys.stderr)
-        return 1
     if not triggered:
         return 0
-    if declared:
-        startup = [k for k in env_names if k in FL_STARTUP_KEYS or k == "?"]
-        if startup:
-            print(where + "[--strict] step '%s' 有寫出來的管線或提到 `$GITHUB_ENV`／`$GITHUB_PATH`，而 env 帶了 %s——bash 啟動時就讀它們，"
-                  "可以在 run 之前關掉 pipefail" % (name, "、".join("`%s`" % k if k != "?" else "看不到鍵名的運算式" for k in startup)),
-                  file=sys.stderr)
-            return 1
+    denied = [k for k in env_names if k == "?" or _fl_env_key_denied(k)]
+    if denied:
+        print(where + "[--strict] step '%s' 的 env（workflow／job／step）帶了 %s——%s（這個 step %s）"
+              % (name, "、".join("`%s`" % k if k != "?" else "看不到鍵名的運算式" for k in denied), FL_ENV_DENY_WHY, FL_GRAMMAR_TAG),
+              file=sys.stderr)
+        return 1
     try:
         sub = flat_substitute(text)
         if declared:
@@ -3560,8 +3549,8 @@ def flat_step_rules(where, name, ok, declared, logical, env_names, env_hit, text
 REQUIRE_RUN_STEPS = "--require-run-steps" in sys.argv
 # **`--strict`**（#33 verify R35；R37 按 R36 第 3、4、13 列改寫；R42 按 R41 改寫）：CI 與 run.sh 對**真的 workflow** 用這個模式。
 # 與預設模式的差別（封閉列舉，只有這三條——對應下面 `STRICT` 的四處用法）：
-#   (1) 每個 run step 的規則鏈換成 `flat_step_rules`：R1 → 非字面的 runner 運算式 → 啟動時讀的 env 鍵 → 文法信任的變數被 `env:` 設定
-#       → 觸發了的宣告 step 的啟動 env → 正面文法 → pipefail。預設模式的 fd 流向（`_analyse`）不在這條鏈裡：群組形式讓群組裡的
+#   (1) 每個 run step 的規則鏈換成 `flat_step_rules`：R1 → 非字面的 runner 運算式 → `env:` 的鍵（與寫進 `$GITHUB_ENV` 的鍵同一份
+#       拒絕集合，#90）→ 正面文法 → pipefail。預設模式的 fd 流向（`_analyse`）不在這條鏈裡：群組形式讓群組裡的
 #       fd 1、fd 2 都進管線，文法又只收點名的重導向目標。pipefail 只有兩個來源：shell 是**關鍵字** `bash`（或樣板自帶
 #       `-o pipefail`），或 run 開頭的 `set` 前綴——R33 的形狀普查 step 缺它，閘門在 CI 上結構上紅不了（R34 security S-1／
 #       regression H-3／requirements F1）；R36 第 4 列：`bash -e {0}`、`bash -l {0}` 這類樣板**沒有** pipefail。
@@ -4106,7 +4095,7 @@ for path in [a for a in sys.argv[1:] if a not in FLAGS]:
         if STRICT:
             # R42：`--strict` 的整條規則鏈是正面文法（`flat_step_rules`）。下面的 `_analyse`（fd 流向）與這一段之後的規則只在預設模式跑；
             # R37 的群組規則與 R37–R40 的 pipefail 模擬已刪除。
-            if flat_step_rules(where, s["name"], ok, declared, logical, env_names, env_hit,
+            if flat_step_rules(where, s["name"], ok, declared, logical, env_names,
                                "\n".join(l for l in scan_in if l is not None), tmpl):
                 rc = 1
             continue

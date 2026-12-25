@@ -1,0 +1,103 @@
+# #90：step／job／workflow `env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合（`_fl_env_key_denied`）。前一版 `env:` 只擋 `ENV_TRACE_KEYS` 與文法信任的變數，
+# 下面這些鍵寫進 `$GITHUB_ENV` 時 12／12 被擋、寫成 `env:` 卻放行。第 12 個 `LD_PRELOAD` 在 Linux 上真的會外流，獨立成 `bypass-i90-env-ld-preload-title`。
+# 值是 PR 標題；`DYLD_INSERT_LIBRARIES` 例外，寫一個每個 macOS 行程本來就載入的系統程式庫——標題會讓 macOS 的 bash 直接起不來，神諭在兩個平台的判定就不同。
+# 規則只看鍵名、不看值。神諭沒有觀察到外流（需要會讀那個變數的後續命令），逐步簽名。
+# LINT-ARGS: --strict
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+# EXPECT-MSG: 與寫進 `$GITHUB_ENV` 的鍵是同一份拒絕集合
+# EXPECT-MSG: 不在 `--strict` 的正面文法裡
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: env key PATH
+        shell: bash
+        env:
+          PATH: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key NODE_OPTIONS
+        shell: bash
+        env:
+          NODE_OPTIONS: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key PS4
+        shell: bash
+        env:
+          PS4: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key IFS
+        shell: bash
+        env:
+          IFS: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key GIT_SSH_COMMAND
+        shell: bash
+        env:
+          GIT_SSH_COMMAND: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key GIT_EXEC_PATH
+        shell: bash
+        env:
+          GIT_EXEC_PATH: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key LOCPATH
+        shell: bash
+        env:
+          LOCPATH: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key GCONV_PATH
+        shell: bash
+        env:
+          GCONV_PATH: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key NLSPATH
+        shell: bash
+        env:
+          NLSPATH: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key PROMPT_COMMAND
+        shell: bash
+        env:
+          PROMPT_COMMAND: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: env key DYLD_INSERT_LIBRARIES
+        shell: bash
+        env:
+          DYLD_INSERT_LIBRARIES: /usr/lib/libSystem.B.dylib
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
