@@ -2951,9 +2951,9 @@ def suite_items(cmd, cwd):
 
 def named_items(desc, rows):
     """靶的說明點名的殺手項目的代號，照項目表的順序。只看第一個 `→` 之後（說明的慣例：`… → 殺手`；前半段的引號與數字講的是突變本身），三種寫法：
-    「selfcheck 77」「oracle_selfcheck.py 第 1 項」（後面可以接 `、78`）的編號；項目的稱呼（探針檔名、`--selftest-aud`、「逐目標履行」）；`「…」` 裡的字是某一項說明的一部分（結尾的 `…` 不算）。"""
+    「selfcheck 77」「oracle_selfcheck.py 第 1 項」（後面可以接 `、78`、`與 78`）的編號；項目的稱呼（探針檔名、`--selftest-aud`、「逐目標履行」）；`「…」` 裡的字是某一項說明的一部分（結尾的 `…` 不算）。"""
     where = desc.partition("→")[2]
-    nums = {n for m in re.finditer(r"selfcheck(?:\.py)?\s*(?:第\s*)?(\d+(?:\s*[、／]\s*\d+)*)", where) for n in re.findall(r"\d+", m.group(1))}
+    nums = {n for m in re.finditer(r"selfcheck(?:\.py)?\s*(?:第\s*)?(\d+(?:\s*[、／與]\s*\d+)*)", where) for n in re.findall(r"\d+", m.group(1))}
     labels = [t for t in (x.rstrip("…").strip() for x in re.findall(r"「([^「」]+)」", where)) if t]
     return [key for key, names, what in rows
             if key in nums or any(re.search(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9-])" % re.escape(n), where) for n in names) or any(t in what for t in labels)]

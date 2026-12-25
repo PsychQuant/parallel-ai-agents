@@ -3302,6 +3302,7 @@ sys.exit(1 if red else 0)
         for desc, want in (("oracle: 甲（R37 → test/oracle_selfcheck.py 第 1 項）", ["1"]),
                            ("oracle: 乙（R51 → selfcheck 77 釘住通道名）", ["77"]),
                            ("oracle: 乙（R51 → selfcheck 77、49）", ["49", "77"]),
+                           ("oracle: 乙（R53 → R56 起 selfcheck 1 與 77 的 P 格）", ["1", "77"]),
                            ("oracle: 丙（R48 → `--selftest-aud`、逐目標履行檢查）", ["fulfil", "44"]),
                            ("oracle: 丁（R50 → audit-x，呼叫點 judge）", ["7"]),
                            ("oracle: 戊（R39 → oracle_selfcheck「已觀察到外流而分類失敗…」）", ["7"]),
