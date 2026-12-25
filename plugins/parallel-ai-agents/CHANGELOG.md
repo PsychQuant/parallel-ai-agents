@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
-- **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身只在沒有 `file`／`diffFile` 時收到），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock`，所以 `daFocus` 不能引用只寫在 `contextBlock` 的內容，也不能要它去讀逐字稿。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次；`ensemble-compose` 的 `--focus` 說明補上同一件事。行為不變（沒有新增 `daContext`，devil's-advocate 的 prompt 不變），新增一則測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
+- **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile`／`contextFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock`，所以 `daFocus` 不能引用只寫在 `contextBlock` 的內容，也不能要它去讀逐字稿。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次；`ensemble-compose` 的 `--focus` 說明補上同一件事。行為不變（沒有新增 `daContext`，devil's-advocate 的 prompt 不變），新增一則測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
 ### Added
 
 - **`codexServiceTier`：Codex 那一席的 service tier 由呼叫端指定（#122）**。原本 `codex-call --service-tier` 寫死成 `fast`。沒給、`null` 或 `''` 時仍是 `fast`，命令列與 2.26.0 逐字相同，codex 席次的存檔鍵也不變。`codex-call` 把 `fast`／`priority` 翻成 `priority`、`flex` 翻成 `flex`，其他名稱原樣送出（例如 `ultrafast`），所以 engine 只檢查形狀（`[A-Za-z0-9._-]`，1 到 64 字元）；形狀不對或不是字串時在派發前 throw，codex 關閉時也一樣。`stats.codexServiceTier` 是交給 codex 席次的 tier（那一席之後被略過或出錯時照樣回報），codex 關閉時是 `null`；這是 engine 交出去的值，backend 實際用了哪個 tier 要等 #111。由 codex-pro 的 profile 提供預設這一半沒有做。external-consumer contract 的派發前 throw 從三種變成四種。
@@ -67,6 +67,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **回報**：`stats.scratch = { dir, cleanupDispatched, cleaned }`；沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict。
   - **位置選系統暫存目錄、失敗的輪次也照清**：issue 的兩個待答問題在這裡先取了預設值，理由與清不到的情形（整個 run 被砍掉、同一組輸入同時跑兩個 run、Backend B 沒有結尾清理）寫在 `references/scratch-directory.md`。
   - **提示文字變了，lens 與 devil's-advocate 的 checkpoint 鍵跟著變**：升級後第一輪，舊 run 的 journal 快取對不上，這兩種席次的舊部分結果改名為 `.prev-N`、從頭做。每個 lens 與 devil's-advocate 的提示多約 2,600 字元，每個 run 多一次低 effort 的 agent 呼叫。
+### Fixed
+
+- **codex 席次只讀、只刪本次 run 自己的輸出檔，輪詢有呼叫端的上限（#76）**。原本 `--poll` 印出 `DONE <path>` 之後，prompt 叫包裝用的 agent 讀那個路徑、再 `rm -f '<path>'`，路徑是什麼就刪什麼；輪詢則是「印 RUNNING 就再問一次」，沒有次數上限，而 prompt、`bin/codex-call` 的一行註解與兩份 SKILL.md 都寫著不會無限輪詢。`codex-call` 的期限是從 `meta.json` 讀出來的，寫得進 run 目錄的人改掉裡面的值，它就一直回 `RUNNING`。
+  - **輸出路徑由 shell 比對**：輪詢命令把 `--poll` 的答案和 `DONE $HOME/.cache/codex-call/runs/<id>.out.md`（engine 沒傳 `--output`，所以這就是本次 run 的輸出）做整個字串的比對，相同才把那一行印給 agent。`RUNNING`、`TIMEOUT` 與 `FAILED` 開頭的行照樣印出，`FAILED` 之後的行是原因的延續，前面加上 `| ` 印出；其他的行（指向別的路徑的 `DONE` 在內）只印 `PAI_CODEX_OUTPUT_MISMATCH`，agent 看不到那一行，這次 cross-model pass 回報為未完成，不讀檔、不刪檔，接回時也不重新 detach。
+  - **刪除命令只由 run id 組出來**：`rm -f -- "$HOME/.cache/codex-call/runs/<id>.out.md"`，id 不是純英數就印 `PAI_CODEX_RM_REFUSED`、什麼都不刪。`DONE` 印出的路徑不再進任何命令。
+  - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
+  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時視為從頭開始，輪詢中則 `--abort` 後回報未完成。
+  - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
+  - `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"），Swift 的行為沒有變；檔案的位元組因此不同，以雜湊 vendoring 這個檔的下游會看到差異。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）。
+- **有 artifact 時 Codex 也收到 `contextBlock`（#108）**。原本 codex 席次有 `file`／`diffFile` 時，`codex-call` 只收到 `--prompt-file <artifact>`；`contextBlock` 只寫進包裝 agent 的 prompt，而包裝 agent 只照著跑固定的命令，所以 Codex 審 PR 時不知道 issue 要求什麼，其他 lens 卻都知道。issue 給的兩個做法裡採第一個。
+  - `codex-call` 只收一個 prompt 來源，所以同時有 artifact 與 `contextBlock` 時，第 1 步的命令改成把「固定的前言、包在 sentinel 裡的 context、分界標記」與 artifact 的位元組依序送進 `codex-call` 的 stdin，不再帶 `--prompt-file`。前言說明兩部分都是資料、不是指令，context 是判斷 artifact 用的背景；context 裡形狀像 sentinel 的字串先被換掉，artifact 放在最後直到結尾。這和 lens prompt 對 context 的處理相同，是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
+  - 命令整條由 engine 組好（`contextBlock` 以 `shQuote()` 包成一個單引號字），artifact 的位元組仍然不進包裝 agent 的 context。命令先檢查 artifact 是可讀、非空的一般檔；不是就不啟動 `codex-call`、exit 非零，席次回報 `cross-model pass incomplete`。
+  - **`contextBlock` 超過 8,000 字元時不送**：命令維持 `--prompt-file <artifact>`，結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來，寫太久會撞上 #37 的 no-progress 門檻。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過，那些 run 的 Codex 和以前一樣只看 `file`，並多這一則 INFO。
+  - 沒有 `contextBlock` 時命令與 prompt 逐字不變；沒有 artifact 時 `contextBlock` 仍是 `codex-call` 的 PROMPT 引數（不受 8,000 字元限制，也沒有包 sentinel，這次沒有動）。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
+  - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。`bin/codex-call` 沒有改。
+
+### Changed
+
+- **有 artifact 也有 `contextBlock`（8,000 字元以內）時，codex 席次的 prompt 變了（#108）**，它的席次鍵跟著變；包裝 agent 的 prompt 多出一份 context（在命令裡），而且要在一次 Bash 呼叫裡把它寫出來。
+- **codex 席次的 prompt 變了（#76）**，所以它的席次鍵也變了：升級後第一輪，舊版 run 留下的 codex 席次紀錄與 journal 快取對不上，接回舊 run 時 codex 席次會從頭做（開新的 codex-call）。其他席次的 prompt 沒有變。
 
 ## [2.26.0] - 2026-11-02
 

@@ -1407,7 +1407,9 @@ func doPoll(id: String, wait: Int = 0) -> Never {
     case .untrusted(let why):
         die("lock file in \(dir) cannot be trusted or inspected (\(why)) — refusing to act; run left in place (see contract §4)")
     case .held:
-        // Still running. Bounded by max_time + grace; corrupt meta ⇒ fail-closed (kill), never "RUNNING forever".
+        // Still running. The deadline is started_at + max_time + grace AS READ FROM meta.json: a corrupt meta is
+        // fail-closed (kill), but a parseable one whose values were rewritten keeps this answering RUNNING, so
+        // this is no bound on polling. That bound is the caller's (contract §2 `--poll`, #76).
         let metaOK = meta.map { $0["started_at"] as? Int != nil && $0["max_time"] as? Int != nil } ?? false
         if metaOK && !deadlineExceeded() { print("RUNNING"); exit(0) }
         let reason = metaOK ? "deadline exceeded" : "meta corrupt (fail-closed)"
