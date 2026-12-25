@@ -473,6 +473,58 @@ test('mergeDedup robust to malformed severity (no crash, finding kept, FINDINGS)
   assert.equal(out.verdict, 'FINDINGS') // 'BOGUS' !== 'INFO'
 })
 
+// ── 同檔同標題的 finding 合併（#27 第二輪驗證時發現）─────────────────────────
+const bySeat = (map) => async (_p, o) => (o && map[o.label] ? { findings: map[o.label] } : { findings: [] })
+const at = (line, body, severity = 'HIGH', title = '缺少輸入驗證') => ({ severity, title, file: 'a.py', line, body })
+const CODEX_FULL = { profile: 'code', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call' }
+
+test('合併：同檔同標題、行號不同的兩筆仍是一筆，但另一處的行號與內容留在 body', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({ codex: [at(10, 'load() 直接開啟路徑'), at(90, 'run() 把字串交給 shell')] }))
+  const fs = out.findings.filter((f) => f.file === 'a.py')
+  assert.equal(fs.length, 1)
+  assert.equal(fs[0].line, 10)
+  assert.equal(fs[0].severity, 'HIGH')
+  assert.ok(fs[0].body.startsWith('load() 直接開啟路徑\n'), fs[0].body)
+  assert.match(fs[0].body, /Also reported at line 90 \(codex, HIGH\):\nrun\(\) 把字串交給 shell$/)
+  assert.deepEqual(Object.keys(fs[0]).sort(), ['body', 'file', 'lens', 'line', 'severity', 'title'], '多了欄位')
+})
+
+test('合併：嚴重度高的留下，另一處由嚴重度高的那筆代表，每一處只寫一次', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({
+    'review:architecture': [at(10, 'A', 'MEDIUM')],
+    'review:correctness': [at(90, 'B', 'LOW')],
+    'review:security': [at(50, 'C', 'HIGH'), at(90, 'D', 'MEDIUM')],
+  }))
+  const [f, ...more] = out.findings.filter((x) => x.file === 'a.py')
+  assert.equal(more.length, 0)
+  assert.deepEqual([f.lens, f.severity, f.line], ['security', 'HIGH', 50])
+  assert.equal(f.body, 'C\n\nAlso reported at line 10 (architecture, MEDIUM):\nA\n\nAlso reported at line 90 (security, MEDIUM):\nD')
+})
+
+test('合併：同一行（或沒有行號而文字相同）是同一處，body 一字不變', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({
+    'review:architecture': [at(10, 'A'), at(null, '同一段話', 'LOW', '用詞')],
+    'review:correctness': [at(10, '另一種說法'), at(undefined, ' 同一段話\n', 'LOW', '用詞')],
+  }))
+  assert.deepEqual(out.findings.filter((x) => x.file === 'a.py').map((x) => x.body), ['A', '同一段話'])
+})
+
+test('合併：沒有行號而內容不同，兩段都留；行號不同而文字相同，不重複那段文字', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({
+    'review:architecture': [at(null, '表 2 與內文不符'), at(null, '表 3 與內文不符'), at(5, '拼錯', 'LOW', '用詞'), at(8, '拼錯', 'LOW', '用詞'), at(9, '漏字', 'LOW', '用詞'), at(12, '漏字', 'LOW', '用詞')],
+    codex: [
+      { severity: 'INFO', title: 'cross-model pass failed', file: null, body: 'FAILED 429 quota (exit code 2)' },
+      { severity: 'INFO', title: 'cross-model pass failed', file: null, body: 'TIMEOUT (exit code 3)' },
+    ],
+  }))
+  const body = (t) => out.findings.filter((x) => x.title === t).map((x) => x.body)
+  assert.deepEqual(body('缺少輸入驗證'), ['表 2 與內文不符\n\nAlso reported under the same title (architecture, HIGH):\n表 3 與內文不符'])
+  assert.deepEqual(body('用詞'), ['拼錯\n\nAlso reported at line 8 (architecture, LOW), in the same words.\n\nAlso reported at line 9 (architecture, LOW):\n漏字\n\nAlso reported at line 12 (architecture, LOW), in the same words.'])
+  const [failed, ...rest] = body('cross-model pass failed')
+  assert.equal(rest.length, 0)
+  assert.ok(failed.includes('429 quota') && failed.includes('TIMEOUT (exit code 3)'), `有一個原因不見了：${failed}`)
+})
+
 // ── #29 lens-layer override semantics ───────────────────────────────────────
 // 三層 lens 疊加（built-in → lens pack → user）在 harness 內折疊，所以「撞名時誰勝出」
 // 是 harness 的不變式，不是 skill 側的膠水。lens pack 的 CSV 用 override 欄宣告取代意圖。
@@ -3305,6 +3357,9 @@ test('#108 contextBlock 超過 8,000 字元時不送給 Codex：命令維持 --p
   // codexCallPath 指向會換掉 prompt 檔的包裝（idd-verify）：引擎不知道 Codex 實際收到什麼，不能一口咬定
   const [wrapped] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat' }, allPass))
   assert.match(wrapped.body, /codexCallPath is not codex-call itself: .*what that program sent/)
+  // repo 模式不跑 codexCallPath 那支程式，只用它的目錄（#125）
+  const [repo] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat', codexMode: 'repo' }, allPass))
+  assert.match(repo.body, /left it out of what it handed to pai-codex-repo; .*contextFile has no such limit\.$/)
   assert.equal(rOver.stats.integrity, 0, '這則 INFO 不算 integrity gap')
   // codex 關閉、或沒有 artifact（context 本身就是 codex-call 的 prompt）時沒有這則 INFO
   assert.deepEqual(note(await runEnsemble({ ...base, contextBlock: over, codexEnabled: false }, allPass)), [])
@@ -3819,11 +3874,48 @@ test('#73 T8b 失敗回報看本文的形狀，不只看標題：沒有 file 的
     const { f: h } = await codexFindingTitled({ file: null, body: '`FAILED 401 "access_token":"sekrit73" /Users/localuser01/.codex/auth.json (exit code 2)`', ...g }, (x) => x.title === g.title)
     assert.ok(!h.body.includes('sekrit73') && !h.body.includes('localuser01') && fencedPart(h.body), `「${g.title}」的 body 沒被保護：${h.body}`)
   }
+  // INFO、沒有 file，片語在標題中間、本文沒有結果行 → 也保護
+  const { f: mid } = await codexFindingTitled({ severity: 'INFO', title: 'The cross-model pass failed', file: null, body: 'HTTP 401 "access_token":"sekrit73" /Users/localuser01/x' }, (x) => /pass failed$/.test(x.title))
+  assert.ok(!mid.body.includes('sekrit73') && !mid.body.includes('localuser01') && fencedPart(mid.body), `片語在標題中間的 body 沒被保護：${mid.body}`)
   // 席次漏寫 (exit code N) 時，還有 codex-call 自己的 stderr 前綴可認；前綴從 codex-call 的原始碼取，不寫死
   const prefix = /func log\(_ msg: String\) \{\s*writeStderr\("([^\\"]+)\\\(msg\)/.exec(readFileSync(join(__dirname, '..', 'bin', 'codex-call'), 'utf8'))
   assert.ok(prefix, '找不到 codex-call 的 log()')
   const { f: g } = await codexFindingTitled({ severity: 'INFO', title: 'Codex leg failed', file: null, body: `${prefix[1]}worker.log tail:\nreading /Users/localuser01/.codex/auth.json with password=sekrit73` }, (x) => x.title === 'Codex leg failed')
   assert.ok(!g.body.includes('sekrit73') && !g.body.includes('localuser01') && fencedPart(g.body), `只有 codex-call stderr 的 body 沒被保護：${g.body}`)
+})
+
+// step 3、4 規定的每一種結果行，從 prompt 本身取：prompt 改了用字而保護規則沒跟上時，這裡會紅。
+async function reportLines(args) {
+  const p = await codexPromptFor(args)
+  const fill = (t) => t.replace('<reason>', '429 HTTP 429: usage_limit_reached').replace(/<[^<>]*>/g, 'x').replace(/ M\)$/, ' 1)').replace(/ N\)$/, ' 2)')
+  const lines = [...p.matchAll(/`([^`\n]+ \(exit code [N0]\))`/g)].map((m) => fill(m[1]))
+  const spent = [...p.matchAll(/`(spent unknown: [^`\n]+)`/g)].map((m) => m[1])
+  return { lines: [...new Set(lines)], spent: [...new Set(spent)] }
+}
+
+test('#73 T8e step 3、4 規定的每一種結果行、codex-call 與 pai-codex-repo 的每一種 FAILED 原因，單獨出現時標題換了寫法也遮罩', async () => {
+  const read = (f) => readFileSync(join(__dirname, '..', 'bin', f), 'utf8')
+  const own = async (args, least, extra) => {
+    const { lines, spent } = await reportLines(args)
+    assert.ok(lines.length >= least, `從 prompt 取到的結果行太少：\n${lines.join('\n')}`)
+    assert.equal(spent.length, 1, JSON.stringify(spent))
+    return { args, lines: [...lines, 'TIMEOUT', ...spent, ...extra] }
+  }
+  const call = read('codex-call')
+  const callReasons = [...call.matchAll(/(?:line: |print\((?:haveOutput \? )?)"(FAILED [a-z][^"\\]*)/g)].map((m) => m[1])
+  const repoReasons = [...read('pai-codex-repo').matchAll(/finish\(run, 'failed', '([^'%]+)/g)].map((m) => `FAILED ${m[1]}`)
+  assert.ok(new Set(callReasons).size >= 3 && new Set(repoReasons).size >= 3, JSON.stringify({ callReasons, repoReasons }))
+  for (const { args, lines } of [
+    await own({ profile: 'code', file: '/x' }, 10, [...callReasons, 'FAILED status missing', 'PAI-BUNDLE-TRUNCATED: gaps: x=1', 'PAI-BUNDLE-IGNORED-ROOT: x']),
+    await own(REPO_ARGS, 9, [...repoReasons, 'pai-codex-repo: no such run', 'PAI-CODEX-REPO: codex=x']),
+  ]) {
+    for (const line of lines) {
+      const body = `${line}\n"access_token":"sekrit73" /Users/localuser01/.codex/auth.json`
+      const out = await runEnsemble({ ...CODEX_ON, ...args }, codexReturns([{ severity: 'INFO', title: 'Codex leg failed', file: null, body }]))
+      const f = codexOut(out).find((x) => x.title === 'Codex leg failed')
+      assert.ok(f && !/sekrit73|localuser01/.test(f.body) && fencedPart(f.body), `「${line}」沒被當成失敗回報：${f && f.body}`)
+    }
+  }
 })
 
 test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或在本文引用一行 exit code：本文逐字保留，不截斷、不遮罩', async () => {
@@ -3835,6 +3927,9 @@ test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或
     { severity: 'HIGH', title: 'Poll loop retries a run that is gone', file: null, body: `${body}\ncodex-call prints: run not found (exit code 1)\nFix: stop polling.` },
     { severity: 'INFO', title: 'Token: rotation has no test', file: null, body: `FAILED tests/test_auth.py::test_rotate - AssertionError\nTIMEOUT waiting for the server\n${body}` },
     { severity: 'INFO', title: 'The suite could not run here', file: null, body: `npm test: command not found (exit code 127)\n${body}` },
+    // 帶 file、或嚴重度不是 INFO：本文就算有 codex-call 自己的結果行也是審閱 finding
+    { severity: 'INFO', title: 'Failure text is documented twice', file: 'docs/x.md', body: `FAILED 429 x (exit code 2)\n${body}` },
+    { severity: 'HIGH', title: 'Quota errors are retried for ever', file: null, body: `FAILED 429 x (exit code 2)\n${body}` },
   ]) {
     const { out, f } = await codexFindingTitled(real, (x) => x.title === real.title)
     assert.equal(f.body, real.body, `「${real.title}」是審閱 finding，body 卻被改了`)
@@ -4119,7 +4214,7 @@ test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、
     ['dotted domain', 'x' + AT + rep('a.')], ['dotted local', rep('a.') + AT], ['a@a. repeats', rep('a@a.')], ['org- repeats', rep('org-')],
     ['user- long', 'user-' + 'a'.repeat(N)], ['"account_id":" repeats', rep('"account_id":"')], ['email= repeats', rep('email=')],
     ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)],
-    ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'],
+    ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'], ['clipped: org- repeats', rep('org-') + U(0x2026)],
     ['credentials: then keys on the next lines', rep('token:\n"token"')]]
   })
 })
@@ -4584,8 +4679,11 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   })
   assert.ok(hole.findings.some((f) => f.title === 'kept'))
   assert.ok(!hole.findings.some((f) => f.title === 'codex: read the repository itself'))
-  const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined }, repoSeat({ findings: [] }))
-  assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  // 沒有東西可審：指紋行與空白不算（席次也是這樣判斷的）
+  for (const contextBlock of [undefined, `artifact sha256: ${'0'.repeat(64)} inputs: --diff\n\n`]) {
+    const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined, contextBlock }, repoSeat({ findings: [] }))
+    assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  }
 })
 
 test('#125 engine 組的命令實跑 bin/pai-codex-repo（codex 是替身）：啟動 → 輪詢 → 讀 → 刪除；沒有 codex 時第一步就失敗', async () => {

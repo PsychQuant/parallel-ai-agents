@@ -39,7 +39,8 @@
  *                                                     length, when there is no file/diffFile. A line of the form
  *                                                     `artifact sha256: … inputs: …` (the resume check's) is not sent
  *                                                     to codex-call, and the account name in paths under your home
- *                                                     directory goes out as [REDACTED-USER]; contextFile likewise. The
+ *                                                     directory goes out as [REDACTED-USER]; contextFile likewise (not
+ *                                                     in codexMode 'repo': the paths Codex works in name the account). The
  *                                                     devil's-advocate does NOT receive it.
  *   srtFile      : string | null                     — transcript path (lecture completeness lens)
  *   diffFile     : string | null                     — diff path (code profile; read by agents). With a context, an EMPTY diff
@@ -195,7 +196,7 @@
  * plugin's install directory. Otherwise pass the whole file as `script`, or pass as `scriptPath` a
  * copy in the session's working directory (keep it out of git, delete it afterwards; the run's agents
  * can write there, so make a fresh copy for every run).
- * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the SEVEN
+ * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the
  * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
  * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), an invalid
  * codexServiceTier (#122), a malformed text arg (#117), a codex leg that is on without a well-formed
@@ -2115,16 +2116,33 @@ function mergeDedup(all) {
   // findings key on LENS::title (so two independent lenses raising similar null-file findings do
   // NOT collapse — preserving the cross-lens corroboration that is the ensemble's whole point).
   // Unknown severities rank 0 so a malformed severity can't NaN-scramble the comparison or sort.
+  // One title can stand for two places (a reviewer reports "missing input validation" at line 10 and at line
+  // 90): the finding that stays then carries the other place's line and text in its body. The same line, or
+  // no line and the same text, is the same place and adds nothing.
   const rank = (s) => SEVERITY_RANK[s] ?? 0
-  const byKey = new Map()
+  const bySeverity = (a, b) => rank(b.severity) - rank(a.severity) // a stable sort: the first of equals stays first
+  const groups = new Map()
   for (const f of all) {
     const fileKey = (f.file || '').toLowerCase()
     const title = (f.title || '').trim().toLowerCase()
     const key = fileKey ? `${fileKey}::${title}` : `${f.lens || ''}::${title}`
-    const prev = byKey.get(key)
-    if (!prev || rank(f.severity) > rank(prev.severity)) byKey.set(key, f)
+    if (groups.has(key)) groups.get(key).push(f)
+    else groups.set(key, [f])
   }
-  return [...byKey.values()].sort((a, b) => rank(b.severity) - rank(a.severity))
+  return [...groups.values()].map((group) => {
+    const [kept, ...rest] = group.sort(bySeverity)
+    const textOf = (f) => String(f.body ?? '').trim()
+    const lines = new Set([kept.line]), texts = new Set([textOf(kept)])
+    const notes = []
+    for (const f of rest) {
+      const newText = !texts.has(textOf(f))
+      if (f.line == null ? !newText : lines.has(f.line)) continue
+      notes.push(`Also reported ${f.line == null ? 'under the same title' : `at line ${f.line}`} (${f.lens}, ${f.severity})${newText ? `:\n${f.body}` : ', in the same words.'}`)
+      lines.add(f.line)
+      texts.add(textOf(f))
+    }
+    return notes.length ? { ...kept, body: [kept.body, ...notes].join('\n\n') } : kept
+  }).sort(bySeverity)
 }
 
 // ── Orchestration ──
@@ -2149,7 +2167,7 @@ if (!argsReadable) A = {} // the unknown-profile guard below reports it
 const VALID_DISPATCH_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] // maintenance point: keep in sync with the runtime's Agent-tool enum
 if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includes(A.agentModel)) {
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
-  // The engine has seven out-of-band exits, all arg-CONTRACT violations that abort before any
+  // The engine's out-of-band exits are all arg-CONTRACT violations that abort before any
   // dispatch: this one, an invalid agentEffort (#115), a malformed checkpointDir / checkpointRun, a non-boolean
   // checkpoint, a malformed codexServiceTier (#122), a malformed text arg (#117), a codex leg without codexModel /
   // codexEffort (#49) and an invalid codexMode / codexRepoPath (#125) (below). Unknown-profile and
@@ -2478,7 +2496,7 @@ for (const l of activeLenses) {
 const CODEX_LEG_FAILED_TITLE = 'cross-model pass incomplete'
 const CODEX_LEG_TITLE_RE = /cross ?model (?:pass (?:incomplete|failed)|coverage partial|input includes gitignored files)/
 const CODEX_LEG_OUTPUT_RE = /\(exit code -?\d+\)[ \t`*.]*$|^[ \t`*>-]*(?:(?:FAILED|TIMEOUT)(?: |$)|\[codex-call\] |pai-codex-repo: |PAI-CODEX-REPO: |PAI-BUNDLE-(?:TRUNCATED|IGNORED-ROOT):)/m
-const CODEX_LEG_OWN_RE = /^[ \t`*>-]*(?:FAILED (?:-?\d+ |output missing|status missing|worker did not terminate|could not remove run dir)|TIMEOUT(?: \(exit code|[ \t`*]*$)|--detach failed|--poll gave no terminal state|(?:codex-call|pai-codex-repo)(?:'s answer did not name| still answered RUNNING)|DONE but output unusable|stopped before a terminal state|the artifact could not be assembled, so codex-call|\[codex-call\] |spent unknown: (?:codex-call|pai-codex-repo)|pai-codex-repo: |PAI-CODEX-REPO: |PAI-BUNDLE-(?:TRUNCATED|IGNORED-ROOT):)/m
+const CODEX_LEG_OWN_RE = /^[ \t`*>-]*(?:FAILED (?:-?\d+ |output missing|status missing|worker did not terminate|could not remove run dir|codex exec ended |the supervising process is gone)|TIMEOUT(?: \(exit code|[ \t`*]*$)|--detach failed|--poll gave no terminal state|(?:codex-call|pai-codex-repo)(?:'s answer did not name| still answered RUNNING)|DONE but output unusable|stopped before a terminal state|the artifact could not be assembled, so codex-call|\[codex-call\] |spent unknown: (?:codex-call|pai-codex-repo)|pai-codex-repo: |PAI-CODEX-REPO: |PAI-BUNDLE-(?:TRUNCATED|IGNORED-ROOT):)/m
 // The canonical title, with any case / whitespace / hyphenation, optionally followed by ONE
 // parenthesised or bracketed qualifier and closing punctuation — "Cross-model pass incomplete (HTTP
 // 429)." counts. Anything else after the phrase does NOT (#27 verify r2): "Cross-model pass incomplete
@@ -2515,9 +2533,8 @@ const PROTECTED_BODY = {
 }
 // Codex's findings as the report sees them. Every CAPTURED failure finding is folded into ONE with
 // only the canonical fields (no line / extra keys of the first report): the canonical title, INFO,
-// file:null, body rebuilt by codexFailureBody. Folded, not one per report: under one title they would
-// share a mergeDedup key and all but one reason would vanish; codexFailureBody bounds each report on
-// its own share of the budget so every reason survives.
+// file:null, body rebuilt by codexFailureBody. Folded here, not left to mergeDedup (one title, one key):
+// codexFailureBody bounds each report on its own share of the budget, so every reason survives.
 const CODEX_TOOL = CODEX_TOOLS[codexMode(A)]
 const CODEX_REPO_FAILURE = {
   lead: 'pai-codex-repo failure (codexMode "repo")',
@@ -2683,12 +2700,12 @@ if (codexOn && codexContextMode(A) === 'too-long') {
   processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: context not sent', file: null, body: `contextBlock is ${codexOwnContext(A).length} characters, over the ${CODEX_CONTEXT_MAX_CHARS}-character limit of the codex seat's start command, so the engine left it out of ${codexMode(A) === 'repo' ? 'what it handed to pai-codex-repo' : 'the prompt it handed to codex-call'}; the reviewer lenses did receive it.` +
     (A.contextFile ? ' contextFile was sent.' : ' contextFile has no such limit.') +
     // a caller's own program in front of codex-call (idd-verify's records the exit code and swaps the prompt file)
-    (/^(?:.*\/)?codex-call$/.test(A.codexCallPath || 'codex-call') ? '' : ' codexCallPath is not codex-call itself: if it replaces the prompt, what Codex saw is what that program sent.') })
+    (codexMode(A) === 'repo' || /^(?:.*\/)?codex-call$/.test(A.codexCallPath || 'codex-call') ? '' : ' codexCallPath is not codex-call itself: if it replaces the prompt, what Codex saw is what that program sent.') })
 }
 // #125: a run in repo mode says what Codex read. Not when the seat failed (its one INFO finding already
 // names the mode) or had nothing to review.
 const codexRepoTree = (codexResult && codexResult.repoTree) || null
-if (codexOn && codexMode(A) === 'repo' && codexResult && codexResult.ok && (A.diffFile || A.file || A.contextFile || A.contextBlock) && !codexResult.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
+if (codexOn && codexMode(A) === 'repo' && codexResult && codexResult.ok && (A.diffFile || A.file || A.contextFile || codexContextMode(A) !== 'none') && !codexResult.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
   processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: read the repository itself', file: null, body: neutraliseSentinels(codexRepoNote(codexRepoTree)) })
 }
 if (initResult && !initResult.saved) {

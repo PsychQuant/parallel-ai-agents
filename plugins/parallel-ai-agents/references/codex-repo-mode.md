@@ -32,6 +32,7 @@
 | **不能做** | 寫檔、連網（指令在 sandbox 裡沒有網路；Codex 本身仍要連 OpenAI） |
 | **仍會送給 Codex 的指令** | 使用者自己的 `~/.codex/AGENTS.md`。repo 裡的 `AGENTS.md` 與 skill 不當成指令載入，但 Codex 可以把它們當一般檔案讀；`.codex/` 整個讀不到，要審的是它就不要用這個模式 |
 | **Codex CLI 自己會送的** | origin 的 URL（帳密已去掉）與 HEAD 的 hash |
+| **本機路徑** | 工作目錄與本次輸入的完整路徑，含你的帳號名；`contextFile` 照原樣交出去，不像 `"prompt"` 模式會把帳號名換成 `[REDACTED-USER]` |
 
 樹裡有不能送出去的內容時，不要開這個模式，或用 `codexRepoPath` 指到一份乾淨的 checkout。
 

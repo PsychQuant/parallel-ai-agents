@@ -99,6 +99,7 @@ function isIntegrity(f, dead) {
 // integrity，另外計數（報表的 notes）。title 與 lens 逐字相等、沒有 file 才算；同樣由測試拿真的 harness 輸出釘住。
 const PROCESS_NOTES = new Map([
   ['codex: context not sent', 'codex'],              // #108
+  ['codex: read the repository itself', 'codex'],    // #125
   ['checkpoint: args.json not saved', 'checkpoint'], // #103
   ['scratch: temporary files may remain', 'scratch'], // #137
   ['lenses dropped by the agent ceiling', 'harness'], // maxAgents
