@@ -18,6 +18,23 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 
 - 阻塞直到回應完成或 `--max-time` 到期。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
 - exit `0` 且 `FILE` 非空 = 成功。**空輸出視為失敗**（exit 非零，不寫檔）——空檔會被 ensemble 誤讀成「通過」。
+- **拒答與未完成的回覆視為失敗，有沒有 `--json-schema` 都一樣（#93）**：exit 非零、不寫檔，也不寫出已收到的部分文字。
+  拒答從 `response.refusal.delta`、`response.refusal.done` 或 `response.output_item.done` 裡 `type` 是 `refusal` 的內容
+  認出（#94；後兩者只在還沒收到 delta 時採用，同一段不會引用兩次）。拒答的訊息是
+  `Codex refused to answer: <拒答原文>`；終止事件是 `response.incomplete`、或 `status` 是 `incomplete`（例如 `max_output_tokens`、`content_filter`）時是 `Codex response ended incomplete (reason: <reason>) — …`，沒有 reason
+  就寫 `not given`。#93 之前，一般模式下拒答印成「沒有文字輸出」，未完成的部分文字照樣寫檔、exit `0`。
+  **一般模式沒收到完成事件**（或狀態是其他值）時仍照寫、exit `0`；`--json-schema` 下則拒收。
+- **exit `4` = 失敗，而且主請求的本體（prompt、圖片、schema）一個 byte 都沒送出（#89；只有同步模式）**：
+  token 檔缺少或讀不了、沒有 token、token 更新失敗（含更新用的 lock）、或主請求在本體送出之前就失敗（離線、DNS、
+  連不上、TLS）。「沒送出」指本體：header（含 bearer token）可能已經送出，token 更新的請求也不算在內。
+  **其餘非零狀態一律當成可能已送出**，除了本節寫明 exit `1` 的參數與檔案檢查——它們在送出前就拒絕，仍是 `1`。
+  判斷有沒有送出**只能看狀態，不能看訊息**：訊息會引用後端的文字，後端可以寫出任何句子，但影響不了這個狀態。
+  不確定時（例如 `max-time + 5 s` 的兜底逾時）不用 `4`。背景模式的 worker 失敗不經過這個狀態，仍是 `--poll` 的
+  `FAILED`／`TIMEOUT`。
+- **沒收到回應時的訊息（#89）**：`no response (<domain> <code>; <已送出> of <總數> bytes sent): <說明>`，例如
+  `no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`；`-1001` 是逾時。以前一律是 `HTTP 0: (no body)`。
+  200 之後中斷是 `stream interrupted (<domain> <code>): <說明>`；token 更新失敗以 `token refresh failed: ` 開頭；
+  有收到回應的失敗維持 `HTTP <status>…`。這些文字給人看，不是判斷依據（見上一條）。
 - 這條路徑是 codex-pro producer skills 走的；本契約保證它**逐 byte 不變**。
 - **`--image FILE`（v2.24.0+，#87；可重複，只限同步模式）**：每張圖以
   `{"type":"input_image","image_url":"data:<mime>;base64,…"}` 依命令列順序接在 user message 的
@@ -31,14 +48,17 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   "schema":<檔案原文>,"strict":true}}`。**schema 以原文嵌入**：驗證過的檔案文字（去掉開頭 BOM 與前後空白）
   直接放進請求，property 順序與數值寫法都不變——strict 輸出依 schema 順序生成欄位，順序屬於 caller 的要求。
   `name` 固定、`strict` 固定開啟，沒有關閉的旗標（非 strict 只是提示，等於沒鎖）。送出前驗證，任一項不符
-  exit `1`、**在讀 auth 之前**、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄；不是合法 JSON（含空檔與尾逗號——
-  Foundation 的 `JSONSerialization` 接受尾逗號，原文又是原樣送出，所以另外掃描字串外的尾逗號）；頂層不是 object（陣列或純量）；旗標給了兩次。schema 是否符合 strict 模式的規則由後端判定，錯誤經既有的
-  HTTP 錯誤路徑轉出（截至 500 字；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
-  回覆端**只接受狀態為 `completed` 的回覆**：拒答（`response.refusal.delta`）、狀態 `incomplete`、沒收到完成事件
+  exit `1`、**在讀 auth 之前**、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄；超過 1 MiB（1,048,576 bytes，#94；
+  最多讀到上限多一個 byte，symlink 看目標的內容）；不是合法 JSON（含空檔與尾逗號——
+  Foundation 的 `JSONSerialization` 接受尾逗號，原文又是原樣送出，所以另外掃描字串外的尾逗號）；頂層不是 object（陣列或純量）；旗標給了兩次。
+  **這個檔整份送到後端，本工具不檢查它像不像 schema**（#94）：不要指到含機密的 JSON 檔。
+  檢查順序（#94）：先報缺 `--output`，再報 prompt 的問題，然後才讀 schema。schema 是否符合 strict 模式的規則由後端判定，錯誤經既有的
+  HTTP 錯誤路徑轉出（上限見下面「後端文字怎麼印」；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
+  回覆端**只接受狀態為 `completed` 的回覆**：拒答、狀態 `incomplete`、沒收到完成事件
   或其他狀態、輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、**不寫檔**。`response.completed` 的
   `status` 欄位缺少或不是字串時，依事件類型視為 completed（`response.incomplete` 同理視為 incomplete）。
   重複的 key（例如兩個同名 property）在 JSON 語法上合法，本地不擋；以哪一個為準由後端決定。訊息引用的拒答原文、reason 與輸出
-  片段經 `sanitizeBackendText`、`stripInvisibleUnicode`、`clampToBudget`，與背景模式的 status 行同一套。
+  片段照下面「後端文字怎麼印」處理。
   「不寫檔」指本次不寫；`--output` 若已有舊檔，本工具不去刪它，與其他失敗路徑一致。
   **分幀（#28，2.25.1 起）**：收到的位元組先累積，以位元組 `\n\n` 切事件，只解碼完整的事件。chunk 切在多位元組字
   中間不再丟資料；最後一個沒有結尾空行的事件，在正常結束（200、沒有傳輸錯誤、尚未記錄錯誤）時也會處理。
@@ -50,8 +70,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   `--json-schema` 下仍可能通過驗證。這是刻意的取捨：以前同一情況是整個 chunk 被丟掉。仍未處理：同一個
   callback 內的 early bail、CRLF 分隔、多個終端事件時誰勝出（#100）。與 `--poll`／`--abort`／`--force-reap`
   並用 → exit `1`。
-  **不帶此旗標時**，請求的 `text` 仍是 `{"verbosity":"medium"}`，回覆端的行為也不變（拒答仍落到空輸出規則，
-  見 #93）。
+  **不帶此旗標時**，請求的 `text` 仍是 `{"verbosity":"medium"}`；回覆端只有上面「拒答與未完成的回覆」與空輸出兩條規則。
 - **不帶 `--image` 時請求結構不變**：仍是一則 user message、裡面恰好一個 `input_text`。「不變」指 JSON
   結構，不是位元組——request body 是 Swift `Dictionary` 經 `JSONSerialization` 序列化，key 順序本來就
   每次執行不同（實測同一份 body 連跑五次得到五種順序），所以位元組在 #87 之前就不是固定的。
@@ -80,10 +99,21 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
     `response.failed` 事件，key 的原文換成 `[api key removed]`；`error.code`、`error.type` 兩欄裡的換成
     `api-key-removed`（這兩欄只留英數與 `_.-`）。
   - **非 200 的訊息（只有 `api-key` 這條路不同）**：開頭是 `HTTP <status> (error.code=<code> error.type=<type>): `，
-    後面接回應本體的前 500 字；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
+    後面接回應本體；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
     沒有就是 `none`。呼叫端靠這兩個欄位分辨速率限制、計費停用、tier 不被允許。HTTP 401 的開頭是
     `HTTP 401: the API key was rejected (error.code=… error.type=…) — …`，不提 ChatGPT 登入的修法。回應本體若含有
-    key 的原文，該段換成 `[api key removed]`。`chatgpt` 這條路的訊息維持 `HTTP <status>: <本體前 500 字>`。
+    key 的原文，該段換成 `[api key removed]`。`chatgpt` 這條路的訊息是 `HTTP <status>: <本體>`。
+- **後端文字怎麼印（#98、#101）**：後端寫的、會出現在訊息裡的文字——非 200 的回應本體（主請求與 token 更新）、
+  串流內 `error`／`response.failed` 事件的訊息、以及拒收回覆時引用的拒答原文、未完成的 reason、終止狀態與輸出片段——
+  都經過同一個 `sanitizeBackendText`，依序：
+  (1) 剝掉看不見的字元，依 Unicode 類別判斷：控制字元（換行與 tab 保留）、格式字元（bidi、零寬、U+FEFF 等）、
+  U+E0000–U+E0FFF（Tags 與補充的變體選擇符）；U+2028、U+2029 換成換行；
+  (2) `--auth api-key` 的非 200 本體移除 key 原文；
+  (3) 後端自己寫的 `…(truncated)` 換成 `[truncation marker removed]`，所以訊息裡的 `…(truncated)` 一定是本工具截的；
+  (4) 截到上限，先到者為準：非 200 本體與 error 事件是 2,000 bytes、20 行，引用片段更短；截過的結尾是 `…(truncated)`。
+  回應本體含不合法的 UTF-8 時，壞位元組換成 U+FFFD；空的本體印 `(no body)`。
+  背景模式的 status 行與 `worker.log` 尾段轉述這些訊息時，再剝一次、再截一次（status 行 300 bytes、3 行）。
+  寫進 `--output` 的回覆不經過這裡，原樣寫出。
 - **用量行（#112；兩條路都印）**：回覆結束後、檢查輸出之前，stderr 多一行
   `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件
   （`response.completed`／`response.incomplete`）的 `response.usage`：`input_tokens`、`input_tokens_details.cached_tokens`、
@@ -92,7 +122,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   這一行在輸出被拒絕（例如 `--json-schema` 的拒答）時也會印；在串流本身失敗（HTTP 非 200、傳輸錯誤、逾時、
   串流內的 error 事件）時不印。`api-key` 這條路上它是費用的依據；本工具不計算金額。
 - **下游偵測方式**：`codex-call --help` 的輸出含 `--image FILE` 即支援圖片、含 `--json-schema FILE` 即支援
-  結構化輸出、含 `--auth chatgpt|api-key` 即支援 API key。舊版會把不認得的旗標當成 PROMPT 吞掉且 rc=0（#80），所以不能「傳了再看有沒有報錯」。
+  結構化輸出、含 `--auth chatgpt|api-key` 即支援 API key、含 `4 = it failed and no byte` 即有 exit `4`（#89）。舊版會把不認得的旗標當成 PROMPT 吞掉且 rc=0（#80），所以不能「傳了再看有沒有報錯」。
 
 ## 2. 背景模式（v2.23.0+，#37）
 
@@ -239,7 +269,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 
 ## 5. 期限與清理
 
-- worker **自己**強制 `--max-time`（URLSession timeout + semaphore，既有機制），到期寫 status token **`TIMEOUT`**（其餘失敗寫 `<exit code> <message>`，成功寫 `0`）。逾時的判定依 **(domain, code)**：`codex-call/408`（semaphore 兜底，`max-time + 5 s`）與 `NSURLErrorDomain/-1001`（URLSession 自己的 timer，設在 `max-time`，**比兜底早 5 s、是主要路徑**）都寫 `TIMEOUT`。round 4 L1：只認 408 讓主要路徑寫成 `FAILED -1001`——與 round 3 L3 同型（拿 code 數字當分類鍵），換了一端。poll 比對的是**整個 token**，不是數字前綴——round 3 L3：`NSError code 3`（auth.json 缺 tokens）曾被誤判成可重試的逾時。
+- worker **自己**強制 `--max-time`（URLSession timeout + semaphore，既有機制），到期寫 status token **`TIMEOUT`**（其餘失敗寫 `<exit code> <message>`，成功寫 `0`）。逾時的判定依 **(domain, code)**：`codex-call/408`（semaphore 兜底，`max-time + 5 s`）與 `NSURLErrorDomain/-1001`（URLSession 自己的 timer，設在 `max-time`，**比兜底早 5 s、是主要路徑**）都寫 `TIMEOUT`，不論逾時時有沒有收到回應標頭（#89 之前，沒收到標頭的逾時寫成 `0 HTTP 0: (no body)`，poll 回 `FAILED`）。round 4 L1：只認 408 讓主要路徑寫成 `FAILED -1001`——與 round 3 L3 同型（拿 code 數字當分類鍵），換了一端。poll 比對的是**整個 token**，不是數字前綴——round 3 L3：`NSError code 3`（auth.json 缺 tokens）曾被誤判成可重試的逾時。
 - poll 端另有兜底：持鎖超過 `max-time + grace`（grace 取自 meta，預設 60 s）⇒ 先 claim，再 SIGTERM → 2 s → SIGKILL（`killHolder`，`bin/codex-call`；`killHolderConverged` 至多兩輪，見 §2 的 `TIMEOUT` 列）。兩者的期限都取自 `meta.json`（worker 在拿鎖後讀一次 `max_time`；poll 每次呼叫讀 `started_at`／`max_time`／`grace`）——沒有另一個 deadline 檔，但 `meta.json` 本身寫得到 base 者就能改寫（§6 第 (5) 項）。本 bullet 保證的只有**損毀**：meta 不可解析，或 `started_at`／`max_time` 缺失或型別錯時，poll **fail-closed**（視為逾時，kill + TIMEOUT），不會退化成無限 RUNNING（`grace` 缺失或型別錯則退回 60 s）。值合法但由攻擊者選定的期限**不在此保證內**，§6 第 (5) 項的期限面列了它的三種結果：提早 kill、推遠期限而回 `RUNNING`、以及型別合法的極端值讓 poll（與 worker）溢位當掉、stdout 沒有 token。
 - **finalize 的所有權不看年齡**：下一次 `--poll`／`--abort` 能拿到 `<id>/claim` 的 fcntl 寫鎖就是 finalizer，拿不到就是有人正在 finalize（`--poll` exit 1、`--abort` exit 0——後者的後置條件由對方成立，見 §2 的 `--abort` 表；訊息明說「concurrent」。round 10 這裡對兩者都寫 exit 1，Codex 抓到）。沒有接手分支、沒有第二個目錄名、沒有第二個時鐘（round 9 Stage B）。round 5 的「claim 超過 60 s（ctime）才可接手」與「claim → 清理只需毫秒、門檻不會誤傷活的 claim」在 round 6 被推翻：abort 先 claim 但 kill 未收斂會留下 worker 仍活的 run（RC2），而慢但活著的 finalizer 會被 60 s 後的第三者搶走（R6-3）；round 6–8 的 `.done` 中繼目錄與 `.claimed` 標記已於 round 9 取消（失敗史見 §2「為什麼不是前三種設計」）。run 內 worker 仍持鎖 → poll 回 `RUNNING`（未逾時）或走逾時兜底（先 claim 再 kill）——它不是殘留。
 - `status` 由 worker 在**同一程序**寫入；寫失敗 ⇒ 無 status ⇒ poll 回 FAILED。沒有「半截輸出 + 非零退出被當成功」的路徑：DONE 要求 status 為 `0` **且**輸出檔非空——「非空」是對 meta 裡的 `output` 路徑取 `attributesOfItem` 的 size，不跟 symlink，**懸空 symlink 也算非空**（實測）；那個路徑本身可被改寫，見 §6 第 (5) 項的回報面。
@@ -266,7 +296,9 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **隱藏旗標同 uid 皆可達**：它們是測試鉤子不是安全邊界，契約 §6 第一列已把同 uid 排除。worker 端的 `selftest_*` 鉤子讀的是 `meta.json` 而不是旗標，所以寫得到 base 者不需要呼叫本工具就能對正式 run 開啟它們（§6 第 (5) 項的測試鉤子面）。
 - `--selftest-error-extract`（#25，既有）。
 - `--_selftest-payload`（#87）：同步模式專用。跑完參數解析、prompt 讀取與圖片驗證，把**將要送出**的
-  request body 以 sorted-key JSON 印到 stdout、exit `0`；不讀 auth、不發 HTTP。與背景模式旗標並用 → exit `1`。
+  request body 以 sorted-key JSON 印到 stdout、exit `0`；不讀 auth、不發 HTTP。與背景模式旗標並用 → exit `1`，
+  唯一例外是 `--_worker <id> --_selftest-payload`（#94）：worker 照常取鎖、從 `meta.json`＋`prompt.txt` 重建請求，
+  在讀憑證之前把 body 印到 stdout、寫 status `0`，不發 HTTP、不寫輸出檔。
   它的位置就在圖片驗證之後、讀 auth 之前，所以「壞圖被拒時沒印出 payload」同時證明驗證先於送出。
 - `--_selftest-request`（#112）：同步模式專用。把**將要送出**的請求的 URL、method、header 與 `--auth` 的值以
   sorted-key JSON 印到 stdout、exit `0`；不讀 `auth.json`、不發 HTTP。`Authorization` 的值只印
@@ -276,6 +308,10 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
   `--auth api-key` 時 key 的讀取與一般呼叫相同，沒有 key 一樣 exit `1`。與背景模式旗標並用 → exit `1`。
 - `--_selftest-http-error STATUS BODY`（#112）：印出該 status 與本體在所選路徑（`--auth`）上會產生的非 200 訊息、
   exit `0`；不發 HTTP、不需要 `--output`。
+- `--_selftest-no-response CODE SENT TOTAL`、`--_selftest-refresh-failure CODE`（#89）：前者模擬以
+  `NSURLErrorDomain`/`CODE` 結束、沒有回應標頭、本體 `TOTAL` bytes 已送出 `SENT` 的主請求，後者模擬以同一個錯誤失敗的
+  token 更新；走與真實呼叫相同的訊息與結束狀態，並把背景模式會寫的 status 行印到 stdout。不發 HTTP、不需要
+  `--output`。數字不合法（`SENT` 不在 `0`–`TOTAL`）→ exit `1`。
 - `--_selftest-usage`（#112）：只能與 `--_selftest-sleep` 並用（否則 exit `1`）。selftest worker 在 `worker.log` 多寫
   一行固定的用量行，用來測 `--poll` 的重印。
 - `--_selftest-stream FILE`（#92）：同步模式專用。把一份 SSE 事件檔（以位元組讀入）餵進與真實串流相同的
@@ -289,6 +325,8 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - `--_selftest-end clean|timeout`（#28）：只能與 `--_selftest-stream` 並用（否則 exit `1`）。決定重播的 200 串流
   怎麼結束：`clean`（預設）是正常結束；`timeout` 以真實串流在 `--max-time` 到期時收到的同一個
   `NSURLErrorTimedOut` 結束，用來測「有傳輸錯誤時不處理殘留的事件，逾時分類不被蓋掉」。其他值一律 exit `1`。
+- `--_selftest-status N`（#98）：只能與 `--_selftest-stream` 並用（否則 exit `1`）。把事件檔當成 HTTP 狀態 `N`
+  （`100`–`599`，其他值 exit `1`）的回應本體重播：位元組走真實串流的非 200 路徑，照 `--auth` 的路徑產生訊息。
 
 ## 8. 穩定性承諾
 
@@ -318,12 +356,15 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
   任何檔案，**不**保證環境不被讀取（§6 第一列：同 uid 在模型之外）。Codex CLI 的文件對 `CODEX_API_KEY` 的要求相同：
   只設在需要它的那一次呼叫上。
 - **`--auth api-key`：回應本體裡的 key 只移除與環境裡的值逐字相同的那一段（#112）**。API 以遮罩或截斷的形式回印 key
-  時，那一段照原樣出現在錯誤訊息的 500 字摘錄裡。
+  時，那一段照原樣出現在錯誤訊息裡。
 - **`--auth api-key` 的 body 與 `chatgpt` 那條路逐欄相同（#112）**，包括 `include: ["reasoning.encrypted_content"]`、
   `tool_choice`、`parallel_tool_calls` 與 `text.verbosity`。公開的 Responses API 是否接受每一個欄位由 API 判定，
   被拒時經上面的非 200 訊息轉出；本工具不為這條路另組 body。
 - **`--auth api-key` 沒有對真實的 API 驗證過（#112）**：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。URL、header、
   key 的來源、訊息格式與用量行的解析有測試；「API 實際接受這個請求並回傳帶 `usage` 的結束事件」沒有。
+- **拒答與未完成的事件序列沒有對真後端量過（#93）**：判斷依據是 Responses API 的文件（拒答的三種事件、
+  `response.incomplete`、`status: "incomplete"`）；測試全部重播自己寫的事件檔。本後端若以別的事件表示截斷，部分文字仍會
+  寫檔、exit `0`。
 - **背景模式的用量只在 `DONE` 時由 `--poll` 重印（#112）**：來源是 `worker.log` 尾段（最後 12 行、1,200 bytes 內）
   形狀完全符合的那一行。`FAILED`／`TIMEOUT`／`ABORTED`／`REAPED` 不重印（非 `DONE` 的終態本來就會印 `worker.log`
   尾段，用量行若在其中會一起出現）；`meta.json` 不記用量數字，run 目錄在回報後即刪除。

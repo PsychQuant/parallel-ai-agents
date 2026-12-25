@@ -380,11 +380,11 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
   [ "$(cat "$T/out.md")" = "plain review text" ]
 }
 
-@test "without --json-schema: a refusal still fails as empty output (unchanged here; tracked in #93)" {
+@test "without --json-schema: a refusal is reported the same way (#93)" {
   sse "$T/refusal.sse" "$REFUSAL" "$COMPLETED"
   run --separate-stderr stream "$T/refusal.sse" "p"
   [ "$status" -ne 0 ]
-  [[ "$stderr" == *"no text output"* ]]
+  [[ "$stderr" == *"refused"*"I cannot help with that request."* ]]
   [ ! -e "$T/out.md" ]
 }
 
@@ -409,4 +409,5 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
   run "$BIN" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"--json-schema FILE"* ]]
+  [[ "$output" == *"file that holds secrets"* ]]     # 提醒：不要指到含機密的檔（#94）
 }
