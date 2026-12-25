@@ -104,10 +104,10 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 - 部分結果**可以讀、可以在 terminal 顯示**，例如 workflow 中途失敗時讓使用者看到已經做了什麼。
 - 部分結果**不是報告**：不得當成 verify 結果貼出去，也不得據此推進任何狀態。
 - 要接回中斷的 run：`Workflow({name: "parallel-ai-agents:pai-ensemble", resumeFromRunId, args})`（#154）。不要改傳 `scriptPath`：plugin 目錄裡的路徑預設會被拒絕，啟動時回傳的 `Script file` 副本則是席次寫得到的檔，被 artifact 誘導的席次可以改寫它。接回之後一樣要核對載入的 script，核對與接回被拒的處置見 `engine-dispatch.md`。只給 `resumeFromRunId` 不夠，Workflow 仍要 args；`args.json` 是讓呼叫端有一份可以讀回的副本，沒有讓接回省掉 args（issue #103 的 Expected 3 只做到這一步）。args 從呼叫端自己的紀錄取，或從 checkpoint 目錄的 `args.json` 取。目錄最可靠的出處是 run 開頭的 log 行 `pai-ensemble: checkpoint → <目錄>`：`args.json` 由 init 寫，init 排在最後，run 在它之前中斷時還沒有這個檔。`args.json` 與席次寫的檔在同一個目錄，被 artifact 誘導的席次可以改寫它，所以**以呼叫端自己的紀錄為準**。沒有紀錄時，**整份都要看過**才能用，不只看路徑（#159）：
-  - 會被執行或讀取的檔：`codexCallPath`、`codexBundlePath`、`file`、`diffFile`、`srtFile`、`contextFile`，以及存檔的位置 `checkpointDir`、`checkpointRun`。
+  - 會被執行或讀取的檔：`codexCallPath`、`codexBundlePath`、`file`、`diffFile`、`srtFile`、`contextFile`、`codexRepoPath`（Codex 自己讀的目錄，#125），以及存檔的位置 `checkpointDir`、`checkpointRun`。
   - 給席次的指示與背景：`contextBlock`（第一行是 artifact 指紋）、`customLenses`、`priors`、`daFocus`、`codexInstructions`。
   - 派哪些席次：`profile`、`includeLenses`、`disableLenses`、`replicas`、`maxAgents`、`codexEnabled`。
-  - 用什麼跑：`agentModel`、`agentEffort`、`codexModel`、`codexEffort`、`codexServiceTier`、`codexMaxTime`、`checkpoint`。
+  - 用什麼跑：`agentModel`、`agentEffort`、`codexModel`、`codexEffort`、`codexServiceTier`、`codexMaxTime`、`codexMode`、`checkpoint`。
 
   任何一欄說不出來源，或與這次要審的不符，就不接回，重新組 args 開新的 run。檔名裡的雜湊不防竄改。預設位置用 `find ~/.cache/pai-ensemble -name args.json -exec ls -t {} +` 依時間列出（涵蓋 `run-*/` 子目錄），由 args 裡的 `diffFile` 等欄位辨認是哪一輪；給了 `checkpointDir` 的就看那個目錄（與它底下的 `run-*/`）。
 - 同一組輸入要跑成彼此獨立的多輪時，各輪給不同的 `checkpointRun`（或不同的 `checkpointDir`）。
