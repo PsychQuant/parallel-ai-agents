@@ -618,6 +618,43 @@ test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也
   }
 })
 
+// #43：報告要看得出 Codex 用哪個 model 與 effort、由誰執行，不必讀 source。
+test('#43 stats 回報交給 codex 席次的 model、effort 與執行者，和 codex-call 命令列相同；codex 關閉時是 null，略過時仍回報', async () => {
+  const flag = (p, name) => p.match(new RegExp(`--${name} '([^']*)'`))[1]
+  const ran = async (args) => {
+    const { seen, impl } = captureCodex()
+    const r = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', ...args }, impl)
+    assert.ok(seen[0].includes(`'/bin/cc' --detach`))
+    return { stats: r.stats, model: flag(seen[0], 'model'), effort: flag(seen[0], 'effort') }
+  }
+  const given = await ran({ codexModel: 'some-model', codexEffort: 'medium' })
+  assert.deepEqual([given.stats.codexModel, given.stats.codexEffort, given.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+  // 沒給（含 null、''）時回報的是 engine 實際放進命令列的備援值，不是 undefined
+  for (const v of [undefined, null, '']) {
+    const dflt = await ran({ codexModel: v, codexEffort: v })
+    assert.ok(dflt.model && dflt.effort)
+    assert.deepEqual([dflt.stats.codexModel, dflt.stats.codexEffort], [dflt.model, dflt.effort], `codexModel/codexEffort=${JSON.stringify(v)}`)
+  }
+  const args = { profile: 'code', diffFile: '/tmp/d.diff', codexCallPath: '/bin/cc', codexModel: 'some-model', codexEffort: 'medium' }
+  const off = await runEnsemble({ ...args, codexEnabled: false }, allPass)
+  assert.deepEqual([off.stats.codexModel, off.stats.codexEffort, off.stats.codexVia], [null, null, null], 'codex 關閉卻回報設定')
+  const skipped = await runEnsemble({ ...args, codexEnabled: true }, skip('codex'))
+  assert.deepEqual([skipped.stats.codexModel, skipped.stats.codexEffort, skipped.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+})
+
+test('#43 文件：會派 codex 席次的三個 skill 都要求報告印執行行，範本不寫死 Codex 的模型名', () => {
+  const root = join(__dirname, '..')
+  const gov = readFileSync(join(root, 'references', 'codex-governance.md'), 'utf8')
+  const section = gov.split('\n## ').find((s) => s.startsWith('報告裡的 Codex 執行行'))
+  assert.ok(section, 'codex-governance.md 沒有「報告裡的 Codex 執行行」一節')
+  for (const k of ['stats.codexModel', 'stats.codexEffort', 'stats.codexServiceTier', 'stats.codexVia']) assert.ok(section.includes(k), `執行行那一節沒有 ${k}`)
+  for (const skill of ['ensemble-code-review', 'ensemble-academic-review', 'ensemble-compose']) {
+    const md = readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.match(md, /Codex 執行行.*#43.*codex-governance\.md/, `${skill}/SKILL.md 沒有要求印 Codex 執行行`)
+    assert.ok(!/^- \*\*Codex GPT-/m.test(md), `${skill}/SKILL.md 的報告範本寫死了 Codex 的模型名`)
+  }
+})
+
 // ── #103 checkpoint：席次邊做邊寫部分結果，中斷後接回時從檔案接著做 ──────────────
 // workflow script 不能讀寫檔案，所以檔案全由 agent 照 prompt 裡組好的命令寫；這裡把那些
 // 命令從 prompt 抽出來真的執行（HOME 指到暫存目錄），而不是只比對字串。

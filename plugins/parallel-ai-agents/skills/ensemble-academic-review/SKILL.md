@@ -701,7 +701,7 @@ Codex prompt 應包含：
 
 產出本輪比較表：
 
-0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。
+0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」；同樣每輪都印，mix 模式的 `review-summary.md` 也印，各輪不同就逐輪寫。
 1. **去重**：相同問題 → 合併，標註來源
 2. **severity 以最高為準**
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity
