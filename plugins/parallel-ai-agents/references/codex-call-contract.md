@@ -1,6 +1,7 @@
 # `bin/codex-call` — EXTERNAL-CONSUMER CONTRACT（v1，#35 / #37）
 
-`bin/codex-call` 是實際對 `chatgpt.com/backend-api` 發 HTTPS 的程式，持有 OAuth 憑證與呼叫 payload。
+`bin/codex-call` 是實際發 HTTPS 的程式：預設對 `chatgpt.com/backend-api`，持有 OAuth 憑證與呼叫 payload；
+`--auth api-key`（#112）時改對 `api.openai.com/v1/responses`，憑證是環境變數裡的 API key。
 它被 `codex-pro` 以 byte-for-byte 快照 vendored（SHA-256 釘死，見該 repo 的 `codex-call-provenance.json`），
 也被本 repo 的 ensemble engine 與 `issue-driven-dev` 的 verify codex leg 直接呼叫。
 
@@ -11,7 +12,7 @@
 
 ```
 codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time S]
-           [--instructions TEXT] [--image FILE]... [--json-schema FILE]
+           [--auth chatgpt|api-key] [--instructions TEXT] [--image FILE]... [--json-schema FILE]
            [--prompt-file FILE | PROMPT | -- PROMPT]
 ```
 
@@ -58,8 +59,33 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   `unknown option: <flag>`，在讀 prompt、讀 auth、建立任何 run 之前。以 `-` 開頭的 PROMPT 放在 `--` 之後。
   PROMPT 引數與 `--prompt-file` 同時給 → exit `1`（以前 `--prompt-file` 默默勝出）。修之前不認得的旗標
   會變成 PROMPT：搭配 stdin 時旗標字串**取代**整份 stdin prompt、rc=0，模型沒看到 caller 送的內容。
+- **`--auth chatgpt|api-key`（#112；不可重複，同步模式與 `--detach` 皆可）**：選擇這通呼叫由哪一組憑證付費。
+  - `chatgpt`（預設）：ChatGPT 登入。**不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與 #112 之前相同。**
+  - `api-key`：請求送到 `https://api.openai.com/v1/responses`，header 只有 `Authorization: Bearer <key>`、
+    `Content-Type`、`Accept`；`OpenAI-Beta`、`originator`、`chatgpt-account-id` 三個不送。body 與 `chatgpt` 相同
+    （`store: false` 保留；`fast` 照舊送成 `priority`）。不讀 `~/.codex/auth.json`、不更新 token、不取更新 token 的
+    lock，所以沒有跑過 `codex login` 的機器也能用。
+  - **key 只從環境變數來**：先 `CODEX_API_KEY`，沒有（未設、空字串或只有空白）才 `OPENAI_API_KEY`。沒有任何旗標或檔案
+    可以放 key。兩個都沒有 → exit `1`，在送出任何請求、建立任何 run 之前，訊息寫出兩個變數名。值含空白或非 ASCII
+    字元 → exit `1`，訊息只寫變數名，不寫值。
+  - **環境裡有 key 不算選了這條路**：沒有 `--auth api-key` 就一律走 ChatGPT 登入。兩條路之間**沒有自動退路**：
+    一條失敗就照實失敗，本工具不重試、不改走另一條。
+  - 旗標的值不是 `chatgpt` 或 `api-key` → exit `1`，**訊息不重印那個值**（誤把 key 貼在這裡時不會被印出來）。
+    旗標給了兩次 → exit `1`。與 `--poll`／`--abort`／`--force-reap` 並用 → exit `1`。
+  - **非 200 的訊息（只有 `api-key` 這條路不同）**：開頭是 `HTTP <status> (error.code=<code> error.type=<type>): `，
+    後面接回應本體的前 500 字；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
+    沒有就是 `none`。呼叫端靠這兩個欄位分辨速率限制、計費停用、tier 不被允許。HTTP 401 的開頭是
+    `HTTP 401: the API key was rejected (error.code=… error.type=…) — …`，不提 ChatGPT 登入的修法。回應本體若含有
+    key 的原文，該段換成 `[api key removed]`。`chatgpt` 這條路的訊息維持 `HTTP <status>: <本體前 500 字>`。
+- **用量行（#112；兩條路都印）**：回覆結束後、檢查輸出之前，stderr 多一行
+  `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件
+  （`response.completed`／`response.incomplete`）的 `response.usage`：`input_tokens`、`input_tokens_details.cached_tokens`、
+  `output_tokens`、`output_tokens_details.reasoning_tokens`；兩個 details 欄位缺少時該項記 `0`。結束事件沒有
+  `usage`、缺 `input_tokens` 或 `output_tokens`、或根本沒收到結束事件 → `[codex-call] usage unknown`（不印零）。
+  這一行在輸出被拒絕（例如 `--json-schema` 的拒答）時也會印；在串流本身失敗（HTTP 非 200、傳輸錯誤、逾時、
+  串流內的 error 事件）時不印。`api-key` 這條路上它是費用的依據；本工具不計算金額。
 - **下游偵測方式**：`codex-call --help` 的輸出含 `--image FILE` 即支援圖片、含 `--json-schema FILE` 即支援
-  結構化輸出。舊版會把不認得的旗標當成 PROMPT 吞掉且 rc=0（#80），所以不能「傳了再看有沒有報錯」。
+  結構化輸出、含 `--auth chatgpt|api-key` 即支援 API key。舊版會把不認得的旗標當成 PROMPT 吞掉且 rc=0（#80），所以不能「傳了再看有沒有報錯」。
 
 ## 2. 背景模式（v2.23.0+，#37）
 
@@ -81,6 +107,12 @@ codex-call --detach [--output FILE] [同步模式的其餘旗標] [--prompt-file
 - `--json-schema FILE`（#92）可與 `--detach` 並用：schema 原文寫進 `meta.json` 的 `json_schema`（字串），worker
   重建請求時原樣帶上。該欄位存在但不是合法 JSON object → worker 以 `1 meta.json json_schema is not a JSON object` 結束，
   **不會**改送一個沒有 schema 的請求。`--image` 不支援背景模式，因為圖片不進 `meta.json`；schema 是小型 JSON，可以。
+- `--auth`（#112）可與 `--detach` 並用：`meta.json` 的 `auth` 只記路徑名（`chatgpt` 或 `api-key`），**不記 key**；
+  worker 從繼承的環境讀 key，key 不在 argv、`meta.json`、`prompt.txt`、`status`、`lock`、`worker.log` 與輸出檔裡。
+  `auth` 欄位不存在（#112 之前建立的 run）視為 `chatgpt`；存在但不是這兩個值 → worker 以
+  `1 meta.json auth is not chatgpt or api-key` 結束，**不會**改走另一條路。`--auth api-key` 而環境沒有 key →
+  `--detach` 同步 exit `1`、不建 run。worker 的用量行寫在 `worker.log`；`--poll` 回報 `DONE` 時把那一行
+  （只限形狀完全符合用量行的那一行）重印到自己的 stderr，stdout 仍只有 `DONE <path>` 一行。run 的其他終態不重印。
 - `--max-time` 在 `--detach` 下必須是**正整數**（垃圾值 / `0` / 負數 → exit 1、不建 run）。同步路徑維持歷史行為（§1 逐 byte 不變），不加驗證。
 - worker 是**單一程序**（本 script 以 `--_worker <id>` 重新執行自己，路徑為 `argv[0]` 的 realpath，不依賴 cwd / PATH），Foundation 的 `Process` 讓 worker 成為**自己的 process-group leader**，終端 SIGHUP 只送前景 process group，所以 launcher 的終端斷線不會殺到 worker；**不做 `setsid()`**——對 group leader 呼叫 `setsid(2)` 依定義必失敗 EPERM（round 5 L8 實測 100%），「自成 session」從未成立也不承諾；stdio 全部導向 run 目錄內的檔案，**不繼承** caller 的 pipe（否則 `$(codex-call --detach …)` 會阻塞到 run 結束）。
 
@@ -207,7 +239,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 以下是**封閉列舉的三列**（同 uid／caller 環境完整性／跨 uid），**不得依性質相似類推第四列**。round 3 security 的 H1（hard-link lock）從「同 uid」與「跨 uid」之間的縫掉出去，因為第二列當時不存在。（下方的 prompt-injection 段落**不是**第四列，是對緩解措施的說明——round 4 R4-4 指出原本的排版讓讀者數成四列。）
 
 - **同一 uid 的攻擊者在模型之外。** base 是 `0700`，同 uid 本來就能 kill 你的任何程序。
-- 硬化（§3）與 lock 完整性（§4）**不建立**針對「寫得到 base」的安全邊界。它們買到的是消掉最便宜的兩種 lock 檔變體與一行誠實。**寫得到 base 者可以，封閉列舉六項：** (1) 殺掉本工具的 worker（直接 kill——同 uid 本來就能）；注意把 victim 持鎖的檔案 `rename` 進 `<run>/lock` 的效果是**相反**的：`--abort` 對 `F_GETLK` 回報的 pid 送訊號，殺的是 **victim**、worker 反而活成孤兒、run 被刪、印 `ABORTED` exit 0（round 10 實測）——那落在第 (6) 項，不是這裡（round 10 把它寫在 (1) 底下，歸因反了）；(2) 刪掉 base 下的任何 run 與預設輸出；(3) `touch <run>/reported`——讓一個已付費的成功結果被下一個 caller 只清不報，caller 得到 exit 1（round 7 Q3）；(4) 把 `<run>/claim` 換成 symlink／FIFO／目錄／hard link 或直接 `rm`——讓 claim `.failed`（run 原地保留、需人工清理），**或**讓 GC 誤判（round 9 A2 之後 GC 對不可判定一律不刪，所以這一項的傷害從「掃掉正在被 finalize 的 run」降為「留下需人工清理的殘留」）；(5) 改寫 `meta.json` 的**任何欄位**或 `prompt.txt`——`output` 讓 `--poll` 印出 `DONE <攻擊者選定路徑>`，caller 會去讀那個檔（round 8 DA §4.1 實測）；`instructions`／`model`／`effort`／`service_tier` 與 `prompt.txt` 讓 worker **用受害者的 OAuth 送出攻擊者寫的 prompt 與 system instructions**（配額竊取＋任意生成），並把攻擊者自撰的文字當成「Codex 的審閱」交給 wrapper agent（round 10 S10-4，#54）；**這一項直接餵進本節末的 prompt-injection 鏈**，是「刪除面」（round 5 S2 已修）之外的「回報面」與「送出面」，同一句上界曾因此兩次為假；(6) **讓工具對一個活著的 worker 印出終態並刪掉 run，或讓 `--abort` 永久無法止血**——`rm <run>/lock`、換成全新一般檔、或把 victim 持鎖的檔案 `rename` 進來（前兩者四項完整性檢查全過，第三者三檢查全過）→ `--poll` 印 `FAILED status missing` 並刪 run、`--abort` 印 `ABORTED` exit 0，worker 續跑成永久孤兒（S9-1）；`mkfifo <run>/lock` → `--abort` 在殺 worker 之前被拒：**stdout 無 token、stderr 一行 `cannot be trusted or inspected`**（S9-2；round 10 曾寫「無任何 stderr 行」，為假）。round 9 security 指出這既不是第 1 項（殺自己的 worker）也不是第 2 項（刪自己的 run），是第六類傷害；逃生命令 `--force-reap <id>`（§2）。**以上六項為封閉列舉，不得依性質相似類推第七項。** 本工具**不宣稱防禦**其中任何一項；列出它們是為了讓 caller 知道「同 uid 在模型外」這句話具體換來的是什麼。
+- 硬化（§3）與 lock 完整性（§4）**不建立**針對「寫得到 base」的安全邊界。它們買到的是消掉最便宜的兩種 lock 檔變體與一行誠實。**寫得到 base 者可以，封閉列舉六項：** (1) 殺掉本工具的 worker（直接 kill——同 uid 本來就能）；注意把 victim 持鎖的檔案 `rename` 進 `<run>/lock` 的效果是**相反**的：`--abort` 對 `F_GETLK` 回報的 pid 送訊號，殺的是 **victim**、worker 反而活成孤兒、run 被刪、印 `ABORTED` exit 0（round 10 實測）——那落在第 (6) 項，不是這裡（round 10 把它寫在 (1) 底下，歸因反了）；(2) 刪掉 base 下的任何 run 與預設輸出；(3) `touch <run>/reported`——讓一個已付費的成功結果被下一個 caller 只清不報，caller 得到 exit 1（round 7 Q3）；(4) 把 `<run>/claim` 換成 symlink／FIFO／目錄／hard link 或直接 `rm`——讓 claim `.failed`（run 原地保留、需人工清理），**或**讓 GC 誤判（round 9 A2 之後 GC 對不可判定一律不刪，所以這一項的傷害從「掃掉正在被 finalize 的 run」降為「留下需人工清理的殘留」）；(5) 改寫 `meta.json` 的**任何欄位**或 `prompt.txt`——`output` 讓 `--poll` 印出 `DONE <攻擊者選定路徑>`，caller 會去讀那個檔（round 8 DA §4.1 實測）；`instructions`／`model`／`effort`／`service_tier`／`auth` 與 `prompt.txt` 讓 worker **用受害者的 OAuth 送出攻擊者寫的 prompt 與 system instructions**（配額竊取＋任意生成）；把 `auth` 改成 `api-key` 則是**用 worker 環境裡的 API key** 送出（#112：只有 worker 的環境本來就帶著 key 時才成立，費用記在那把 key 的帳上），並把攻擊者自撰的文字當成「Codex 的審閱」交給 wrapper agent（round 10 S10-4，#54）；**這一項直接餵進本節末的 prompt-injection 鏈**，是「刪除面」（round 5 S2 已修）之外的「回報面」與「送出面」，同一句上界曾因此兩次為假；(6) **讓工具對一個活著的 worker 印出終態並刪掉 run，或讓 `--abort` 永久無法止血**——`rm <run>/lock`、換成全新一般檔、或把 victim 持鎖的檔案 `rename` 進來（前兩者四項完整性檢查全過，第三者三檢查全過）→ `--poll` 印 `FAILED status missing` 並刪 run、`--abort` 印 `ABORTED` exit 0，worker 續跑成永久孤兒（S9-1）；`mkfifo <run>/lock` → `--abort` 在殺 worker 之前被拒：**stdout 無 token、stderr 一行 `cannot be trusted or inspected`**（S9-2；round 10 曾寫「無任何 stderr 行」，為假）。round 9 security 指出這既不是第 1 項（殺自己的 worker）也不是第 2 項（刪自己的 run），是第六類傷害；逃生命令 `--force-reap <id>`（§2）。**以上六項為封閉列舉，不得依性質相似類推第七項。** 本工具**不宣稱防禦**其中任何一項；列出它們是為了讓 caller 知道「同 uid 在模型外」這句話具體換來的是什麼。
 - 跨 uid：`/tmp` 不再涉入（base 在 HOME）；id 不可猜（CSPRNG 32 字元）；poll 不收路徑。
 
 **prompt-injection 鏈（緩解說明，不屬於上面三列）**：artifact → Codex 輸出 → wrapper agent 讀取，是一條 **prompt-injection 鏈**。engine 的「strictly as DATA」與 `DATA_GUARD` 是對同一個 LLM 的自然語言指示，是**緩解、不是安全邊界**——本契約不宣稱已建立隔離。caller 端的硬性規則：poll 用的 id **只能**來自 `--detach` 的 tool output，不得來自任何檔案內容；agent 可執行的命令面由 caller 的 tool 權限決定，本工具不擴大它。round 4 起 engine 的 codex leg 要求 agent 在讀取 Codex 輸出檔**之後**執行一次 `rm -f '<path>'`，早停時執行 `--abort '<id>'`——這擴大的是 **engine 指示的動作面**，不是本工具的權限；兩者的唯一可變部分分別是 `DONE` 印出的路徑與 `--detach` 印出的 id，agent 不得從任何檔案內容取路徑或 id（S5／S9）。codex-call 印到 stderr 的一切（`FAILED` 原因、`worker.log` 尾段）同樣是 DATA（S7）。
@@ -225,6 +257,14 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - `--_selftest-payload`（#87）：同步模式專用。跑完參數解析、prompt 讀取與圖片驗證，把**將要送出**的
   request body 以 sorted-key JSON 印到 stdout、exit `0`；不讀 auth、不發 HTTP。與背景模式旗標並用 → exit `1`。
   它的位置就在圖片驗證之後、讀 auth 之前，所以「壞圖被拒時沒印出 payload」同時證明驗證先於送出。
+- `--_selftest-request`（#112）：同步模式專用。把**將要送出**的請求的 URL、method、header 與 `--auth` 的值以
+  sorted-key JSON 印到 stdout、exit `0`；不讀 `auth.json`、不發 HTTP。`Authorization` 的值只印
+  `Bearer [<n> characters]`；`key_source` 是 key 來自的變數名（`chatgpt` 這條路是 `none`，憑證以固定的替身字串代入）。
+  `--auth api-key` 時 key 的讀取與一般呼叫相同，沒有 key 一樣 exit `1`。與背景模式旗標並用 → exit `1`。
+- `--_selftest-http-error STATUS BODY`（#112）：印出該 status 與本體在所選路徑（`--auth`）上會產生的非 200 訊息、
+  exit `0`；不發 HTTP、不需要 `--output`。
+- `--_selftest-usage`（#112）：只能與 `--_selftest-sleep` 並用（否則 exit `1`）。selftest worker 在 `worker.log` 多寫
+  一行固定的用量行，用來測 `--poll` 的重印。
 - `--_selftest-stream FILE`（#92）：同步模式專用。把一份 SSE 事件檔（以位元組讀入）餵進與真實串流相同的
   `ingest()`、`complete(transportError:)`（預設以一個正常結束的 200 串流重播：最後一個沒有結尾空行的事件也會
   處理，#28；`--_selftest-end` 可改成逾時結束）與 `finalizeOutput()`（含 `--json-schema` 的回覆端檢查），照常寫 `--output` 或 exit 非零；
@@ -260,5 +300,19 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **`FAILED worker did not terminate` 之後 run 保留、不落地 `reported`**：到這一格有**兩條路**——SIGKILL 都殺不掉的 worker（kernel 層異常），或 lock 在 kill 等待中變得**不可判定**（`lockReleasedForSure` 的三態：不可判定永遠不是「已釋放」）——後者 worker 可能**從未被送過任何訊號**（`killHolder` 只對 `.held` 發訊號；`R7-M05` 正是這一格，round 10 這裡寫「只有 kernel 層異常才會到這裡」，Logic 抓到）。此時下一次 poll 的 TIMEOUT 是同一 run 的第二個 stdout token——§2 性質 (2) 在這一格有明寫的例外。
 - **claim 檔不在時的 2 s 有界重查把任何 `lstat` 錯誤摺成 `gone`**（不只 ENOENT；EACCES／EIO 也是），且最後一次觀測在 1.95 s、之後的 50 ms 沒看——與 round 9 的單次 lstat 同一語意，只是觀測窗放大 40 倍。誠實邊界：訊息說「waited 2 s — it is not being torn down」證明的只是「2 s 內目錄仍可見」（round 10 Logic L-R10-8／Codex）。
 - **`.done` 這個名字與接手（adoption）分支已於 round 9 Stage B 移除**；它們的失敗史保存在 `bin/codex-call` 的 `ClaimResult` doc-comment 與 §2 的「為什麼不是前三種設計」，不是隨程式碼一起消失（round 8 DA 的遷移完整性要求：被刪機制的失敗史不得淨損失）。
+- **`--auth api-key`：key 在環境裡，同 uid 的程序讀得到（#112）**。worker 從 `--detach` 繼承整份環境，執行期間
+  key 一直在它的環境裡；同 uid 可以用 `ps eww` 之類讀到任何程序的環境。本工具保證的是 key 不出現在 argv 與它寫的
+  任何檔案，**不**保證環境不被讀取（§6 第一列：同 uid 在模型之外）。Codex CLI 的文件對 `CODEX_API_KEY` 的要求相同：
+  只設在需要它的那一次呼叫上。
+- **`--auth api-key`：回應本體裡的 key 只移除與環境裡的值逐字相同的那一段（#112）**。API 以遮罩或截斷的形式回印 key
+  時，那一段照原樣出現在錯誤訊息的 500 字摘錄裡。
+- **`--auth api-key` 的 body 與 `chatgpt` 那條路逐欄相同（#112）**，包括 `include: ["reasoning.encrypted_content"]`、
+  `tool_choice`、`parallel_tool_calls` 與 `text.verbosity`。公開的 Responses API 是否接受每一個欄位由 API 判定，
+  被拒時經上面的非 200 訊息轉出；本工具不為這條路另組 body。
+- **`--auth api-key` 沒有對真實的 API 驗證過（#112）**：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。URL、header、
+  key 的來源、訊息格式與用量行的解析有測試；「API 實際接受這個請求並回傳帶 `usage` 的結束事件」沒有。
+- **背景模式的用量只在 `DONE` 時由 `--poll` 重印（#112）**：來源是 `worker.log` 尾段（最後 12 行、1,200 bytes 內）
+  形狀完全符合的那一行。`FAILED`／`TIMEOUT`／`ABORTED`／`REAPED` 不重印（非 `DONE` 的終態本來就會印 `worker.log`
+  尾段，用量行若在其中會一起出現）；`meta.json` 不記用量數字，run 目錄在回報後即刪除。
 
 上列各項（逐條以 `-` 起首、可數）為封閉列舉，**不得依性質相似類推**——新的排除項必須寫進這裡並附理由，不得默默不做。**這句是本節的最後一句**：round 9 與 round 10 都曾在它之後再長出一個 `-` 起首的項目（Logic L-R10-12），round 11 把它搬回列舉內。

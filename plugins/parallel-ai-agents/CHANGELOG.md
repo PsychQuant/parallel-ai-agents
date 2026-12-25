@@ -27,6 +27,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`bin/pai-artifact-fingerprint` 對不存在的輸入改為 exit 3，五個審閱 skill 只對其他失敗降級（#110）**。原本任何失敗都是 exit 1，skill 一律改用 `checkpoint: false` 照跑，打錯的路徑要等席次讀檔失敗才暴露。現在先檢查完所有 INPUT 再雜湊：任何一個不存在（含空字串、懸空的 symlink）就是 exit 3，skill 不派發、告訴使用者哪個路徑不存在（照使用者給的原樣寫：工具的 stderr 以 `ascii()` 寫路徑，中文會跳脫成 `\uXXXX`）；讀不了、列不出項目、上層目錄不能查找等「無法雜湊」仍是 exit 1，用法錯仍是 2，這些照舊改用 `checkpoint: false` 照跑。
 - **協定寫出 `inputs:` 的寫法與拆法，以及接回時指紋失敗怎麼做（#110）**。`inputs:` 照 Python `shlex.join` 寫、照 `shlex.split`（POSIX 模式，不展開變數與萬用字元）拆，協定附上重算命令（不經 shell，照傳工具的結束碼）；含換行的路徑寫不進一行，改用 `checkpoint: false`。接回時工具失敗就不接回，也不自己改用 `checkpoint: false` 重跑（那樣開的是新的 run），告訴使用者中斷的 run 無法安全接回，由使用者決定修好再接回或開新的 run。
 - 工具檔頭、2.26.0 條目與測試標題的「沒有『什麼都沒算到』的常數」改成與 r10 的行為一致：失敗時不輸出常數；0 byte 的檔照常雜湊，權限相同的空檔指紋相同（#110）。
+### Added
+
+- **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
+  - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
+  - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
+  - **key 只從環境變數讀**：先 `CODEX_API_KEY`，沒有才 `OPENAI_API_KEY`。沒有旗標或檔案可以放 key。兩個都沒有時，在送出請求或建立 run 之前就 exit 1，訊息寫出兩個變數名。環境裡有 key 不算選了這條路，兩條路之間沒有自動退路。
+  - **key 不落地**：不在 argv、`meta.json`（只記 `auth` 的值）、`prompt.txt`、`status`、`lock`、`worker.log`、stderr 與輸出檔。`--auth` 的值不合法時訊息不重印那個值。
+  - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕；回應本體若含 key 的原文會被移除。`codex-call` 自己不重試。
+  - `--detach` 支援 `--auth`；`meta.json` 的 `auth` 不是已知的值時 worker 以失敗結束，不改走另一條路。
+  - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`、§7 三個新的測試鉤子、§9 五項新增的已知限制。
+  - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。
+  - 測試：`test/codex-call-auth.bats`，41 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。
+- **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時重印到 stderr（stdout 仍只有 `DONE <path>`）。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（worker 不改寫它，run 目錄在回報後就刪除），改成由 `--poll` 重印。
+
+### Changed
+
+- **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
 
 ## [2.26.0] - 2026-11-02
 
