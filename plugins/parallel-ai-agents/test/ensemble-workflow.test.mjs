@@ -2252,6 +2252,21 @@ test('#117 contextFile 讀到一半失敗 → 不啟動 codex-call（artifact �
   rmSync(dir, { recursive: true, force: true })
 })
 
+test('#117／#108 暫存檔建不出來 → 不啟動 codex-call，stderr 有席次認得的那一行（報告才不會寫成 --detach failed）', async () => {
+  const dir = tmpHome()
+  const art = join(dir, 'a.diff')
+  writeFileSync(art, 'diff\n')
+  const p = await codexPromptFor({ profile: 'code', checkpoint: false, diffFile: art, contextBlock: 'c', codexCallPath: promptFileStub(dir) })
+  for (const shell of SHELLS) {
+    const r = runC(shell, startCommand(p).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: join(dir, 'nope') })
+    assert.notEqual(r.code, 0, shell)
+    assert.equal(r.out, '', shell)
+    assert.match(r.err, /^PAI_CODEX_ARTIFACT_UNREADABLE: /m, `${shell}: ${r.err}`)
+    assert.ok(!existsSync(join(dir, 'args')), `${shell}: codex-call 仍被啟動`)
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
 test('#117／#108 shell 開了 noclobber（set -C）時，有 context 的啟動命令照樣能寫 mktemp 建好的暫存檔', async () => {
   const dir = tmpHome()
   const art = join(dir, 'a.diff')
@@ -2827,6 +2842,8 @@ test('#27 T1 codexPrompt 的失敗配方：每一支都帶 (exit code N)、引�
     '`the artifact could not be assembled, so codex-call was not started (exit code N)`']) {
     assert.ok(p.includes(branch), `失敗配方缺少這一支（或沒帶 exit code）：${branch}`)
   }
+  // 第 1 步非零結束有兩種寫法，第 3 步的清單不能只列一種（兩處互相矛盾，席次不知道照哪一處）
+  assert.match(p, /The result is one of: when step 1 exited non-zero, the line step 1 gave you \(`--detach failed \(exit code N\)` or `the artifact could not be assembled, [^`]*`\);/)
   // #9：FAILED 的原因可能跨行；--poll 以 exit 1 結束（無終態）時不要重試
   assert.ok(/can span several lines/.test(p), '沒有說明 FAILED 的原因可能跨多行（要全部照抄）')
   assert.ok(/none of these is worth retrying: do NOT poll again/.test(p), '--poll 無終態（exit 1）時沒有交代不要重試')
