@@ -3820,7 +3820,7 @@ test('#73 T8b 失敗回報看本文的形狀，不只看標題：沒有 file 的
     assert.ok(!h.body.includes('sekrit73') && !h.body.includes('localuser01') && fencedPart(h.body), `「${g.title}」的 body 沒被保護：${h.body}`)
   }
   // 席次漏寫 (exit code N) 時，還有 codex-call 自己的 stderr 前綴可認；前綴從 codex-call 的原始碼取，不寫死
-  const prefix = /func log\(_ msg: String\) \{\s*FileHandle\.standardError\.write\(Data\("([^\\"]+)\\\(msg\)/.exec(readFileSync(join(__dirname, '..', 'bin', 'codex-call'), 'utf8'))
+  const prefix = /func log\(_ msg: String\) \{\s*writeStderr\("([^\\"]+)\\\(msg\)/.exec(readFileSync(join(__dirname, '..', 'bin', 'codex-call'), 'utf8'))
   assert.ok(prefix, '找不到 codex-call 的 log()')
   const { f: g } = await codexFindingTitled({ severity: 'INFO', title: 'Codex leg failed', file: null, body: `${prefix[1]}worker.log tail:\nreading /Users/localuser01/.codex/auth.json with password=sekrit73` }, (x) => x.title === 'Codex leg failed')
   assert.ok(!g.body.includes('sekrit73') && !g.body.includes('localuser01') && fencedPart(g.body), `只有 codex-call stderr 的 body 沒被保護：${g.body}`)
