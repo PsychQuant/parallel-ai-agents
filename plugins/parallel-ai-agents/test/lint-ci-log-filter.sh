@@ -207,12 +207,12 @@ if [ "${1:-}" = "--selftest" ]; then
   if [ -n "${LINT_SELFTEST_FAILFAST:-}" ] && [ "${fail}" -ne 0 ]; then exit 1; fi
   # R24 regression F9：門檻寫成 `>=` 而實際值更高時，那個差額**沒有網**——刪掉一個 fixture 仍然綠。
   # 三個門檻一律改成**等於實測值**：要加 fixture 就同步改這裡，讓「少了一個」立刻紅。
-  if [ "${n_pass}" -ne 295 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 295（改動 fixture 請同步改這個數字）" >&2
+  if [ "${n_pass}" -ne 298 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 298（改動 fixture 請同步改這個數字）" >&2
     fail=1
   fi
-  if [ "${n_rule}" -ne 523 ]; then
-    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 523" >&2
+  if [ "${n_rule}" -ne 526 ]; then
+    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 526" >&2
     fail=1
   fi
   if [ "${fail}" -ne 0 ]; then exit 1; fi
@@ -224,8 +224,8 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 129" >&2
     exit 1
   fi
-  if [ "${n_each}" -ne 43 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 43" >&2
+  if [ "${n_each}" -ne 46 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 46" >&2
     exit 1
   fi
   echo "lint-ci-log-filter selftest ok: ${n_pass} 正向通過、${n_rule} 條規則紅、${n_parse} 條解析紅、${n_msg} 張訊息斷言（來源逐一比對相符）、${n_each} 張逐步斷言；${cg}"
@@ -1570,7 +1570,7 @@ def shell_scan(lines):
 #     neutralise 的群組」裡：那個群組是管線的一段、在子殼層裡跑，fd 1 與 fd 2 都是管線。
 # R36 另外兩條讀這份結構的規則已經不在：`--strict` 的 `2>&1`（R37 改成整個區塊一個群組，R42 再改成正面文法的 `run_F`），
 # pipefail 的詞元順序模擬（R37–R40；R42 刪除，`--strict` 的 pipefail 改由樣板與 `set` 前綴決定，見 `flat_step_rules`）。
-# **已知不涵蓋（這一節的，預設模式；封閉列舉，只有四條，不得依性質相似類推第五條；第 4 條 #79 加）**：
+# **已知不涵蓋（這一節的，預設模式；封閉列舉，只有五條，不得依性質相似類推第六條；第 4、5 條 #79 加）**：
 #   1. 重導向目標含參數展開或命令替換（`> "$GITHUB_OUTPUT"`、`> "$X"`）時不求值——`$GITHUB_OUTPUT` 這類是 Actions 的日常寫法；
 #      只有目標的**字面部分**已經落在 `/dev`、`/proc` 底下（`>/dev/fd/$N`）才擋。
 #   2. `eval`／`bash -c`／`trap` 的**字串**不剖析（同 `shell_scan` 第一組：本 lint 不求值）；`eval` 後面全是字面詞時例外——
@@ -1580,6 +1580,8 @@ def shell_scan(lines):
 #   4. 命令名不是字面、而且決定開不開 trace 的那個詞**整個**來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`）：
 #      形狀與 `"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 相同，分不出來，一律擋會誤擋日常寫法（`known-i79-opaque-whole-word-expansion`）。
 #      命令名是字面的 `set`／`shopt` 時照擋（`set_cmd`／`shopt_cmd`）；`--strict` 的正面文法不收非字面的命令名。
+#   5. 命令名不是字面的 **shell**，把 `x` 和 `c` 合寫（`${X:-bash} -xc '…'`，形狀同 `"$CC" -xc file`），或接在字面的包裝命令後面（`env`、`exec`、`nohup`、
+#      `timeout`… `${X:-bash} -x`，形狀同任何一個參數；逐個包裝命令補是列拼法）（`known-i79-opaque-shell-and-wrappers`）。`--strict` 兩種都擋。
 import posixpath
 
 _OPS = ("&>>", ";;&", "<<<", "&>", "&&", ">>", ">|", ">&", "<&", "<>", "<<", "||", "|&", ";;", ";&",
@@ -1720,12 +1722,20 @@ def _brace_end(S, k):
 _PARAM_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])")
 
 
+# 雙引號裡的反斜線換行。中間那個空白是 `_aligned_sources` 補的：掃描器把行尾的反斜線挖成兩格，原文只有一格。真的寫了「反斜線、空白、換行」時會被當成續行，只會多擋。
+_DQ_CONT_RE = re.compile(r"\\ ?\n")
+
+
 def _dq_parts(body):
     """雙引號內容（原文）→（去引號後的字面，含展開就是 None；骨架）。骨架把展開換成 `\\0`，給目標的字面部分判定用。"""
     lit, sk, i, n, literal = [], [], 0, len(body), True
     while i < n:
         c = body[i]
-        if c == "\\" and i + 1 < n and body[i + 1] in '$`"\\\n':
+        m = _DQ_CONT_RE.match(body, i)
+        if m:                                    # 反斜線換行整個消失（#83）：`"s⏎et"` 就是 `set`
+            i = m.end()
+            continue
+        if c == "\\" and i + 1 < n and body[i + 1] in '$`"\\':
             lit.append(body[i + 1])
             sk.append(body[i + 1])
             i += 2
@@ -1912,18 +1922,44 @@ def _word(C, S, p, stop):
                 # **一路讀到這個字串自己的收尾 `"`**（#84）：前一版只跳過開頭那個 `"` 就回到主迴圈，收尾的 `"` 於是被當成下一個字串的
                 # 開頭、引號奇偶錯一位，直到下一段夾著 code 的地方才回正——同一行或下一行的另一個 `"…"` 因此變成一格一格的空白，裡面的
                 # `$(… >&2)` 沒人剖析（`bypass-r42-default-dq-second-string-cmdsub`）、`"set" -x` 的命令名讀不到（`bypass-i84-dq-multiline-then-quoted-set`）。
+                # 挖空的部分照原文讀（`bypass-i84-dq-parts-around-multiline`）：收得掉的命令替換一樣剖析，字面部分進骨架（重導向目標、`env` 的鍵要看它）。
                 literal = False
-                skel.append("\0")
                 p += 1
                 while p < n and C[p] != '"':
                     if C[p] == "`" or C.startswith("$(", p):
                         end = "`" if C[p] == "`" else ")"
                         sub, p = _lex(C, S, p + (1 if end == "`" else 2), end)
                         subs.append(sub)
-                    else:
-                        if C[p] not in " \n":   # 字串內容全是挖空的：看到別的字元＝`_lex` 停得太早（`echo esac` 的 esac 是參數）
-                            bad_sub = True
+                        skel.append("\0")
+                    elif C[p] not in " \n":     # 字串內容全是挖空的：看到別的字元＝`_lex` 停得太早（`echo esac` 的 esac 是參數）
+                        bad_sub = True
                         p += 1
+                    elif S[p] == "\0":           # 這一段對不回原文
+                        known = False
+                        p += 1
+                    elif _DQ_CONT_RE.match(S, p):
+                        p = _DQ_CONT_RE.match(S, p).end()
+                    elif S[p] == "\\":            # 同 `_dq_parts`：只有這幾個字元前面的反斜線會消失
+                        ch = S[p + 1:p + 2]
+                        skel.append(ch if ch in '$`"\\' else "\\" + ch)
+                        p = _clamp(C, p, p + 2)
+                    elif S.startswith("$((", p):   # 算術本身沒有字面；往下一個字元一個字元讀，裡面的命令替換由下一支剖析
+                        skel.append("\0")
+                        p += 3
+                    elif S.startswith("$(", p) or S[p] == "`":
+                        e = _cmdsub_end_case(S, p) if S[p] == "$" else _backtick_end(S, p)
+                        sub = None if e is None else _sub_tokens(S[p + (2 if S[p] == "$" else 1):e - 1])
+                        skel.append("\0")
+                        if sub is None:
+                            bad_sub = True
+                            p += 1
+                        else:
+                            subs.append(sub)
+                            p = _clamp(C, p, e)
+                    else:
+                        m = _PARAM_RE.match(S, p)
+                        skel.append("\0" if S[p] == "$" else S[p])
+                        p = _clamp(C, p, m.end()) if m else p + 1
                 if p >= n:                      # 沒看到收尾的 `"`＝`_lex` 停得太晚、一路吃到檔尾
                     bad_sub = True
                 p += 1
@@ -1996,6 +2032,11 @@ def _word(C, S, p, stop):
     return {"k": "W", "code": C[st:p], "lit": "".join(lit) if literal and known else None,
             "skel": "".join(skel) if known else None, "glob": glob, "subs": subs, "bad_sub": bad_sub, "s": st, "e": p,
             "src": S[st:p]}
+
+
+def _brace_expands(w):
+    """詞裡有未加引號的大括號展開（`{a,b}`、`{1..3}`；加了引號或跳脫的在 `code` 裡是空白）。bash 在所有其他展開之前做它，一個詞因此變成好幾個（#79）。"""
+    return re.search(r"\{[^{}]*(?:,|\.\.)", w["code"]) is not None
 
 
 def _opaque(C, p, e, subs=(), bad_sub=False):
@@ -2338,6 +2379,8 @@ class _Sh:
         args = words[k + 1:]
         if name in ("fi", "done"):
             return                               # 複合命令的收尾詞（R40 起如此；R42 刪掉 `ctl` 時保留，判定不變）
+        if _brace_expands(words[k]):
+            self.hit("命令名含大括號展開（`{set,-x}` 就是 `set -x`）——執行的是什麼看不出來", ctx)
         if words[k]["lit"] is None:
             self.opaque_cmd(args, ctx)
         if name == "eval" and args[:1] and args[0]["lit"] == "--":
@@ -2359,12 +2402,14 @@ class _Sh:
 
     def opaque_cmd(self, args, ctx):
         """命令名不是字面（`${X:-set} +o pipefail`、`"$CMD" -x`）：看不出是不是 `set`／`shopt`（R39，#33 verify R38 第 4、8 列）。
-        只在參數**像** `set`／`shopt` 的選項時 fail-closed，否則 `$MAKE -j4`、`"$TAR" -xzf a` 這類常見寫法會被一起擋掉。
+        只在參數**像** `set`／`shopt` 的選項時 fail-closed（以 `-` 加這些字母開頭的大括號展開也算，#79），否則 `$MAKE -j4`、`"$TAR" -xzf a` 這類常見寫法會被一起擋掉。
         先挑「選項詞」：以字面的 `-` 開頭、到結尾或到第一個展開為止只有 `set` 的選項字母（含 `o`）或只有 `shopt` 的（`o p q s u`，#79）。
         三種情況當成開了 trace：選項詞含 `x`／`v`；選項詞含 `o`、而且參數裡有字面的 `xtrace`／`verbose`（`shopt -so xtrace`）；
         選項詞裡有展開（`-e${Y:-x}`，#79）。封閉列舉，只有這三種，不得依「看起來像選項」類推；整個參數或 `-o` 的選項名都來自展開時
         不擋（`"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 太常見）——見這一節的已知不涵蓋第 4 條。（R39 的第二類「字面參數裡有 `pipefail` ⇒ 當成關掉 pipefail」
         餵的是 pipefail 模擬，R42 隨模擬一起刪除；`--strict` 的 pipefail 改由正面文法決定。）"""
+        if any(re.match(r"-(?:[%so]*|[opqsu]*)\{" % _SET_LETTERS, a["code"]) and _brace_expands(a) for a in args):
+            self.hit("命令名不是字面、選項由大括號展開產生（`-{e,x}`）——看不出是不是開了 trace", ctx)
         texts = [a["skel"] or "" for a in args]      # 展開的位置是 `\0`；字面參數就是它去引號後的字；看不到原文的當成空字串
         # 合寫的 `-euxo pipefail`（R40，#33 verify R39 第 7 列）、`-eox pipefail`（#79）：`o` 可以在任何位置。
         # 單獨的 `-` 也會匹配，但它沒有字母、沒有展開，下面三個條件都不成立。
@@ -2389,8 +2434,8 @@ class _Sh:
         i = 0
         while i < len(args):
             a = args[i]["lit"]
-            if a is None:
-                self.hit("`set` 的參數不是字面（`set -$X`…）——開了什麼看不出來", ctx)
+            if a is None or _brace_expands(args[i]):
+                self.hit("`set` 的參數不是字面（`set -$X`、`set -{e,x}`…）——開了什麼看不出來", ctx)
                 return
             m = re.fullmatch(r"([-+])([A-Za-z]+)", a)
             if not m:
@@ -2414,7 +2459,7 @@ class _Sh:
         flags, i = "", 0
         while i < len(args):
             a = args[i]["lit"]
-            if a is None:
+            if a is None or _brace_expands(args[i]):
                 self.hit("`shopt` 的參數不是字面——開了什麼看不出來", ctx)
                 return
             if a == "--":

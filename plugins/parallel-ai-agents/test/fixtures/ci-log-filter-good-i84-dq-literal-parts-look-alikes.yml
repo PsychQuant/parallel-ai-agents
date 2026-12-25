@@ -1,0 +1,44 @@
+# #84：被切成 code 的雙引號字串裡，普通的字面、變數、跳脫與不外流的命令替換照收——讀字面部分不能把它們當成重導向目標或選項。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: plain text around a multi-line substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "see /dev/stderr, $(date), ${HOME:-none} and \"$PR_TITLE\" $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: target that only resembles a device
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/device-log"
+          echo hi > "$RUNNER_TEMP/device-log/stderr$(
+          true
+          ).txt"
+          echo hi 2>&1 | python3 scripts/neutralise.py
+      - name: variable named like a device
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          stderr=x
+          echo hi > "$RUNNER_TEMP/$stderr$(
+          true
+          )"
+          echo hi 2>&1 | python3 scripts/neutralise.py
+      - name: substitution in arithmetic
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(( $(date +%s) + 1 )) $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py

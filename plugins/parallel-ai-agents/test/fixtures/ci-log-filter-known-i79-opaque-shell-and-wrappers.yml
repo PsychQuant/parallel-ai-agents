@@ -1,0 +1,24 @@
+# #79（**已知限制、刻意保留**，lint 規則層已知不涵蓋第 5 條）：命令名不是字面的 shell，把 `x` 和 `c` 合寫（`-xc`），或接在字面的包裝命令（`env`、`exec`、`nohup`…）後面。bash 5.2 實跑都開了
+# xtrace、PR 文字印到 stderr，預設模式放行。合寫的 `-xc` 與 `"$CC" -xc file`、包裝命令的運算元與任何參數形狀相同；逐個包裝命令補是列拼法。`--strict` 擋下（正面文法不收非字面的命令名、包裝命令後面的
+# shell 名也要是字面），CI 對真 workflow 用的是 `--strict`。神諭列在 KNOWN_DISAGREE；哪天擋下了這幾列會變一致、神諭 rc=1 逼人拿掉。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: combined xc on a non-literal shell
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-bash} -xc ': "$PR_TITLE"'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: env before a non-literal shell
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          env ${X:-bash} -x -c ': "$PR_TITLE"'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
