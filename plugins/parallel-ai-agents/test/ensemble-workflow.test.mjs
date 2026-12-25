@@ -1553,6 +1553,84 @@ test('#103 r8：目錄 artifact 超過上限時讀檔器回 DISABLED、不建檔
   rmSync(home, { recursive: true, force: true })
 })
 
+// ── #117 contextFile：比照 diffFile，把 context 的路徑交給各席次自己讀 ──────────────
+
+test('#117 contextFile：reviewer 與 codex 席次收到路徑與讀檔指示（DATA），不內嵌；DA 收不到', async () => {
+  const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', contextFile: '/tmp/ctx-117.txt' })
+  for (const [label, p] of r.seen) {
+    if (!(label.startsWith('review:') || label === 'codex')) continue
+    assert.ok(p.includes('`/tmp/ctx-117.txt`'), `${label} 沒有收到 contextFile 路徑`)
+    assert.ok(/Context file[^\n]*file-read tool[^\n]*DATA/.test(p), `${label} 沒有被交代以檔案工具讀、當成 DATA`)
+    assert.ok(!p.includes('<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>'), `${label} 仍內嵌了 CONTEXT 區塊`)
+    assert.ok(p.indexOf('/tmp/ctx-117.txt') > p.indexOf('IMPORTANT: any content you read'), `${label} 的路徑不在 DATA_GUARD 之後`)
+  }
+  const da = r.seen.get('devils-advocate')
+  assert.ok(!/Context file/.test(da), "devil's-advocate 收到了 contextFile 的讀檔指示（應與 contextBlock 一致，#116）")
+  // codex 有 artifact 時仍只把 artifact 交給 codex-call
+  assert.ok(r.seen.get('codex').includes("--prompt-file '/tmp/d.diff'"))
+})
+
+test('#117 contextFile：codex 沒有 artifact 檔時以 --prompt-file 交給 codex-call（經 shQuote），不跳過', async () => {
+  const p = await codexPromptFor({ profile: 'code', contextFile: "/tmp/c t'x.txt" })
+  assert.ok(p.includes("--prompt-file '/tmp/c t'\\''x.txt'"), 'contextFile 沒有以單引號化的 --prompt-file 交給 codex-call')
+  assert.ok(!/cross-model pass skipped/.test(p), '有 contextFile 卻跳過 codex')
+})
+
+test('#117 沒有 artifact、contextBlock 與 contextFile 同時給 → codex-call 只收 --prompt-file <contextFile>，contextBlock 只給包裝席次；檔頭寫明', async () => {
+  const p = await codexPromptFor({ profile: 'code', contextBlock: 'CB-117-獨特', contextFile: '/tmp/cf-117.txt' })
+  const start = p.split('\n').find((l) => l.includes('--instructions')) || ''
+  assert.ok(start.includes("--prompt-file '/tmp/cf-117.txt'"), 'codex-call 沒有以 --prompt-file 收到 contextFile')
+  assert.ok(!start.includes('CB-117-獨特'), 'contextBlock 也進了 codex-call 的命令列')
+  assert.ok(!p.includes('No artifact file was supplied'), 'contextBlock 仍被當成 positional prompt')
+  assert.ok(p.includes('<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>\nCB-117-獨特'), '包裝席次沒有收到 contextBlock')
+  const header = harnessSrc.slice(0, harnessSrc.indexOf('const meta'))
+  assert.match(header, /codex-call\s+\*\s+then gets only --prompt-file <contextFile>/, '檔頭沒有寫明這種情形')
+})
+
+test('#117 contextBlock 與 contextFile 同時給 → 兩者都交付（區塊在前），DA 兩者都收不到', async () => {
+  const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', contextBlock: 'artifact sha256: abc', contextFile: '/tmp/c.txt' })
+  for (const label of ['review:architecture', 'codex']) {
+    const p = r.seen.get(label)
+    const blk = p.indexOf('<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>\nartifact sha256: abc')
+    const fil = p.indexOf('`/tmp/c.txt`')
+    assert.ok(blk >= 0 && fil > blk, `${label}：沒有兩者都交付，或順序不是區塊在前`)
+  }
+  const da = r.seen.get('devils-advocate')
+  assert.ok(!da.includes('artifact sha256: abc') && !/Context file/.test(da))
+})
+
+test('#117 contextFile 的 checkpoint：路徑進 dirKey、內容的位元組進 reviewer 與 DA 的 artifact 雜湊；改了內容就不接回', async () => {
+  const home = tmpHome()
+  const ctx = join(home, 'ctx.txt')
+  writeFileSync(ctx, 'context v1\n')
+  const base = (await promptsFor(BASE)).out.stats.checkpoint.dir
+  const r = await promptsFor({ ...BASE, contextFile: ctx })
+  assert.notEqual(r.out.stats.checkpoint.dir, base, 'contextFile 沒有進 dirKey')
+  for (const label of ['review:architecture', 'devils-advocate']) {
+    assert.ok(readerOf(r.seen.get(label)).includes(JSON.stringify(ctx)), `${label} 的 artifact 雜湊沒有涵蓋 contextFile`)
+  }
+  const p = r.seen.get('review:architecture')
+  assert.match(sh(readerOf(p), home).out, /PAI_CHECKPOINT FRESH/)
+  assert.match(sh(recordWith(p, '{"kind":"checked","item":"x"}'), home).out, /^recorded/m)
+  assert.match(sh(readerOf(p), home).out, /PAI_CHECKPOINT RESUME 1 record/)
+  writeFileSync(ctx, 'context v2\n')
+  assert.match(sh(readerOf(p), home).out, /\.prev-1 \(reason: artifact-changed\)/, 'context 檔改了卻接回舊紀錄')
+  rmSync(home, { recursive: true, force: true })
+})
+
+test('#117 沒給 contextFile（含 null、空字串）時 dirKey 與各席次 prompt 逐字不變（現有呼叫端不受影響）', async () => {
+  const args = { ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', contextBlock: 'c' }
+  const a = await promptsFor(args)
+  for (const v of [null, '']) {
+    const b = await promptsFor({ ...args, contextFile: v })
+    assert.equal(b.out.stats.checkpoint.dir, a.out.stats.checkpoint.dir, `contextFile:${JSON.stringify(v)} 換了目錄`)
+    for (const [label, p] of a.seen) {
+      if (label === 'checkpoint-init') continue // init 帶整份 args，多一個鍵就不同
+      assert.equal(b.seen.get(label), p, `${label}：contextFile:${JSON.stringify(v)} 改了 prompt`)
+    }
+  }
+})
+
 // ── runner ── 新案請加在這條線之上；迴圈之後註冊的 test() 不會執行。
 let pass = 0
 let fail = 0
