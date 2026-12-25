@@ -2448,7 +2448,16 @@ if (initResult && !initResult.saved) {
 // #137: an unconfirmed cleanup is a process note too — the review is complete, but temporary files
 // may still be on disk, and the user is the only one who can remove them now.
 if (!scratchResult.cleaned) {
-  processNotes.push({ lens: 'scratch', severity: 'INFO', title: 'scratch: temporary files may remain', file: null, body: neutraliseSentinels(`the scratch-cleanup seat did not confirm that the run's scratch directory was removed (${noteDetail(scratchResult.detail)}). Seats keep their temporary files in ${SCRATCH.display}; if it still exists, delete it with rm -rf (the next ensemble run also removes run directories left untouched for more than a day).`) })
+  const d = scratchResult.detail || ''
+  // The command's own answer decides where the files can be: with an unusable base (UNAVAILABLE) every seat's
+  // setup command refused as well, and LEFT means that this user's `rm -rf` has already been tried.
+  const where = /^\s*PAI_SCRATCH UNAVAILABLE/.test(d)
+    ? "The shared scratch directory is not usable: it is a link, or it belongs to someone else. Seats that needed temporary files used directories of their own from `mktemp -d`; what a seat that was cut off left there has a random name (tmp.*) under the system temp directory, and no later run removes it. Do not delete anything through the path above; look at who owns it."
+    : `Seats keep their temporary files in ${SCRATCH.display}; ` +
+      (/^\s*PAI_SCRATCH LEFT/.test(d)
+        ? '`rm -rf` has just failed on it, so look at who owns what is left (a container run as root, for example) before deleting it.'
+        : 'if it still exists, delete it with rm -rf (the next ensemble run also removes run directories left untouched for more than a day).')
+  processNotes.push({ lens: 'scratch', severity: 'INFO', title: 'scratch: temporary files may remain', file: null, body: neutraliseSentinels(`the scratch-cleanup seat did not confirm that the run's scratch directory was removed (${noteDetail(d)}). ${where}`) })
 }
 
 const merged = mergeDedup([...round1.flatMap((r) => r.findings), ...da.findings, ...integrity, ...processNotes])

@@ -1060,6 +1060,19 @@ test('#137 cleanup 沒確認清掉（回 LEFT、被略過、出錯、亂回）�
   }
 })
 
+test('#137 cleanup 的 INFO 依情形寫對位置與做法：UNAVAILABLE 時席次用的是 mktemp -d，不叫使用者去引擎的目錄 rm -rf；LEFT 時說明 rm -rf 剛失敗過', async () => {
+  const body = async (detail) => (await promptsFor(BASE, (l) => (l === 'scratch-cleanup' ? { cleaned: false, detail } : { findings: [], saved: true }))).out.findings.find((f) => f.lens === 'scratch').body
+  const gone = await body('PAI_SCRATCH UNAVAILABLE /tmp/pai-ensemble-scratch-501')
+  assert.match(gone, /a link, or it belongs to someone else/)
+  assert.match(gone, /`mktemp -d`/, '沒說席次實際用的是哪裡')
+  assert.match(gone, /Do not delete anything through/, '照做會穿過連結刪別處的東西')
+  assert.ok(!/<uid>\/[0-9a-f]{16}/.test(gone) && !/the next ensemble run also removes/.test(gone), `仍指向引擎的目錄，或說下一次 run 會清：${gone}`)
+  const left = await body('PAI_SCRATCH LEFT /tmp/pai-ensemble-scratch-501/ab')
+  assert.match(left, /<uid>\/[0-9a-f]{16}/)
+  assert.match(left, /`rm -rf` has just failed on it/, 'LEFT 是 rm -rf 刪不掉，只叫使用者再跑一次沒有用')
+  assert.ok(!/has just failed/.test(await body('skipped')), '沒跑過命令時不能說 rm 失敗')
+})
+
 test('#137 席次的建立與刪除命令實跑：建在 TMPDIR 底下引擎指定的位置、base 是 0700；超長路徑、連結迴圈、唯讀目錄都刪得掉；重跑建立命令會清空上次留下的', async () => {
   const tmp = scratchTmp()
   try {
