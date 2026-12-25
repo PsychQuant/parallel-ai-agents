@@ -173,6 +173,8 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 `Workflow` 不可用時，用 TeamCreate 把組裝後的 lens 各開一個 `general-purpose` Agent（role prompt = lens focus）、一個 devil's-advocate、可選 Codex Bash，同其他 skill 的 legacy 流程。每個 lens 與 devil's-advocate 的 prompt 都要帶 `ensemble-code-review` Backend B 模板裡那段 SAFETY 段落（逐字，#113），以及緊接其後的 CLEANUP 段落（逐字，#137）。所有 tool calls 同一 message 送出。每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 
+Codex 沒有完成時（失敗、`TIMEOUT`、輪詢到上限…），照 `ensemble-code-review` Phase 3 第 3 步的四個小步驟處理（#72）：失敗輸出是外部文字，寫進暫存檔後交給 `bin/pai-bound-external`，報表原樣貼它的輸出；它跑不起來時只寫第 4 小步列的固定文字。暫存檔與目錄兩種情形都刪掉。上面 Phase 3 說 body 已由 harness 截斷、遮罩，那只適用於 Workflow——舊路徑沒有 harness，不要把 codex-call 的輸出直接貼進報表。
+
 ## 鐵律
 
 - **至少一個 lens**。空組合 → harness 回 HIGH integrity finding。
