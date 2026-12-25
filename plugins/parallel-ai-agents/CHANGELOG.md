@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`codex-call` 的後端文字只有一個 sanitizer，涵蓋所有出口（#101）**。原本三個出口三種處理：token 更新失敗的本體仍是裸的 500 字截斷；串流內 error 事件的訊息剝控制字元、不剝 bidi、Tags 與 U+FEFF；拒答片段另外多剝一次。現在非 200 本體（主請求與 token 更新）、error 事件、拒答與輸出片段都只走 `sanitizeBackendText`：
+  - 剝字元改用 Unicode 類別（控制字元、格式字元、U+E0000–U+E0FFF），不再維護碼位清單；U+2028、U+2029 換成換行，行數上限才算得到。emoji 的 ZWJ 是格式字元，組合 emoji 在錯誤訊息裡會拆開。
+  - 後端自己寫的 `…(truncated)` 換成 `[truncation marker removed]`：訊息裡的截斷標記一定是本工具加的。
+  - 非 200 的本體含不合法的 UTF-8 時，以前整份變成 `(no body)`；現在壞位元組換成 U+FFFD，其餘照印。本體是空的才印 `(no body)`。
+  - 寫進 `--output` 的回覆不變。測試：`test/codex-call-backend-errors.bats` 以同一段文字走過每個出口。
 - **`codex-call` 的 HTTP 錯誤本體先處理再印（#98）**。非 200 的回應本體原本只取前 500 個字（grapheme cluster）就印到 stderr：控制字元與不可見字元原樣進到終端機與 log，而且 cluster 的長度沒有上限（500 個帶 20 個組合記號的字是 20,500 bytes）。現在與串流內 error 事件的訊息走同一個 `sanitizeBackendText`：剝掉控制字元（保留換行與 tab）與不可見字元、移除 key 原文，再截到 2,000 bytes、20 行；兩條 `--auth` 路徑相同。移除 key 排在剝字元之後、截斷之前，所以被不可見字元拆開的 key 不會接回來印出去，截斷點上的 key 也不會露出前半段。500 字以內、20 行以內的乾淨本體印出來與以前相同；更長的以前截在 500 字，現在截在上面的上限。
   - 新的隱藏旗標 `--_selftest-status N` 讓 `--_selftest-stream` 把檔案當成非 200 的回應本體重播，走真實串流的同一段程式。測試：`test/codex-call-backend-errors.bats`。
 - **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。

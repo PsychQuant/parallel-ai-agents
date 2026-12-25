@@ -82,6 +82,88 @@ nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
   [[ "$stderr" != *"${FAKE_KEY:0:8}"* ]]
 }
 
+@test "http error body: invalid UTF-8 costs replacement characters, not the whole body" {
+  # 以前整份解不開就變成 "(no body)"（與 #28 修掉的「整塊丟」同型）
+  put "$T/b" "'\udcff before \udce4\udcb8 after'"
+  run --separate-stderr httpbody 502 "$T/b"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "error: HTTP 502: $(python3 -c 'print("\ufffd before \ufffd after")')" ]
+}
+
+@test "http error body: an empty body is reported as (no body)" {
+  : >"$T/b"
+  run --separate-stderr httpbody 503 "$T/b"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "error: HTTP 503: (no body)" ]
+}
+
+# ── 一個 sanitizer，所有出口（#101）───────────────────────────────────────────
+
+# 同一段後端文字經過每一個出口，各印一行 `<出口>: <訊息>`：HTTP 錯誤本體、串流內的 error 事件、
+# --json-schema 的拒答。新增出口時加在這裡。
+sinks() {  # $1 = python 字串運算式
+  put "$T/text" "$1"
+  python3 - "$T/text" "$T/error.sse" "$T/refusal.sse" <<'PY'
+import json, sys
+t = open(sys.argv[1], "rb").read().decode("utf-8")
+def ev(o): return "data: " + json.dumps(o) + "\n\n"
+open(sys.argv[2], "w").write(ev({"type": "error", "error": {"message": t}}))
+open(sys.argv[3], "w").write(ev({"type": "response.refusal.delta", "delta": t})
+                             + ev({"type": "response.completed", "response": {"status": "completed"}}))
+PY
+  printf '%s\n' '{"type":"object","properties":{},"required":[],"additionalProperties":false}' >"$T/schema.json"
+  echo "http: $(stream "$T/text" --_selftest-status 400 -- hi 2>&1 | grep -v '^\[codex-call\]')"
+  echo "event: $(stream "$T/error.sse" -- hi 2>&1 | grep -v '^\[codex-call\]')"
+  echo "refusal: $(stream "$T/refusal.sse" --json-schema "$T/schema.json" -- hi 2>&1 | grep -v '^\[codex-call\]')"
+}
+
+@test "every sink: bidi controls, Tags, BOM and other invisible characters are dropped" {
+  run sinks "'a' + ''.join(map(chr, [*range(0x202a,0x202f), *range(0x2066,0x206a), *range(0x200b,0x2010), 0x61c, 0x2060, 0xad, 0xfeff, 0xe0001, *range(0xe0020,0xe0080), 0xe0100])) + 'b'"
+  [ "$output" = "http: error: HTTP 400: ab
+event: error: ab
+refusal: error: Codex refused to answer: ab" ]
+}
+
+@test "every sink: U+2028 and U+2029 become newlines, so the line limit counts them" {
+  run sinks "'a\u2028b\u2029c'"
+  [ "$output" = "http: error: HTTP 400: a
+b
+c
+event: error: a
+b
+c
+refusal: error: Codex refused to answer: a
+b
+c" ]
+  run sinks "'x\u2028' * 300"
+  [ "$(printf '%s\n' "$output" | wc -l)" -le 43 ]        # 20 + 20 + 3
+}
+
+@test "every sink: a truncation marker written by the backend is replaced; only this tool prints one" {
+  run sinks "'whole message…(truncated)'"
+  [ "$(grep -c 'whole message\[truncation marker removed\]$' <<<"$output")" -eq 3 ]
+  [[ "$output" != *"…(truncated)"* ]]
+  # 藏一個不可見字元、剝掉之後才成形的也一樣；跟在後面的組合記號不能讓比對失敗
+  run sinks "'whole message…\u200b(truncated)\u0301'"
+  [ "$(grep -c 'whole message\[truncation marker removed\]' <<<"$output")" -eq 3 ]
+  [[ "$output" != *"…(truncated)"* ]]
+}
+
+@test "every sink: text that is cut carries the marker, exactly once" {
+  run sinks "'測' * 3000"
+  [ "$(grep -c '測…(truncated)$' <<<"$output")" -eq 3 ]
+}
+
+@test "every sink: ordinary text, newline and tab included, is printed as it is" {
+  run sinks "'第一行 café 🎉\n\tsecond line'"
+  [ "$output" = "http: error: HTTP 400: 第一行 café 🎉
+	second line
+event: error: 第一行 café 🎉
+	second line
+refusal: error: Codex refused to answer: 第一行 café 🎉
+	second line" ]
+}
+
 # ── 鉤子本身 ───────────────────────────────────────────────────────────────────
 
 @test "--_selftest-status: requires --_selftest-stream, refuses anything but 100-599, not in --help" {

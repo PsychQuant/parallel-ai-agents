@@ -132,9 +132,8 @@ func httpFormPost(url: URL, fields: [String: String], timeout: TimeInterval = 30
 
     if let err = error { throw err }
     guard status == 200, let data = result else {
-        let body = result.flatMap { String(data: $0, encoding: .utf8) } ?? "(no body)"
-        throw NSError(domain: "codex-call", code: status,
-                      userInfo: [NSLocalizedDescriptionKey: "HTTP \(status): \(body.prefix(500))"])
+        throw NSError(domain: "codex-call", code: status, userInfo: [NSLocalizedDescriptionKey:
+            httpErrorMessage(status: status, body: responseBodyText(result), auth: AUTH_CHATGPT)])
     }
     return data
 }
@@ -269,7 +268,14 @@ func errorFieldToken(_ value: Any?) -> String {
     return token.isEmpty ? "none" : token
 }
 
-// The message for a non-200 response. With --auth chatgpt it is exactly what it was before #112.
+// The body of a non-200 response as text. Invalid bytes become U+FFFD instead of costing the whole body (#101).
+func responseBodyText(_ data: Data?) -> String {
+    guard let d = data, !d.isEmpty else { return "(no body)" }
+    return String(decoding: d, as: UTF8.self)
+}
+
+// The message for a non-200 response, from the main request or the token refresh. With --auth chatgpt it is
+// `HTTP <status>: <body>`.
 // With --auth api-key (#112):
 //   - `error.code` and `error.type` are named up front, so a caller can tell a rate limit (retry later)
 //     from a billing stop or a tier the project may not use (retrying does not help) without parsing
@@ -339,19 +345,22 @@ func extractErrorMessage(_ json: [String: Any]) -> String {
     return sanitizeBackendText(raw)
 }
 
-/// Cap and de-fang backend-controlled text before it becomes an error message.
+/// Cap and de-fang backend-controlled text before it becomes part of a message (#25, #98, #101).
 ///
-/// Why this ships with #25 instead of joining #28's deferral pile: before this change the
-/// shape the backend actually emits (`error.message`) matched none of the paths and
-/// collapsed to the constant — the sink was dead in practice. Adding the path is what
-/// makes it live, so the cap belongs to the same change. Every non-200 body goes through
-/// here too since #98 (httpErrorMessage), in place of a bare 500-Character cut.
+/// Every piece of text the backend writes and this tool prints comes through here exactly once, where it
+/// enters a message: the body of a non-200 response (main request and token refresh), the message of an
+/// `error` / `response.failed` event, and the refusal, incomplete reason, terminal status and output
+/// excerpt quoted when a reply is refused. The status line and the worker.log tail of a background run
+/// repeat such messages; they strip and clamp again (stripUnsafeScalars + clampToBudget) but are not a
+/// second entry point. A new sink calls this function — it does not get its own `prefix(…)`.
 ///
-/// C0/DEL/C1 are stripped because this text is written straight to a TTY and also reaches
-/// an agent's context via the Bash tool. Newline and tab are kept for readability — NOT
-/// because they are harmless. They are not: 500 blank lines will scroll the real failure
-/// out of a terminal just as effectively as a CSI erase. What actually bounds that is the
-/// budget below, not the character filter.
+/// In this order, because each step depends on the one before it:
+///   1. strip what a terminal or a reader would not show (stripUnsafeScalars);
+///   2. remove `secret` (#112), the API key — after stripping, so a key split by an invisible character
+///      is not joined back together, and before the clamp, so a key at the cut is not half shown;
+///   3. replace a truncation marker the backend wrote itself, so `…(truncated)` in a message always
+///      means that this tool cut it;
+///   4. clamp.
 ///
 /// The budget is measured in UTF-8 BYTES and LINES, not Characters. `String.count` counts
 /// extended grapheme clusters, which are unbounded in scalar length — a base character
@@ -360,26 +369,34 @@ func extractErrorMessage(_ json: [String: Any]) -> String {
 /// as 1,500 bytes and 500 clusters of 20 combining marks passed as 20,500 bytes, both
 /// with no truncation marker. Bytes and lines are what a TTY and a token budget actually
 /// spend, so those are what we cap (#25 R6).
-///
-/// Remaining sanitization gaps — U+2028/U+2029, the `body.prefix(500)` of a failed token
-/// refresh, and the forgeable in-band marker — are tracked in #101. They need one coherent
-/// pass over every backend-text sink, not a fourth piecemeal edit here.
-///
-/// `secret` (#112): an API key to take out of the text. It is removed after the stripping, so a key
-/// split by an invisible character is not joined back together, and before the clamp, so a key at the
-/// cut is not half shown.
 func sanitizeBackendText(_ raw: String, secret: String? = nil, maxBytes: Int = 2000, maxLines: Int = 20) -> String {
-    var stripped = String(String.UnicodeScalarView(raw.unicodeScalars.filter { s in
-        if s.value == 0x0A || s.value == 0x09 { return true }          // keep \n, \t
-        if s.value < 0x20 || s.value == 0x7F { return false }           // C0 + DEL
-        if s.value >= 0x80 && s.value <= 0x9F { return false }          // C1
-        return true
-    }))
-    stripped = stripInvisibleUnicode(stripped)
-    if let key = secret, !key.isEmpty {
-        stripped = stripped.replacingOccurrences(of: key, with: "[api key removed]", options: .literal)
+    // `.literal`: the default search respects grapheme clusters, so a combining mark after the needle hides it.
+    var s = stripUnsafeScalars(raw)
+    if let key = secret, !key.isEmpty { s = s.replacingOccurrences(of: key, with: "[api key removed]", options: .literal) }
+    s = s.replacingOccurrences(of: TRUNCATION_MARKER, with: "[truncation marker removed]", options: .literal)
+    return clampToBudget(s, maxBytes: maxBytes, maxLines: maxLines)
+}
+
+let TRUNCATION_MARKER = "…(truncated)"
+
+/// Drop every scalar that does not show up as text. By Unicode category, not by a list of code points:
+///   control (C0, DEL, C1) — dropped, except newline and tab, which are kept for readability; what bounds
+///     a flood of newlines is the line budget, not this filter;
+///   format — bidi embeddings, overrides and isolates, zero-width characters, U+FEFF, language tags;
+///   line and paragraph separator (U+2028, U+2029) — become a newline, so the line budget counts them;
+///   plane 14 (U+E0000–U+E0FFF) — the Tags block and the supplementary variation selectors, which are
+///     ignored when displayed and can carry hidden text.
+func stripUnsafeScalars(_ s: String) -> String {
+    var out = String.UnicodeScalarView()
+    for u in s.unicodeScalars {
+        switch u.properties.generalCategory {
+        case .control: if u == "\n" || u == "\t" { out.append(u) }
+        case .format: break
+        case .lineSeparator, .paragraphSeparator: out.append("\n")
+        default: if !(0xE0000...0xE0FFF).contains(u.value) { out.append(u) }
+        }
     }
-    return clampToBudget(stripped, maxBytes: maxBytes, maxLines: maxLines)
+    return String(out)
 }
 
 /// Byte + line budget. Truncates on whichever limit is hit first.
@@ -398,7 +415,7 @@ func clampToBudget(_ s: String, maxBytes: Int = 2000, maxLines: Int = 20) -> Str
         out.append(scalar)
         bytes += w
     }
-    return clipped ? String(out) + "…(truncated)" : String(out)
+    return clipped ? String(out) + TRUNCATION_MARKER : String(out)
 }
 
 // MARK: - SSE streaming
@@ -502,9 +519,8 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         // to firstBytes and never into the buffer, so no test can tell this condition apart from its absence.
         if statusCode == 200 && error == nil { finishStream() }
         if statusCode != 200 {
-            let body = firstBytes.flatMap { String(data: $0, encoding: .utf8) } ?? "(no body)"
-            streamError = NSError(domain: "codex-call", code: statusCode,
-                                  userInfo: [NSLocalizedDescriptionKey: httpErrorMessage(status: statusCode, body: body, auth: auth, secret: secret)])
+            streamError = NSError(domain: "codex-call", code: statusCode, userInfo: [NSLocalizedDescriptionKey:
+                httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth, secret: secret)])
         } else if let err = error, streamError == nil {
             streamError = err
         }
@@ -1207,24 +1223,10 @@ func killHolderConverged(_ dir: String) -> Bool {
     return lockReleasedForSure(dir)
 }
 
-/// Codex R4 #14: "tail" must be a tail — clampToBudget keeps the HEAD. Bounded read from the
-/// end of the file, last `maxLines` lines, sanitized, then clamped.
-/// R5-S10: bidi overrides, Tags-block and BOM survive sanitizeBackendText (which the byte-
-/// identical synchronous path owns and must not change). The background tail strips them too.
-func stripInvisibleUnicode(_ s: String) -> String {
-    var out = String.UnicodeScalarView()
-    for u in s.unicodeScalars {
-        let v = u.value
-        let drop = (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v)
-            || v == 0xFEFF || (0xE0000...0xE007F).contains(v)
-        if !drop { out.append(u) }
-    }
-    return String(out)
-}
-
 /// Codex R4 #14 / R5-S5: a bounded, non-following read of the END of a regular file. The same
 /// integrity discipline as the lock file: O_NOFOLLOW, S_ISREG, O_NONBLOCK — a FIFO or a symlink
-/// to a device planted at <run>/worker.log must not hang or flood --poll (measured).
+/// to a device planted at <run>/worker.log must not hang or flood --poll (measured). "tail" must be
+/// a tail — clampToBudget keeps the HEAD — so the last `maxLines` lines are cut out before it runs.
 func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { return "" }
@@ -1243,7 +1245,7 @@ func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     if joined.utf8.count > maxBytes {   // Codex R5: a tail keeps the END — drop leading bytes, not trailing ones
         joined = String(decoding: Array(joined.utf8).suffix(maxBytes), as: UTF8.self)
     }
-    return clampToBudget(stripInvisibleUnicode(sanitizeBackendText(joined)), maxBytes: maxBytes, maxLines: maxLines)
+    return clampToBudget(stripUnsafeScalars(joined), maxBytes: maxBytes, maxLines: maxLines)
 }
 
 /// #112: the worker's own `usage …` line, for --poll to repeat when it reports DONE. Only a line of
@@ -1267,7 +1269,7 @@ func usageLineFromWorkerLog(_ dir: String) -> String? {
 /// and surface as NSURLErrorDomain/-1001 — so `e.code == 408` was unreachable on the main
 /// timeout path and --max-time expiry was reported as "FAILED -1001" (logic lens, measured).
 func statusToken(for e: NSError) -> String {
-    let msg = clampToBudget(sanitizeBackendText(e.localizedDescription), maxBytes: 300, maxLines: 3)
+    let msg = clampToBudget(stripUnsafeScalars(e.localizedDescription), maxBytes: 300, maxLines: 3)
     let isTimeout = (e.domain == "codex-call" && e.code == 408)
         || (e.domain == NSURLErrorDomain && e.code == NSURLErrorTimedOut)
     return isTimeout ? "TIMEOUT \(msg)" : "\(e.code) \(msg)"

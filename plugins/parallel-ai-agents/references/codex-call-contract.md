@@ -33,12 +33,12 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   `name` 固定、`strict` 固定開啟，沒有關閉的旗標（非 strict 只是提示，等於沒鎖）。送出前驗證，任一項不符
   exit `1`、**在讀 auth 之前**、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄；不是合法 JSON（含空檔與尾逗號——
   Foundation 的 `JSONSerialization` 接受尾逗號，原文又是原樣送出，所以另外掃描字串外的尾逗號）；頂層不是 object（陣列或純量）；旗標給了兩次。schema 是否符合 strict 模式的規則由後端判定，錯誤經既有的
-  HTTP 錯誤路徑轉出（上限見下面 `--auth` 的「非 200 的訊息」；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
+  HTTP 錯誤路徑轉出（上限見下面「後端文字怎麼印」；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
   回覆端**只接受狀態為 `completed` 的回覆**：拒答（`response.refusal.delta`）、狀態 `incomplete`、沒收到完成事件
   或其他狀態、輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、**不寫檔**。`response.completed` 的
   `status` 欄位缺少或不是字串時，依事件類型視為 completed（`response.incomplete` 同理視為 incomplete）。
   重複的 key（例如兩個同名 property）在 JSON 語法上合法，本地不擋；以哪一個為準由後端決定。訊息引用的拒答原文、reason 與輸出
-  片段經 `sanitizeBackendText`、`stripInvisibleUnicode`、`clampToBudget`，與背景模式的 status 行同一套。
+  片段照下面「後端文字怎麼印」處理。
   「不寫檔」指本次不寫；`--output` 若已有舊檔，本工具不去刪它，與其他失敗路徑一致。
   **分幀（#28，2.25.1 起）**：收到的位元組先累積，以位元組 `\n\n` 切事件，只解碼完整的事件。chunk 切在多位元組字
   中間不再丟資料；最後一個沒有結尾空行的事件，在正常結束（200、沒有傳輸錯誤、尚未記錄錯誤）時也會處理。
@@ -73,13 +73,21 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   - 旗標的值不是 `chatgpt` 或 `api-key` → exit `1`，**訊息不重印那個值**（誤把 key 貼在這裡時不會被印出來）。
     旗標給了兩次 → exit `1`。與 `--poll`／`--abort`／`--force-reap` 並用 → exit `1`。
   - **非 200 的訊息（只有 `api-key` 這條路不同）**：開頭是 `HTTP <status> (error.code=<code> error.type=<type>): `，
-    後面接回應本體（處理與上限見下一條）；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
+    後面接回應本體；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
     沒有就是 `none`。呼叫端靠這兩個欄位分辨速率限制、計費停用、tier 不被允許。HTTP 401 的開頭是
     `HTTP 401: the API key was rejected (error.code=… error.type=…) — …`，不提 ChatGPT 登入的修法。回應本體若含有
     key 的原文，該段換成 `[api key removed]`。`chatgpt` 這條路的訊息是 `HTTP <status>: <本體>`。
-  - **回應本體怎麼印（#98；兩條路相同）**：與串流內 error 事件的訊息同一套處理：剝掉控制字元（換行與 tab 保留）
-    與不可見字元，移除 key 原文，最後截到 2,000 bytes、20 行（先到者為準），截過的結尾是 `…(truncated)`。
-    以前只取前 500 個字（grapheme cluster），不剝任何字元，cluster 的長度也沒有上限。
+- **後端文字怎麼印（#98、#101）**：後端寫的、會出現在訊息裡的文字——非 200 的回應本體（主請求與 token 更新）、
+  串流內 `error`／`response.failed` 事件的訊息、以及拒收回覆時引用的拒答原文、未完成的 reason、終止狀態與輸出片段——
+  都經過同一個 `sanitizeBackendText`，依序：
+  (1) 剝掉看不見的字元，依 Unicode 類別判斷：控制字元（換行與 tab 保留）、格式字元（bidi、零寬、U+FEFF 等）、
+  U+E0000–U+E0FFF（Tags 與補充的變體選擇符）；U+2028、U+2029 換成換行；
+  (2) `--auth api-key` 的非 200 本體移除 key 原文；
+  (3) 後端自己寫的 `…(truncated)` 換成 `[truncation marker removed]`，所以訊息裡的 `…(truncated)` 一定是本工具截的；
+  (4) 截到上限，先到者為準：非 200 本體與 error 事件是 2,000 bytes、20 行，引用片段更短；截過的結尾是 `…(truncated)`。
+  回應本體含不合法的 UTF-8 時，壞位元組換成 U+FFFD；空的本體印 `(no body)`。
+  背景模式的 status 行與 `worker.log` 尾段轉述這些訊息時，再剝一次、再截一次（status 行 300 bytes、3 行）。
+  寫進 `--output` 的回覆不經過這裡，原樣寫出。
 - **用量行（#112；兩條路都印）**：回覆結束後、檢查輸出之前，stderr 多一行
   `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件
   （`response.completed`／`response.incomplete`）的 `response.usage`：`input_tokens`、`input_tokens_details.cached_tokens`、
