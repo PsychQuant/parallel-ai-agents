@@ -802,6 +802,13 @@ class ValidateTest(unittest.TestCase):
         self.fx.write_lenses('key,focus,needsSrt,override\nsecurity,"撞名",,\n')
         self.assertRed(contains="撞名")
 
+    def test_collision_behind_a_bom_in_the_middle_of_the_file_is_error(self):
+        """把帶 BOM 的檔接在另一份後面，BOM 會留在中間那一列的 key 前面；解析器會去掉它，所以這就是撞名。"""
+        self.fx.write_lenses('key,focus\nok-one,"f"\n \ufeffsecurity,"撞名"\n')
+        self.assertRed(contains="撞名")
+        self.fx.write_lenses('key,focus\nok-one,"f"\n\ufeff,"沒有 key"\n')
+        self.assertRed(contains="缺 key 或 focus")
+
     def test_collision_with_override_passes_but_warns(self):
         self.fx.write_lenses('key,focus,needsSrt,override\nsecurity,"刻意取代",,true\n')
         out = self.assertGreen(msg="標了 override")

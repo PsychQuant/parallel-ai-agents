@@ -197,6 +197,9 @@ lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集�
 本次審閱不含原本的 <key> 檢查`。`<_layer>` 取**該 key 最後一筆** `overridden` 條目的 `_layer` ——
 pack 與 user 都 override 同一條 built-in 時會有兩筆（第二筆的 `overrodeFrom` 是 `custom`），實際在跑的是
 最後蓋上去的那一層（通常是 user），不是 `overrodeFrom === "builtin"` 的那一筆（pack）。
+**唯一的例外**（#41）：那最後一筆配對到的個人 lens，正是 `warnings` 的「提示：」說「已收錄」於**內建清單（層 ①）**的
+那一條（提示寫了「的第 <n> 條」就要是那一條）—— 它的內容和 built-in 相同，檢查沒有少，不印這行警告。
+提示說收錄在公共包的不算例外：那是 pack 先換掉了 built-in，原本的檢查確實不在，照印。
 那個 key 若被上限切掉，改印成上面的 ✂ 警告。`fidelity`／`completeness`／`attribution` 是本 skill 的核心，
 被換掉而只在 provenance 行留一個 `⊕`，讀報表的人不會發現。
 

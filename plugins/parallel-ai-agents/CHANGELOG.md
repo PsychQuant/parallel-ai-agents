@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sentinel：lens 就是給 reviewer 的指令，包成資料會讓 reviewer 收到互相矛盾的要求。engine 的 prompt 沒有改動。
   `plugins/pai-lenses/README.md` 寫明決定、理由、審 lens PR 的人要逐字讀哪些欄位，以及擋不住什麼（審查漏看、
   沒有經過本 repo PR 的 lens、守規矩但沒用的 lens）；`references/lens-layers.md` 與 `ensemble-minutes-review` 原本寫
-  「追蹤於 #36」的地方改成這個決定。新增兩條 node 測試：lens 文字逐字在第一行、沒有 sentinel；三份文件不再說待決。
+  「追蹤於 #36」的地方改成這個決定。兩份文件也寫明 `needsSrt` 只決定 prompt 要不要叫 reviewer 逐段對照逐字稿，不是能不能
+  讀到的界線：`minutes`／`lecture` 的每一條 lens 都看得到逐字稿的路徑。新增三條 node 測試：lens 文字逐字在第一行、沒有
+  sentinel；三份文件不再說待決；沒標 `needsSrt` 的 lens 也收到逐字稿路徑，文件照實寫。
 - **CI 的 `actions/checkout` 釘到完整 commit SHA**（`# v4.4.0` 註解保留版號），並在三個 job 都設
   `persist-credentials: false`（#58）。tag 可被重新指向而安靜換掉 checkout 的程式碼；預設留在
   `.git/config` 的 `GITHUB_TOKEN` 會被之後每個跑 PR 程式碼的 step 讀到。三個 job checkout 之後都沒有
@@ -71,16 +73,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **個人 lens 和內建或已安裝的 `pai-lenses` 撞名時，報表會提示（#41）**。`~/.claude/pai-lenses/<profile>.csv` 裡的一條 lens
+- **個人 lens 和內建或已安裝的 `pai-lenses` 撞名或內容相同時，報表會提示（#41）**。`~/.claude/pai-lenses/<profile>.csv` 裡的一條 lens
   被公共層收錄之後，本機那條會安靜地被忽略，看起來還在生效。`bin/pai-collect-lens-layers` 現在多產生兩種提示，放在原本的
   `warnings`，五個 skill 都逐條照印：
-  - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）；
-  - 內容不同、沒標 `override`：「沒生效，要取代請標 override」。
+  - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）。收錄時改了 key 也算：這時兩條都會派、同一份清單審兩次，
+    提示寫出公共層那條的名字；
+  - 同名、內容不同、沒標 `override`：「沒生效，要取代請標 override」。
   - 只提示，不刪、不改任何檔案，`lenses`／`layers` 的輸出不變。「內容相同」比 `focus` 與 `needsSrt`，比的是 CSV 解析後的值
     （引號、欄位順序、BOM、CRLF、頭尾空白不算差異），其餘逐字比；比的對象是沒有這條個人 lens 時實際在跑的那一條。
     完整規則見 `references/lens-layers.md` §5。
+  - 同一個檔裡有好幾條同名的，提示寫出是第幾條。提示裡的 key 壓成一行、看不見的控制與格式字元換成 `�`、截到 80 字元
+    （五個 skill 會把提示原文印進報表）；`lenses` 裡的 key 不動。
+  - collector 不知道 `--include` 與 `disableLenses`：`ensemble-compose` 與 `ensemble-academic-review` 的報表段對這兩種情形
+    不印提示，改寫明原因。`ensemble-minutes-review` 對內容和內建相同的 `override` 不再印「不含原本的檢查」。
+  - `bin/pai-parse-lens-csv` 去掉 `key`／`focus` 頭尾的 U+FEFF，和 harness 的 `trim()` 一致。帶 BOM 的檔接在另一份後面時，
+    BOM 會留在中間某一列的 key 前面：harness 判為撞名而忽略，collector 卻當成新的 lens。
   - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。
-  - 測試：bats 11 條；node 1 條，逐一放一條個人 lens，拿 collector 的提示對 harness 實際的疊加結果。
+  - 測試：`pai-collect-lens-layers.bats` 16 條、`pai-parse-lens-csv.bats` 1 條；node 2 條：逐一放一條個人 lens，拿 collector
+    的提示對 harness 實際的疊加結果，以及報表段的三個例外。
 - **每天檢查 `codex-call` 有沒有包含官方 Codex 的協定（#123）**。`codex-call` 直接講後端的協定，官方 client 加了欄位或事件時，之前沒有任何東西會發現。新的 `test/codex-protocol-conformance.py` 從 `openai/codex` 的原始碼抽出請求欄位、串流事件、token 更新的欄位與內容格式、service tier 的線路值，與 `bin/codex-call` 的同樣四份清單做集合比對；官方預設的 WebSocket 那條路多出來的項目另列為 `ws-request:`、`ws-event:`。`openai/codex-plugin-cc` 用的 app-server 名稱先經對照表翻成同一組名稱再比。
   - **排程**：`.github/workflows/codex-protocol.yml` 每天跑一次，每個版本的官方檔案只下載一次。開著的報告裡還沒有的差異開成一張 issue，逐項列出官方位置與 `codex-call` 位置，開完就鎖定，別人不能留言。官方的寫法抽取程式看不懂時 job 變紅，不會略過它、當成沒有差異。
   - **`/idd-all --review`**：在新開的 issue 上自動跑、停在 verified，跑在 macOS runner 上。預設關閉，需要維護者設一個人的 personal access token、Claude 的憑證與 repository variable；步驟與風險在 `test/README.md`。
@@ -282,6 +292,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     同一個 PR 新增 pack 時則拿主 plugin 的版本來比、誤紅。
   - 含 NUL、過長，或指向 symlink 迴圈的字串 `source` 不再讓整道閘門中途停下；訊息在每一版 Python 上都說「無法解析」與原因
     （3.14 的 `is_file()` 對這些錯誤一律回 False，只靠它會變成「該處沒有 plugin.json」）。
+  - key 前面帶 BOM（把帶 BOM 的檔接在另一份後面）時也看得出撞名；解析器會去掉它，那條 lens 原本不會派出，檢查卻打勾。
   - 取代的 built-in lens 標了 `needsSrt`、pack 這條沒標時印警告：它的 reviewer 不會收到「對照逐字稿」的指示，審閱照樣 PASS。
   - 「skill 沒接 collector」的警告改成只認命令那一行。派發模板的佔位符也寫著 `pai-collect-lens-layers`，原本把呼叫刪掉也不會警告。
 - **lens 的 key 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源：
@@ -292,7 +303,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
   沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
-- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 858 個。858 個都確認對得到程式碼，新加的
+- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 859 個。859 個都確認對得到程式碼，新加的
   以相關測試逐一確認被抓到；`mutation-cache.json` 仍是併入之前量的，下一次全輪會重跑鍵對不上的那些。
 - **`codex-call --json-schema` 的後續強化（#94）**：
   - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done` 與 `response.output_item.done` 裡的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
@@ -1185,7 +1196,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 60 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 11 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
+  本檔現為 65 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 16 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

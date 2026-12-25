@@ -43,7 +43,7 @@ built-in lens 的真源是 `plugins/parallel-ai-agents/workflows/ensemble-workfl
 
 順序即優先序。撞名時**預設 first-wins**（先到的勝），只有標了 `override` 的才取代。
 
-你自己的 lens 被公共層收錄之後，本機那一條不會自動消失。報表會提示「已收錄，本機可刪」；內容不同又沒標 `override` 時
+你自己的 lens 被公共層收錄之後，本機那一條不會自動消失。報表會提示「已收錄，本機可刪」（收錄時改了名字也會提示）；內容不同又沒標 `override` 時
 提示「沒生效，要取代請標 override」。比對規則見 `lens-layers.md` §5（#41）。
 
 ## CSV 格式
@@ -60,7 +60,7 @@ security,"（取代內建的 security lens）……",,true
 |---|---|---|
 | `key` | ✅ | lens 識別名。與其他層同名時觸發撞名判定 |
 | `focus` | ✅ | 該 reviewer 的檢查清單。**含逗號要 quote** —— 這是長 prose，不是短標籤 |
-| `needsSrt` | — | truthy 時這條 lens 的 prompt 會帶上逐字稿路徑（`lecture`、`minutes` 用）。要對照逐字稿的 lens 漏標，就拿不到那個路徑 |
+| `needsSrt` | — | truthy 時這條 lens 的 prompt 會叫它逐段對照逐字稿，並附上路徑（`lecture`、`minutes` 用）。要對照逐字稿的 lens 漏標，就沒有人叫它去對照 |
 | `override` | — | truthy 時**取代**同 key 的既有 lens |
 
 truthy 判準：`1` / `true` / `yes`（不分大小寫）。空白或省略 = false。
@@ -180,7 +180,7 @@ plugin 程式碼，信任邊界就在 PR 審查。`key` 與 `focus` 照舊逐字
 |---|---|
 | `focus` 全文，讀到收尾的引號為止 | 引號內可以換行，一條 lens 在 diff 裡可能很長或跨很多行。對照上表四類 |
 | `key` | 它也逐字進 prompt 第一行。應該是一個短名，不是句子 |
-| `needsSrt` | 標了的 lens 會拿到逐字稿的路徑，裡面可能有第三方的原話 |
+| `needsSrt` | 只決定 prompt 要不要叫這條 lens 逐段對照逐字稿，**不是能不能讀到的界線**：`minutes` 與 `lecture` 的每一條 lens，標不標都看得到逐字稿的路徑（存檔預設開啟，路徑就在 context 的第一行），裡面可能有第三方的原話。所以 `minutes.csv` 與 `lecture.csv` 的每一條都要當成讀得到逐字稿來審 |
 | `override` | 標了就會讓一條既有的 lens 從所有人的審閱裡消失。把被取代的那條找出來對照，理由要寫在 PR 描述 |
 | 看不見的字元（零寬、雙向控制字元）| CI 不檢查，diff 畫面上不一定看得出來。用會顯示它們的編輯器打開檔案 |
 

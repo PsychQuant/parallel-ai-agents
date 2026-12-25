@@ -19,7 +19,7 @@ harness 讀不到」的那兩層，結果由 skill 併進 `args.customLenses`。
 
 CSV 解析一律委派 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats 覆蓋的單一真相源）。
 
-`warnings` 除了各層損壞的警告，還有個人 lens（層 ③）與公共層（內建清單、已安裝的 pack）撞名時的提示
+`warnings` 除了各層損壞的警告，還有個人 lens（層 ③）與公共層（內建清單、已安裝的 pack）撞名或內容相同時的提示
 （#41，見 `public_layer_hints`）：以「提示：」開頭，只供報表照印；`lenses`／`layers` 不因此改變，也不動任何檔案。
 
 status 語意（對應 spec D5「缺席與損壞分開處理」）：
@@ -65,6 +65,7 @@ import re
 import stat
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 PACK_PLUGIN = "pai-lenses"
@@ -107,6 +108,7 @@ PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 # 64 遠高於任何 PROFILES key，也遠低於任何檔案系統的上限。
 PROFILE_MAX_LEN = 64
 ORPHAN_MARKER = ".orphaned_at"
+KEY_SHOWN = 80      # 提示裡顯示的 key 的長度上限（shown_key）
 # `ambiguous` 補救文字的收斂條件補充（#78）：不必真的只剩一份，剩下的幾份內容相同就會直接載入。
 SAME_OK = "（或剩下的幾份 `lenses/` 逐檔相同 —— 那時不必再移除，會直接載入）"
 ELSEWHERE = ("uninstall 說那一份不在這個 scope 時，它是別的專案裝的：到那個專案的目錄加 `--scope project`（或 `local`）"
@@ -397,30 +399,60 @@ def lens_content(lens):
     return content
 
 
+def shown_key(key):
+    """提示裡顯示的 key（#41）。key 是 CSV 裡的任意文字、可能來自別人的 pack，而五個 skill 會把提示原文印進報表：
+    壓成一行，看不見的控制與格式字元（ESC、雙向、零寬）換成 �（換掉而不是去掉，才不會看起來像另一個 key），
+    截到 KEY_SHOWN 字元。只影響提示，`lenses` 裡的 key 不動。"""
+    line = "".join("�" if unicodedata.category(c) in ("Cc", "Cf") and not c.isspace() else c for c in key)
+    line = " ".join(line.split())
+    return line if len(line) <= KEY_SHOWN else line[:KEY_SHOWN] + "…"
+
+
 def public_layer_hints(builtin, lenses, pack_version, user_csv):
-    """個人 lens 與公共層撞名時的提示（#41）。只產生文字，不改 `lenses`。
+    """個人 lens 與公共層撞名、或名字不同但內容相同時的提示（#41）。只產生文字，不改 `lenses`。
 
     比對的對象是**沒有這條個人 lens 時實際在跑的那一條**，所以照 harness 的規則疊一遍（先到的勝，
     標 `override` 的取代；`workflows/ensemble-workflow.js` 的 lensProvenance 迴圈，node 測試對兩邊的結果）：
-      - 內容相同 → 刪掉本機這條，跑的 lens 不變（標了 `override` 也一樣）；
-      - 內容不同、沒標 `override` → 它被忽略，一個 agent 都不會派。
+      - 同名、內容相同 → 刪掉本機這條，跑的 lens 不變（標了 `override` 也一樣）；
+      - 同名、內容不同、沒標 `override` → 它被忽略，一個 agent 都不會派；
+      - 名字不同、內容和一條在跑的公共 lens 相同 → 同一份清單會派兩次，刪掉本機這條，公共層那條照跑。
+        收錄時改了 key 就是這一種。疊完才比：公共層那條若被同一個個人檔取代，就沒有第二份在跑。
     佔著這個 key 的是同一個檔案前面的個人 lens 時不提示：那不是公共層收錄了它。"""
     where = {"builtin": "內建清單（層 ①）", "pack": f"已安裝的公共包（{PACK_PLUGIN} {pack_version}）"}
-    hints, running = [], {}
-    for lens in [dict(l, _layer="builtin") for l in builtin] + lenses:
-        key, content = lens["key"], lens_content(lens)
+    user_keys = [l["key"] for l in lenses if l["_layer"] == "user"]
+    before_user = len(builtin) + len(lenses) - len(user_keys)      # 陣列順序：內建、pack、個人
+
+    def in_file(key, n):
+        # 同檔有好幾條同名的：只寫檔名會讓人連正在生效的那一條也刪掉
+        nth = f" 的第 {n} 條，同檔還有同名的，只指這一條" if user_keys.count(key) > 1 else ""
+        return f"（{user_csv}{nth}）"
+
+    hints, running, added = [], {}, []
+    for i, lens in enumerate([dict(l, _layer="builtin") for l in builtin] + lenses):
+        key, content, n = lens["key"], lens_content(lens), i - before_user + 1
         if key in running:
             layer, current = running[key]
             if lens["_layer"] == "user" and layer != "user":
                 if content == current:
-                    hints.append(f"提示：個人 lens「{key}」已收錄，本機可刪 —— {where[layer]}已有同名、內容相同的 lens，"
-                                 f"刪掉後跑的 lens 不變（{user_csv}）。")
-                elif not lens.get("override"):
-                    hints.append(f"提示：個人 lens「{key}」沒生效，要取代請標 override —— {where[layer]}已有同名、"
-                                 f"內容不同的 lens，本機這一條被忽略；想兩條都跑就換一個 key（{user_csv}）。")
+                    hints.append(f"提示：個人 lens「{shown_key(key)}」已收錄，本機可刪 —— {where[layer]}已有同名、"
+                                 f"內容相同的 lens，刪掉後跑的 lens 不變{in_file(key, n)}。")
+                    continue        # 標了 override 也一樣：在跑的還是公共層那份內容
+                if not lens.get("override"):
+                    hints.append(f"提示：個人 lens「{shown_key(key)}」沒生效，要取代請標 override —— {where[layer]}已有同名、"
+                                 f"內容不同的 lens，本機這一條被忽略；想兩條都跑就換一個 key{in_file(key, n)}。")
             if not lens.get("override"):
                 continue
+        elif lens["_layer"] == "user":
+            added.append((key, content, n))
         running[key] = (lens["_layer"], content)
+    for key, content, n in added:
+        if running[key][1] != content:
+            continue                # 被同檔後面標 override 的同名 lens 取代，沒在跑
+        for twin, (layer, current) in running.items():
+            if layer != "user" and current == content:
+                hints.append(f"提示：個人 lens「{shown_key(key)}」已收錄，本機可刪 —— {where[layer]}已有內容相同、"
+                             f"名字不同的 lens「{shown_key(twin)}」，刪掉後那一條照跑，不會同一份清單派兩次{in_file(key, n)}。")
+                break
     return hints
 
 
@@ -499,7 +531,7 @@ def main():
         "status": user_status,
     })
 
-    # ── 個人 lens 與公共層撞名的提示（#41）──
+    # ── 個人 lens 與公共層撞名或內容相同的提示（#41）──
     if user_status == "ok":
         try:
             builtin = builtin_lenses(profile)

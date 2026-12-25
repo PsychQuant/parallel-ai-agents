@@ -39,6 +39,8 @@ SEMVER = re.compile(
     r"(?:\+(?P<build>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 TRUTHY = ("1", "true", "yes")
 FALSY = ("", "0", "false", "no")
+# `bin/pai-parse-lens-csv` 從 key／focus 頭尾去掉的字元（同名常數）：str.strip() 會去掉的，加上 U+FEFF
+_BLANK = "".join(c for c in map(chr, range(0x3001)) if c.isspace()) + "\ufeff"
 KNOWN_COLS = ("key", "focus", "needsSrt", "override")
 # 封閉列舉，不是判準：只略過這些已知的 OS 產物（#33 verify R9）。
 OS_ARTIFACTS = (".DS_Store", ".gitkeep", ".gitignore", "Thumbs.db")
@@ -1517,6 +1519,9 @@ def check_csvs(root, errs, files):
                         "多出來的值會被丟棄。最常見原因是 focus 裡的逗號沒有用雙引號包起來，"
                         "那會讓 focus 被截斷、後面的欄位整個錯位")
             continue
+        for r in rows:      # 先照解析器去頭尾再檢查：key 前面的 BOM 會讓撞名看不出來，那條 lens 卻一個 agent 都不會派
+            for col in ("key", "focus"):
+                r[col] = (r.get(col) or "").strip(_BLANK)
         # #33 verify R5：先前這裡對「任一欄是 None」（列比 header 短）一律 error —— 那是
         # **假陽性，而且擋掉的正是本 PR 想鋪的貢獻路徑**。`perf,"a, b, c"` 這種省略尾端
         # 可選欄的寫法：pack README 明文允許（「空白**或省略** = false」）、生產端

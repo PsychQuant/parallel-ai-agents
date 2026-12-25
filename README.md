@@ -57,7 +57,7 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 
 層 ②③ 由各 skill 呼叫 `bin/pai-collect-lens-layers` 蒐集後送進 harness，因此只在**有接 collector** 的 skill 生效：四支 `ensemble-*-review`（code / academic / lecture / minutes），以及帶 `--base <profile>` 的 `/ensemble-compose`（`general` / `custom` 沒有專屬 skill，只走這條）；且僅限 `Workflow` backend。四支 review skill 的 SKILL.md 接線（派發段有 collector 呼叫、派發模板帶 `customLenses` 且 `profile` 是自己的、報表段指示印 provenance 行）由 [`test/skill-lens-wiring.bats`](plugins/parallel-ai-agents/test/skill-lens-wiring.bats) 做結構檢查；`/ensemble-compose` 的接線與「只在 `Workflow` backend 生效」這兩點**沒有**機器閘門。
 
-撞名時預設 first-wins，CSV 標了 `override` 才取代；層 ③ 的 lens 與前兩層撞名時，報表會提示它可以刪，還是沒生效。寫在層 ③ 的 lens 想送回層 ②，用 `/ensemble-contribute-lenses` 備好分支，再自己推送、開 PR。完整契約見
+撞名時預設 first-wins，CSV 標了 `override` 才取代；層 ③ 的 lens 與前兩層撞名或內容相同時，報表會提示它可以刪，還是沒生效。寫在層 ③ 的 lens 想送回層 ②，用 `/ensemble-contribute-lenses` 備好分支，再自己推送、開 PR。完整契約見
 [`references/lens-layers.md`](plugins/parallel-ai-agents/references/lens-layers.md)。
 
 ## 為什麼
