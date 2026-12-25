@@ -318,6 +318,22 @@ test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯
   }
 })
 
+test('#124＋#137 agent() 當場 throw（不是回傳 rejected promise）時結果相同：其他席次的 finding 還在，run 不中斷', async () => {
+  // runtime 的 parallel 會把 thunk 的 throw 變成 null；在 script 本體直接呼叫的兩處沒有這一層
+  const par = async (thunks) => Promise.all(thunks.map((t) => new Promise((ok) => ok(t())).catch(() => null)))
+  const found = { findings: [{ severity: 'LOW', title: 'kept', file: null, body: 'b' }], saved: true, cleaned: true }
+  for (const label of ['checkpoint-init', 'review:security', 'codex', 'devils-advocate', 'scratch-cleanup']) {
+    for (const message of ['boom', 'Workflow token budget exceeded (500000)']) {
+      const run = (agent) => rawRun({ agent, parallel: par, pipeline, phase: noop, log: noop, args: { profile: 'code', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' } })
+      const sync = await run((_p, o) => { if (o.label === label) throw new Error(message); return Promise.resolve(found) })
+      const rejected = await run(async (_p, o) => { if (o.label === label) throw new Error(message); return found })
+      assert.ok(sync.findings.some((f) => f.title === 'kept'), `${label}（${message}）：其他席次的 finding 不見了`)
+      const gist = (o) => [o.verdict, o.stats.retriedSeats, o.findings.map((f) => [f.severity, f.lens, f.title])]
+      assert.deepEqual(gist(sync), gist(rejected), `${label}（${message}）：當場 throw 與 reject 的結果不同`)
+    }
+  }
+})
+
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
   const seen = []
   let failed = false

@@ -2271,16 +2271,19 @@ if (replicas < requested) {
 // checkpoint-init and scratch-cleanup (their failure is only an INFO note).
 const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your (?:\w+ )?limit|cancell?ed|\babort|interrupt/i
 const retriedSeats = []
+// async: whether agent() throws or rejects when the budget is spent is not documented. The devil's-advocate and
+// scratch-cleanup are called from the script body, where a throw would discard every finding of the run.
+const callAgent = async (prompt, opts) => agent(prompt, opts)
 function agentRetryOnce(prompt, opts) {
   const again = () => {
     const entry = { seat: opts.label, recovered: false }
     retriedSeats.push(entry)
-    return agent(prompt, opts).then((r) => {
+    return callAgent(prompt, opts).then((r) => {
       entry.recovered = r != null
       return r
     })
   }
-  return agent(prompt, opts).then(
+  return callAgent(prompt, opts).then(
     (r) => (r == null ? again() : r),
     (e) => {
       const msg = e && typeof e.message === 'string' ? e.message : typeof e === 'string' ? e : ''
@@ -2431,7 +2434,7 @@ const da = await agentRetryOnce(daPrompt(profile, reviewerResults, A, CKPT), { s
 // counted in stats.agents / maxAgents / integrity (stats.scratch.cleanupDispatched). A run killed as a
 // whole never reaches it — the next run's sweep covers that.
 phase('cleanup')
-const scratchResult = await agent(scratchCleanupPrompt(SCRATCH), { schema: SCRATCH_SCHEMA, label: 'scratch-cleanup', phase: 'cleanup', model: AGENT_MODEL, effort: 'low' })
+const scratchResult = await callAgent(scratchCleanupPrompt(SCRATCH), { schema: SCRATCH_SCHEMA, label: 'scratch-cleanup', phase: 'cleanup', model: AGENT_MODEL, effort: 'low' })
   .then((r) => (r == null ? { cleaned: false, detail: 'skipped' } : { cleaned: r.cleaned === true, detail: typeof r.detail === 'string' ? r.detail : '' }))
   .catch(() => ({ cleaned: false, detail: 'errored' }))
 
