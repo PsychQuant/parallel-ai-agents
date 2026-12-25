@@ -28,7 +28,7 @@ built-in lens 的真源是 `plugins/parallel-ai-agents/workflows/ensemble-workfl
 
 - 三層疊加的層 ③（`~/.claude/pai-lenses/`）要回流時，貢獻者得先判斷該進層 ① 還是層 ②，
   而那兩層當時分屬**兩個 repo** —— 判定與開 PR 都跨 repo
-- 兩層在同一棵樹上，自動判定目標層的回流工具才有辦法在**一個 PR** 裡完成（實作中，見 #39）
+- 兩層在同一棵樹上，把層 ③ 送回層 ② 的工具只需要備一條分支、開**一個 PR**（`/ensemble-contribute-lenses`，#39）
 
 舊 repo 已封存（README 指向這裡）。層 ①②③ 的完整契約見
 [`references/lens-layers.md`](../parallel-ai-agents/references/lens-layers.md)。
@@ -82,10 +82,17 @@ truthy 判準：`1` / `true` / `yes`（不分大小寫）。空白或省略 = fa
 
 ## 貢獻
 
-> 自動回流工具（掃 `~/.claude/pai-lenses/*.csv`、判定目標層、開 PR）**尚未就緒** —— 見 #39。
-> 目前請照下面的手動流程。
+**本機已經寫好的 lens**（在 `~/.claude/pai-lenses/<profile>.csv`，既有 profile）用主 plugin 的 skill：
 
-**手動貢獻**：
+```
+/ensemble-contribute-lenses <profile> <key>...
+```
+
+它在全新的臨時 clone 裡完成下面第 1、2 步並跑過 `scripts/validate.py`，備好一條分支與 PR 描述的草稿，
+**不推送也不 fork**；推送與開 PR 的兩行指令印在最後，看過內容再自己跑。上游已有同名、內容不同的 lens 時，
+它會先要一句取代理由。`override` 欄由它依上游決定，不照抄本機那一欄。
+
+**手動貢獻**（直接編 pack，或需要改既有的其他欄位時）：
 
 1. Fork `PsychQuant/parallel-ai-agents` → 改 `plugins/pai-lenses/lenses/<profile>.csv`
 2. **bump 兩處 version**：本 plugin 的 `.claude-plugin/plugin.json` **與** repo root

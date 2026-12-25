@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""pai-contribute-lenses — 把本機 user 層（層 ③）的 lens 備成公共 lens pack（層 ②）的一條驗證過的分支。
+
+做到「分支備好」為止：在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑
+`pai-lenses/scripts/validate.py`，全部通過才印出推送與開 PR 的兩行指令。**不推送、不 fork、
+不呼叫 gh**，也不碰使用者的工作樹或既有的 clone。任何一步沒過就刪掉那個臨時目錄。
+
+用法：pai-contribute-lenses <profile> <key>... [--override-reason KEY=理由]...
+
+  <profile>  既有 profile 的名字；讀 ~/.claude/pai-lenses/<profile>.csv。
+             新 profile 屬於層 ①（要改 PROFILES），本工具不做，見 references/lens-layers.md。
+  <key>      要送的 lens，一條以上。
+  --override-reason KEY=理由
+             上游已有同 key、內容不同的 lens 時必填：那是替所有人換掉一條既有的 lens。
+
+`override` 欄由本工具依上游決定（撞到 built-in 才填 true），不照抄本機那一欄——本機的 override 是
+「在我這裡取代誰」，與公共 pack 要不要取代是兩件事。
+「上游已經有」只看剛 clone 下來的內容，不看任何本機 checkout。
+
+環境變數（測試注入用；預設值即正式路徑）：
+  PAI_USER_LENS_DIR         預設 ~/.claude/pai-lenses
+  PAI_CONTRIB_UPSTREAM_URL  clone 的來源，預設 https://github.com/PsychQuant/parallel-ai-agents.git
+
+退出碼：0 分支備好了（只有這時是 0）；1 錯誤；2 用法錯；3 需要使用者給取代理由；
+4 選的 lens 上游都已經有，沒有東西要送。
+"""
+import argparse
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+UPSTREAM = "PsychQuant/parallel-ai-agents"
+PACK = "plugins/pai-lenses"
+MAIN = "plugins/parallel-ai-agents"
+MANIFESTS = (f"{PACK}/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json")
+COLUMNS = ["key", "focus", "needsSrt", "override"]
+PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]*")            # 會被接成檔名（同 pai-collect-lens-layers）
+KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")     # 會進分支名，也會逐字進 reviewer prompt
+
+
+class Stop(Exception):
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+# ── 子行程 ──
+
+def child_env():
+    """拿掉會把 git 指到別的 repo 的變數（GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE…，清單由 git 自己給）——
+    從 git hook 裡執行時它們指著使用者的工作樹。PAI_HARNESS 會讓 pai-list-profiles 去問別份 harness。"""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PYTHONUTF8": "1"}
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
+    for name in [*names.stdout.split(), "PAI_HARNESS"]:
+        env.pop(name, None)
+    return env
+
+
+def run(cmd, what, **kw):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, encoding="utf-8", errors="replace", **kw)
+    if r.returncode != 0:
+        raise Stop(f"{what}（exit {r.returncode}）：\n{(r.stdout + r.stderr).strip()}")
+    return r.stdout
+
+
+# ── CSV ──
+
+def parse(parser, path, env):
+    """lens 的值一律由 pai-parse-lens-csv 給（consumer 看到的就是它）。focus 的換行統一成 \\n。"""
+    if not path.exists():
+        return []
+    lenses = json.loads(run([sys.executable, parser, path], f"解析 {path.name} 失敗", env=env))
+    for lens in lenses:
+        lens["focus"] = re.sub(r"\r\n?", "\n", lens["focus"])
+    return lenses
+
+
+def read_records(path, label):
+    """→ (header, [(cells, raw)])。raw 是那一列在檔案裡的原文：改一列時其他列一個字都不動。
+    解析器寬鬆而且會靜默丟資料（多出來的欄、拼錯的欄名），所以形狀在這裡先查。"""
+    try:
+        lines = list(io.StringIO(path.read_bytes().decode("utf-8-sig"), newline=""))
+        reader = csv.reader(lines, strict=True)
+        records, start = [], 0
+        for cells in reader:
+            records.append((cells, "".join(lines[start:reader.line_num])))
+            start = reader.line_num
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        raise Stop(f"{label} 讀不懂：{e}\n含逗號、換行或雙引號的 focus 要整段用雙引號包住，裡面的雙引號寫兩個。")
+    header = records[0][0] if records else []
+    if "key" not in header or "focus" not in header:
+        raise Stop(f"{label} 的 header 必須含 key 與 focus（現在是 {header}）")
+    odd = [c for c in header if c not in COLUMNS or header.count(c) > 1]
+    if odd:
+        raise Stop(f"{label} 的 header 有不認識或重複的欄位 {odd}（合法：{COLUMNS}）")
+    return header, records
+
+
+def pick_local(path, keys, env):
+    """從本機 CSV 取出選的那幾條。只檢查選到的列——別的列壞掉不擋這次。"""
+    label = f"本機的 {path.name}"
+    if not path.is_file():
+        raise Stop(f"找不到 {path}")
+    header, records = read_records(path, label)
+    at = header.index("key")
+    rows = [(cells[at].strip(), cells) for cells, _ in records[1:] if len(cells) > at]
+    values = {lens["key"]: lens for lens in parse(Path(__file__).resolve().parent / "pai-parse-lens-csv", path, env)}
+    for key in keys:
+        hits = [cells for k, cells in rows if k == key]
+        if not hits:
+            raise Stop(f"{label} 沒有 {key}；有的是：{'、'.join(values) or '（一條都沒有）'}")
+        if len(hits) > 1:
+            raise Stop(f"{label} 有 {len(hits)} 列的 key 都是 {key}，不知道要送哪一條")
+        if len(hits[0]) > len(header):
+            raise Stop(f"{label} 的 {key} 那一列欄位數多於 header：focus 裡有逗號時要整段用雙引號包住")
+        if key not in values:
+            raise Stop(f"{label} 的 {key} 沒有 focus")
+    return [values[key] for key in keys]
+
+
+def edit_pack(path, lenses):
+    """→ 新的檔案內容（bytes）。同 key 的列原地換掉，其餘接在最後。"""
+    if path.exists():
+        bom = b"\xef\xbb\xbf" if path.read_bytes().startswith(b"\xef\xbb\xbf") else b""
+        header, records = read_records(path, f"上游的 {path.name}")
+    else:
+        bom, header, records = b"", COLUMNS, [(COLUMNS, "")]
+    eol = "\r\n" if records[0][1].endswith("\r\n") else "\n"
+
+    def render(cells):
+        buf = io.StringIO(newline="")
+        csv.writer(buf, lineterminator=eol).writerow(cells)
+        return buf.getvalue()
+
+    raws = [raw for _, raw in records]
+    missing = [c for c in COLUMNS[2:] if c not in header and any(lens.get(c) for lens in lenses)]
+    header = header + missing
+    if missing or not raws[0]:
+        raws[0] = render(header)
+    at = header.index("key")
+    for lens in lenses:
+        row = render(["true" if lens.get(c) is True else lens.get(c, "") for c in header])
+        hits = [i for i, (cells, _) in enumerate(records) if i and len(cells) > at and cells[at].strip() == lens["key"]]
+        if hits:
+            raws[hits[0]] = row
+            continue
+        if not raws[-1].endswith(("\n", "\r")):          # 少尾端換行時，直接接上去會黏進前一列的最後一欄
+            raws[-1] += eol
+        raws.append(row)
+    return bom + "".join(raws).encode("utf-8")
+
+
+# ── 上游 ──
+
+def builtin_lenses(repo, profile):
+    """built-in 的內容取自 references/builtin-lenses.csv（PROFILES 的投影，一條 lens 一列；CI 守它的新鮮度）。
+    profile 存不存在不能問它——`lenses: []` 的 profile 在裡面一列都沒有。"""
+    path = repo / MAIN / "references/builtin-lenses.csv"
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            rows = [r for r in csv.DictReader(f) if r["profile"] == profile]
+        return {r["key"]: {"key": r["key"], "focus": re.sub(r"\r\n?", "\n", (r["focus"] or "").strip()),
+                           **({"needsSrt": True} if (r.get("needsSrt") or "").strip().lower() in ("1", "true", "yes") else {})}
+                for r in rows}
+    except (OSError, UnicodeDecodeError, csv.Error, KeyError) as e:
+        raise Stop(f"讀不懂上游的 {path.name}：{e!r}")
+
+
+def bump(repo):
+    """→ (舊版, 新版, {路徑: 新內容})。兩處都查過、算好才回傳，呼叫端再一起寫。"""
+    try:
+        plugin, market = (json.loads((repo / p).read_text(encoding="utf-8")) for p in MANIFESTS)
+        entries = [p for p in market["plugins"] if p["name"] == plugin["name"]]
+        if len(entries) != 1:
+            raise Stop(f"上游的 {MANIFESTS[1]} 有 {len(entries)} 個 {plugin['name']} entry，應該剛好一個")
+        old, entry = plugin["version"], entries[0]
+        if entry["version"] != old:
+            raise Stop(f"上游的兩處版本本來就不同步：{MANIFESTS[0]} 是 {old}、{MANIFESTS[1]} 是 {entry['version']}")
+        m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", old)
+        if not m:
+            raise Stop(f"上游的版本 {old} 不是 X.Y.Z，請手動 bump")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Stop(f"上游的 manifest 讀不懂：{e!r}")
+    new = f"{m[1]}.{int(m[2]) + 1}.0"
+    plugin["version"] = entry["version"] = new
+    return old, new, {p: (json.dumps(d, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                      for p, d in zip(MANIFESTS, (plugin, market))}
+
+
+def sort_out(mine, pack, builtin, reasons):
+    """→ (要寫的 lens, 每條的說明)。比對對象是上游現在生效的那一條：pack 有就是 pack 的，否則 built-in。"""
+    send, notes, unanswered = [], [], []
+    for lens in mine:
+        key, has_flag = lens["key"], lens.pop("override", False)
+        there = pack.get(key) or builtin.get(key)
+        same = there and (there["focus"], there.get("needsSrt")) == (lens["focus"], lens.get("needsSrt"))
+        where = "pack" if key in pack else "built-in"
+        if same:
+            notes.append(f"略過 {key}：上游已經有相同內容（{where}）")
+            continue
+        if there and key not in reasons:
+            unanswered.append(f"{key} 會取代上游 {where} 的同名 lens，對所有人生效。先看過被取代的原文，"
+                              f"確定要換再加 --override-reason {key}=<為什麼原本那條不夠用>\n"
+                              f"    原文：{there['focus']}")
+            continue
+        if there:
+            notes.append(f"取代 {key}（{where} 的那條），理由：{reasons[key]}")
+        else:
+            notes.append(f"新增 {key}"
+                         + ("；本機標了 override，但上游沒有同名的 lens，override 欄留空" if has_flag else "")
+                         + ("；上游沒有同名的 lens，給的理由沒有用到" if key in reasons else ""))
+        send.append({**lens, **({"override": True} if key in builtin else {})})
+    if unanswered:
+        raise Stop("需要取代理由，什麼都還沒做：\n  " + "\n  ".join(unanswered), 3)
+    if not send:
+        raise Stop("\n  ".join(["沒有東西要送：", *notes]), 4)
+    return send, notes
+
+
+# ── 主流程 ──
+
+def prepare(tmp, profile, mine, reasons, env):
+    repo, url = tmp / "repo", os.environ.get("PAI_CONTRIB_UPSTREAM_URL") or f"https://github.com/{UPSTREAM}.git"
+    # hooksPath：使用者全域的 hook 可能改檔或擋 commit，這裡的內容只該是下面寫的那三個檔
+    git = ["git", "-c", "core.hooksPath=/dev/null", "-C", repo]
+    run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", url, repo], f"clone {url} 失敗", env=env)
+    base = run([*git, "rev-parse", "HEAD"], "上游沒有任何 commit", env=env).strip()
+    main_branch = run([*git, "branch", "--show-current"], "讀不到上游的預設分支", env=env).strip()
+    for need in (f"{PACK}/scripts/validate.py", f"{MAIN}/bin/pai-list-profiles", f"{MAIN}/bin/pai-parse-lens-csv"):
+        if not (repo / need).is_file():
+            raise Stop(f"上游沒有 {need}，沒辦法備分支")
+
+    known = run(["bash", repo / MAIN / "bin/pai-list-profiles"], "查不到上游的 profile 清單（需要 node）", env=env).split()
+    if profile not in known:
+        raise Stop(f"上游沒有 {profile} 這個 profile（有的是：{'、'.join(known)}）。新 profile 屬於層 ①，"
+                   "要改 PROFILES，本工具不做；步驟見 references/lens-layers.md")
+
+    # ── 先全部算好，再寫 ──
+    parser, csv_rel = repo / MAIN / "bin/pai-parse-lens-csv", f"{PACK}/lenses/{profile}.csv"
+    before = parse(parser, repo / csv_rel, env)
+    send, notes = sort_out(mine, {l["key"]: l for l in before}, builtin_lenses(repo, profile), reasons)
+    digest = hashlib.sha256(json.dumps([profile, send], sort_keys=True).encode()).hexdigest()[:8]
+    branch = f"lens/{profile}-{send[0]['key']}-{digest}"          # 內容決定名字：同樣的東西重跑不會變成第二條
+    if run([*git, "branch", "--remotes", "--list", f"origin/{branch}"], "讀不到上游的分支", env=env).strip():
+        raise Stop(f"同樣的內容已經推過，在上游的 {branch}。去看那條分支的 PR，不必再備一條")
+    old, new, files = bump(repo)
+    files[csv_rel] = edit_pack(repo / csv_rel, send)
+
+    run([*git, "switch", "--quiet", "--create", branch], "建立分支失敗", env=env)
+    for rel, content in files.items():
+        (repo / rel).write_bytes(content)
+
+    # 讀回：validate.py 只看形狀，不知道這次應該多了哪幾條
+    want = {l["key"]: l for l in before}
+    want.update({l["key"]: l for l in send})
+    if parse(parser, repo / csv_rel, env) != list(want.values()):
+        raise Stop(f"寫進 {csv_rel} 之後讀回的內容不對，沒有備好分支")
+
+    keys = "、".join(l["key"] for l in send)
+    title = f"feat(pai-lenses): {profile} 的 lens：{keys}（{old} → {new}）"
+    run([*git, "add", "--", *files], "git add 失敗", env=env)
+    run([*git, "commit", "--quiet", "-m", title], "git commit 失敗", env=env)
+    changed = run([*git, "diff", "--name-only", base, "HEAD"], "git diff 失敗", env=env).split("\n")[:-1]
+    if sorted(changed) != sorted(files) or run([*git, "status", "--porcelain"], "git status 失敗", env=env):
+        raise Stop(f"commit 的內容不是預期的那三個檔（實際：{changed}），沒有備好分支")
+    checked = run([sys.executable, repo / PACK / "scripts/validate.py", "--base", base],
+                  "上游的 validate.py 沒過，沒有備好分支", cwd=repo, env=env)
+
+    body = tmp / "pr-body.md"
+    body.write_text("\n".join([
+        f"## `{profile}` 的 lens（pai-lenses {old} → {new}）", "",
+        *(f"- {note}" for note in notes), "",
+        "## 這條 lens 抓什麼、既有的 lens 為什麼抓不到", "",
+        "（開 PR 前補上）", "",
+        "`validate.py` 只檢查形狀。`focus` 會逐字成為 reviewer 的指令，請逐字讀過再合併。", ""]), encoding="utf-8")
+
+    q = lambda s: shlex.quote(str(s))                    # noqa: E731
+    print("\n".join([
+        f"上游：{url} 的 {main_branch}（{base[:12]}）",
+        *(f"  {note}" for note in notes),
+        f"  pai-lenses {old} → {new}（兩處）",
+        *(f"  validate.py 的提醒：{line.split('::', 2)[2]}" for line in checked.splitlines() if line.startswith("::warning")),
+        "",
+        f"分支備好了：{branch}",
+        f"  看內容：git -C {q(repo)} show",
+        f"  PR 描述：{q(body)}（開 PR 前把「抓什麼、既有的為什麼抓不到」補上）",
+        "",
+        "還沒推送。確定要公開，再依序跑這兩行：",
+        f"  git -C {q(repo)} push -u origin {branch}",
+        f"  cd {q(repo)} && gh pr create --repo {UPSTREAM} --base {q(main_branch)} --title {q(title)} --body-file {q(body)}",
+        "",
+        "沒有上游寫入權限的人，先在 clone 裡跑 `gh repo fork --remote`（origin 會改成你的 fork），上面兩行照舊。",
+        f"不送了就刪掉 {q(tmp)}。本機的 CSV 沒有動；PR 合併、你也更新到含它的版本之前，不要刪本機那條。"]))
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(prog="pai-contribute-lenses", allow_abbrev=False,
+                                 description="把本機 user 層的 lens 備成公共 lens pack 的一條驗證過的分支（不推送）。")
+    ap.add_argument("profile")
+    ap.add_argument("key", nargs="+")
+    ap.add_argument("--override-reason", action="append", default=[], metavar="KEY=理由")
+    args = ap.parse_args()
+    if not PROFILE.fullmatch(args.profile):
+        ap.error(f"profile 名只能是小寫英數與 _ -（收到 {args.profile!r}）")
+    for key in args.key:
+        if not KEY.fullmatch(key):
+            ap.error(f"公共 pack 的 key 只能是英數、_、-，英數開頭，最長 64 字（收到 {key!r}）；請先改本機那一列的 key")
+    reasons = {}
+    for item in args.override_reason:
+        key, _, reason = item.partition("=")
+        reason = " ".join(reason.split())
+        if key not in args.key or key in reasons or not reason:
+            ap.error(f"--override-reason 要寫成 KEY=理由，KEY 是這次選的 lens、只給一次、理由不能空白（收到 {item!r}）")
+        reasons[key] = reason
+    return args.profile, list(dict.fromkeys(args.key)), reasons
+
+
+def main():
+    profile, keys, reasons = parse_args()
+    user_dir = Path(os.environ.get("PAI_USER_LENS_DIR") or Path.home() / ".claude" / "pai-lenses")
+    tmp = None
+    try:
+        env = child_env()
+        mine = pick_local(user_dir / f"{profile}.csv", keys, env)
+        tmp = Path(tempfile.mkdtemp(prefix="pai-contribute-"))
+        prepare(tmp, profile, mine, reasons, env)
+        tmp = None                                       # 備好了，留給使用者
+    except Stop as e:
+        print(f"✗ {e}", file=sys.stderr)
+        return e.code
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"✗ {e}", file=sys.stderr)
+        return 1
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)       # 沒過的半成品不留，免得被誤推
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

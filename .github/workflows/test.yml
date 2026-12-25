@@ -136,7 +136,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          { python3 -m py_compile bin/pai-parse-lens-csv bin/pai-collect-lens-layers; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
+          { python3 -m py_compile bin/pai-parse-lens-csv bin/pai-collect-lens-layers bin/pai-contribute-lenses; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
       # builtin-lenses.csv is generated from the harness PROFILES. It drives nothing at runtime
       # (#29 keeps the built-in baseline inside the harness), so a stale catalog is a DOCS defect,

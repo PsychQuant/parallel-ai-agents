@@ -13,6 +13,7 @@
 | `/parallel-ai-agents:ensemble-lecture-review` | 審教學講義（內容正確性/可讀性/逐字稿覆蓋率）|
 | `/parallel-ai-agents:ensemble-minutes-review` | 審會議記錄（fidelity/completeness 一正一反 + attribution + cross-document）。⚠️ **尚未呼叫 `bin/pai-collect-lens-layers`**，所以 `plugins/pai-lenses/lenses/minutes.csv` 與 `~/.claude/pai-lenses/minutes.csv` 的 lens 不會進到它的審閱 —— 接線缺口追蹤於 #40 |
 | `/parallel-ai-agents:ensemble-compose` | 自由組合：跨 profile 挑 lens + 自訂 reviewer（`--include`/`--lens`/`--lens-file` CSV）|
+| `/parallel-ai-agents:ensemble-contribute-lenses` | 把本機 user 層的 lens 備成 `pai-lenses` 的一條驗證過的分支（`bin/pai-contribute-lenses`；不推送、不 fork、只收既有 profile，#39）|
 | `/parallel-ai-agents:ensemble-eval` | **dev 工具**：對 `eval/fixtures/` 埋好缺陷的論文跑 K 次真 ensemble，容差斷言偵測率（+`--apply-fix` 驗修稿）。手動跑、不進 CI |
 
 審閱 skill 共用同一個 harness `workflows/ensemble-workflow.js`（`PROFILES` 內建各角色 lens；確定性 surface 的 regression 測試見 `test/`，模型判斷品質見 `eval/`）。

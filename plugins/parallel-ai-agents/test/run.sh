@@ -10,7 +10,7 @@ echo "── shellcheck (bash scripts) ──"
 shellcheck bin/pai-build-diff bin/pai-parse-verdict bin/pai-iter-commit bin/pai-list-profiles references/regen-builtin-lenses.sh test/run.sh test/assert-tap-complete.sh test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh test/lint-ci-log-filter.sh
 
 echo "── py_compile (python scripts) ──"
-python3 -m py_compile bin/pai-parse-lens-csv bin/pai-collect-lens-layers
+python3 -m py_compile bin/pai-parse-lens-csv bin/pai-collect-lens-layers bin/pai-contribute-lenses
 
 echo "── lint-bats (bare ! assertions are no-ops under bats errexit — round 6 RC11) ──"
 bash test/lint-bats.sh --selftest

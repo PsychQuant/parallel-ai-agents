@@ -41,6 +41,7 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 | `/ensemble-lecture-review` | 教學講義審閱：內容正確性／可讀性／逐字稿覆蓋率（可帶 `--srt`） |
 | `/ensemble-minutes-review` | 會議記錄審閱：fidelity／completeness（一正一反）＋ attribution ＋ cross-document。⚠️ 目前**尚未**接上 lens 疊加，`minutes` 的層 ②③ lens 只在 `/ensemble-compose --base minutes` 生效（[#40](https://github.com/PsychQuant/parallel-ai-agents/issues/40)）|
 | `/ensemble-compose` | 自由組合：跨 profile 挑 lens + 自訂 reviewer（`--include` / `--lens` / `--lens-file`）|
+| `/ensemble-contribute-lenses` | 把本機寫的 lens 備成 `pai-lenses` 的一條驗證過的分支（不推送；推送與開 PR 的指令由你自己跑）|
 | `/ensemble-eval` | **dev 工具**：對埋好缺陷的 fixture 跑 K 次真 ensemble，量偵測率 |
 
 ## 三層 lens 疊加
@@ -53,7 +54,7 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 | ② lens pack | `pai-lenses` 的 `lenses/<profile>.csv` | 改 CSV + bump 版本 |
 | ③ user | `~/.claude/pai-lenses/<profile>.csv` | 直接編，立即生效、不必發布 |
 
-撞名時預設 first-wins，CSV 標了 `override` 才取代。寫在層 ③ 的 lens 目前**還沒有**回流上游的路徑（實作中，見 [#39](https://github.com/PsychQuant/parallel-ai-agents/issues/39)）。完整契約見
+撞名時預設 first-wins，CSV 標了 `override` 才取代。寫在層 ③ 的 lens 想送回層 ②，用 `/ensemble-contribute-lenses` 備好分支，再自己推送、開 PR。完整契約見
 [`references/lens-layers.md`](plugins/parallel-ai-agents/references/lens-layers.md)。
 
 ## 為什麼
@@ -72,8 +73,9 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 │   │   │   └── plugin.json
 │   │   ├── bin/
 │   │   │   ├── codex-call      # Swift script：直接 HTTP 呼叫 Codex
-│   │   │   └── pai-list-profiles        # 查 PROFILES 真源
-│   │   ├── skills/             # 六個 skill
+│   │   │   ├── pai-list-profiles        # 查 PROFILES 真源
+│   │   │   └── pai-contribute-lenses    # 把本機 lens 備成貢獻分支
+│   │   ├── skills/             # 七個 skill
 │   │   ├── workflows/          # ensemble harness
 │   │   ├── references/         # lens-layers 契約、built-in lens catalog
 │   │   ├── CHANGELOG.md

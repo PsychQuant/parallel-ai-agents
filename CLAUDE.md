@@ -43,7 +43,7 @@ Changes can be parked（暫存）— temporarily moved out of `openspec/changes/
 
 當使用者要求改 ensemble 審閱邏輯、調整 agent 派發、改 Codex wrapper 時：**實作都在 `plugins/parallel-ai-agents/` 底下**，root 只保留 marketplace metadata 與整體文件。plugin 內部開發指引見 `plugins/parallel-ai-agents/CLAUDE.md`。
 
-要**新增或修改一條 lens** 則看目標層：既有 profile 加 lens → `plugins/pai-lenses/lenses/<profile>.csv`；需要新 profile → `plugins/parallel-ai-agents/workflows/ensemble-workflow.js` 的 `PROFILES`。判準見 `plugins/parallel-ai-agents/references/lens-layers.md`。**自動回流工具（層 ③ → 公共層）尚未就緒**，見 #39 —— 目前請照該文件的決策表手動做。**`references/builtin-lenses.csv` 是 generated 的唯讀投影，編它不改變任何行為。**
+要**新增或修改一條 lens** 則看目標層：既有 profile 加 lens → `plugins/pai-lenses/lenses/<profile>.csv`；需要新 profile → `plugins/parallel-ai-agents/workflows/ensemble-workflow.js` 的 `PROFILES`。判準見 `plugins/parallel-ai-agents/references/lens-layers.md`。已經寫在層 ③ 的 lens 要送進層 ② 用 `/ensemble-contribute-lenses`（只備好分支，不推送；新 profile 不收，照該文件的決策表手動做）。**`references/builtin-lenses.csv` 是 generated 的唯讀投影，編它不改變任何行為。**
 
 ## 重要區分
 
