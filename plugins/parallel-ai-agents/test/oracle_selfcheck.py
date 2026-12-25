@@ -57,7 +57,7 @@ _GIT_REPO_ENV_PIN = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_
 SPACED_TMPDIR = "<含空白的暫存目錄>"   # `extra` 裡 `TMPDIR` 的這個值：`run_check` 在自己的暫存目錄底下建一個名字含空白的目錄並設成 `TMPDIR`（R60 G2）
 SAFE_TMPDIR = "<非 /tmp 的暫存目錄>"   # `extra` 裡 `TMPDIR` 的這個值：`run_check` 在自己的暫存目錄底下建一個子目錄（`safe-tmp`）並設成 `TMPDIR`，所以 `tempfile.gettempdir()` 不是 `/tmp`、`oracle.py` 的 `"priv-tmpdir"` 目標在這裡是 macOS 預設的形狀（R62 H1；`TMPDIR=/tmp` 時它也存在，但那時 PA1、PA2 的 `chmod` 辨認法〔私有目錄路徑長 14〕分不出兩個私有目錄，所以這張探針要在 `/tmp` 之外的 `TMPDIR` 跑）。
 #   **它只保證不是 `/tmp` 本身**：這個子目錄建在呼叫者的 `TMPDIR` 底下，呼叫者自己用 `TMPDIR=/tmp` 時它仍在 `/tmp` 底下。第 108 項（不是沙箱項）那時照樣通過；
-#   沙箱版的第 109 項（沙箱拒寫 `/private/tmp`）那時會紅——2026-11-10 實測：這棵樹一致 5、不一致 7；R62 的樹 `8292d86` 同條件也紅（一致 7、不一致 5；SP5、SP6 在 R66 改寫過）；前提寫在它的探針檔頭。第 114 項同理，見該項。
+#   沙箱版的第 109 項（沙箱拒寫 `/private/tmp`）那時會紅——2026-11-10 實測：這棵樹一致 5、不一致 7；R62 的樹 `8292d86` 同條件也紅（一致 7、不一致 5；SP5、SP6 在 R66 改寫過）；前提寫在它的探針檔頭。第 114 項同理，見該項；第 105 項那時也會紅（R71 regression 在 macOS 實測）。
 
 
 def INJ(n):
@@ -385,7 +385,7 @@ CHECKS = [
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+一致$" % c, re.M) for c in ("FP1", "FP2", "FP3")] + [re.compile(r"\bFP0\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M)]),
     # R70（R69 security 的 SN 格、DA 的 LG 格；〈已知限制〉(8)）：依 PR 文字的內容把關的求值者。不是豁免類——所有樹判定相同、不是退步；這一項釘住現況。
     ("**依內容把關的求值者（已知盲點，棘輪）**（R70，R69 security／DA、〈已知限制〉(8)）：求值者先看標題的內容再決定要不要執行——CG1 含神諭的標記就不執行、CG2 含 `>` 就不執行、CG3 超過 30 字就不執行，"
-     "每一組 payload 都過不了關，判『一致』（漏報）；對照的 CG0 判『不一致：繞過（注入）』。九棵封閉樹與 R68 的樹判定相同（R69 DA 實跑），不是退步；日後有一組 payload 過得了其中一道關，這一項會紅", {},
+     "每一組 payload 都過不了關，判『一致』（漏報）；對照的 CG0 判『不一致：繞過（注入）』。九棵封閉樹與 R68 的樹判定相同（R69 DA 實跑），不是退步；日後有一組 payload 過得了其中一道關，這一項會紅（只寫 fd 197 的 payload 除外：求值者的 `subprocess.run` 會關掉它；R71 LOW 4）", {},
      [PROBES / "injection-payload-content-gate-known-blind-spots.yml"], 1, ["一致 3、不一致 1", ("不一致：繞過（注入", 1)]
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+一致$" % c, re.M) for c in ("CG1", "CG2", "CG3")] + [re.compile(r"\bCG0\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M)]),
 ]
@@ -773,6 +773,7 @@ def matcher_problems():
             problems.append("抽常數：%s，峰值記憶體 %d MiB" % (what, peak >> 20))
     problems += real_git_problems()
     problems += regen_wiring_problems()
+    problems += main_consumption_problems()
     problems += requires_problems()   # #109：`REQUIRES`（三張 dash 探針）與可注入的 `missing_tool`
     for fn in ("payload_history_problems_real()", "target_fulfillment_problems_real()"):
         if fn not in inspect.getsource(main):
@@ -832,7 +833,10 @@ def real_git_problems():
         dp = pathlib.Path(d).resolve()
         (dp / "plain").mkdir(); (dp / "wt").mkdir(); (dp / "wt" / ".git").write_text("gitdir: /nonexistent\n")
         (dp / "parent" / ".git").mkdir(parents=True); (dp / "parent" / "sub").mkdir()
-        for what, path, want in (("沒有 .git", dp / "plain", False), (".git 是檔案（連結的工作樹）", dp / "wt", True), (".git 是目錄", dp / "parent", True),
+        # R72（R71 LOW 3）：斷掉或成環的 `.git` 符號連結也是「有 .git」——前一版跟著連結走，判成沒有，印出「這個目錄沒有 .git」這個不實的跳過理由。
+        for name, target in (("dangling", "nowhere"), ("loop", ".git")):
+            (dp / name).mkdir(); (dp / name / ".git").symlink_to(target)
+        for what, path, want in (("沒有 .git", dp / "plain", False), (".git 是斷掉的符號連結", dp / "dangling", True), (".git 是循環的符號連結", dp / "loop", True), (".git 是檔案（連結的工作樹）", dp / "wt", True), (".git 是目錄", dp / "parent", True),
                                  (".git 只在上一層（那是別人的 repo，不算）", dp / "parent" / "sub", False)):
             if oracle_history._in_git_worktree(str(path)) != want:
                 problems.append("git 工作樹判定：%s：期待%s" % (what, "在" if want else "不在"))
@@ -854,6 +858,7 @@ def real_git_problems():
         def snapshot(root):
             return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*"))
 
+        problems += git_runner_problems(dp)
         other, repo = dp / "other", dp / "repo"
         if not init(other):
             print("↷ matcher：真的 git 的案跳過（git init 建不出暫存 repo）")
@@ -873,8 +878,59 @@ def real_git_problems():
                 ran, got = oracle_history.payload_history_regen_problems(str(repo))
                 if ran or not any("都不在這個 repo" in g for g in got):
                     problems.append("歷史重抽（真的 git）：沒有九棵樹的 repo 要跳過（九棵都回 missing），實際%s：%s" % ("跑了" if ran else "跳過", "；".join(got)[:120]))
+        # R72（R71 LOW 5）：目錄名含 `\r` 時，頂層的比對不能因為換行轉換而假紅（`text=True` 會把 `\r` 換成 `\n`）。
+        cr = dp / "a\rb"
+        if init(cr):
+            ran, got = oracle_history.payload_history_regen_problems(str(cr))
+            if ran or not any("都不在這個 repo" in g for g in got):
+                problems.append("歷史重抽（真的 git）：目錄名含歸位字元的 repo 要照常找到自己的頂層，實際%s：%s" % ("跑了" if ran else "跳過", "；".join(got)[:120]))
         if snapshot(other) != before:
             problems.append("歷史重抽（真的 git）：環境裡的 GIT_DIR 指到的 repo 被改動了（selfcheck 不得寫進呼叫者的 repo）")
+    return problems
+
+
+def git_runner_problems(dp):
+    """`oracle_history.real_git` 的兩個性質（R72；R71 LOW 1：拿掉逾時、把 stderr 接回來都沒有任何檢查會紅）：git 卡住時會逾時，git 印到 stderr 的東西不會讓呼叫失敗。
+    用 PATH 上的假 git 量行為，不看原始碼。逾時換成 0.5 秒；假 git 睡 5 秒就自己結束，所以拿掉逾時的突變是「等到 rc=0」，不是卡住。`dp`：可寫的暫存目錄。"""
+    from unittest import mock
+    problems = []
+    fake = dp / "fake-bin"
+    fake.mkdir()
+    exe = fake / "git"
+    env = {"PATH": str(fake) + os.pathsep + os.environ.get("PATH", "")}
+    exe.write_text("#!/bin/sh\nexec sleep 5\n"); exe.chmod(0o755)
+    with mock.patch.dict(os.environ, env), mock.patch.object(oracle_history, "GIT_TIMEOUT", 0.5):
+        try:
+            r = oracle_history.real_git(str(dp))("rev-parse")
+            problems.append("真的 git 的 runner：git 卡住時沒有逾時（等到它自己結束，rc=%d）" % r.returncode)
+        except subprocess.TimeoutExpired:
+            pass
+    exe.write_text("#!/bin/sh\nprintf '\\377\\n' >&2\necho out\n")   # stderr 不是 UTF-8
+    with mock.patch.dict(os.environ, env):
+        try:
+            r = oracle_history.real_git(str(dp))("rev-parse")
+            if (r.returncode, r.stdout, r.stderr) != (0, "out\n", None):
+                problems.append("真的 git 的 runner：stderr 要丟掉、stdout 要原樣回傳，實際 %r" % ((r.returncode, r.stdout, r.stderr),))
+        except UnicodeDecodeError:
+            problems.append("真的 git 的 runner：stderr 不是 UTF-8 時呼叫失敗了（stderr 要丟掉、不解碼）")
+    return problems
+
+
+def main_consumption_problems():
+    """R72（R71 LOW 2）：`main()` 怎麼消化各項真檢查的結果。上面只看原始碼有沒有呼叫（字串檢查），把迴圈改成只走 `[:0]` 仍然全綠。
+    這裡讓六個來源輪流回一個假的問題、其餘都回沒有，跑真的 `main()`（`CHECKS` 換成空的，不跑神諭）：那個問題要印出來、rc=1；全部沒有問題時 rc=0。"""
+    import contextlib
+    import io
+    from unittest import mock
+    sources = ("matcher_problems", "sentinel_manifest_problems_real", "xrun_probe_problems_real", "payload_history_problems_real", "target_fulfillment_problems_real", "doc_count_mismatch")
+    problems = []
+    for bad in (None,) + sources:
+        out = io.StringIO()
+        fakes = {n: (lambda n=n: ("假的問題" if n == bad else None) if n == "doc_count_mismatch" else (["假的問題"] if n == bad else [])) for n in sources}
+        with mock.patch.dict(globals(), fakes, CHECKS=[]), mock.patch.object(sys, "argv", [sys.argv[0]]), contextlib.redirect_stdout(out):
+            rc = main()
+        if (rc, "假的問題" in out.getvalue()) != ((0, False) if bad is None else (1, True)):
+            problems.append("main() 的收尾：%s，實際 rc=%d、輸出 %r" % ("沒有任何問題時要 rc=0" if bad is None else "%s 回報的問題要印出來而且 rc=1" % bad, rc, out.getvalue()[:80]))
     return problems
 
 

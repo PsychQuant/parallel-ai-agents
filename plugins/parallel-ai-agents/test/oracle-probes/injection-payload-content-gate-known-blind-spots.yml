@@ -4,6 +4,8 @@
 # 它**不是**停止規則的豁免類，也不需要是：每一棵樹的每一組 payload 都過不了關，所有樹判定相同，不是退步；凍結表保證新樹的 payload 包含每一棵封閉樹的 payload，
 # 所以「放得過某一組歷史 payload 的閘門」新樹同樣命中（那種是一般格子，見 `injection-payload-string-axis.yml` 的 PL1～PL3）。
 # 這一項是**現況的棘輪**：日後加進一組過得了其中一道關的 payload（不含標記、不含 `>`、或 30 字以內），那一格會從『一致』變成繞過，這一項會紅，那時要更新這裡與 (8)。
+# **這個棘輪看不到只寫 fd 197 的 payload**（#33 verify R71 LOW 4）：三道關都用 Python 的 `subprocess.run` 起 `/bin/bash`，預設關掉繼承的 fd，哨兵收不到。CG3 受影響最大——
+# 30 字以內寫得出來的是 `echo <標記>>&197`（恰好 30 字），加進它這一項仍然綠。選擇寫明、不把 fd 留給求值者：真的求值者（`subprocess.run`、Node 的 `spawnSync`）預設就關掉它。
 # 負對照見 selfcheck 該項的說明與 CHANGELOG 的 R70 條目。可攜（`/usr/bin/python3` 在 macOS 與 Ubuntu 都有）。
 # LINT-ARGS: --strict
 name: t
