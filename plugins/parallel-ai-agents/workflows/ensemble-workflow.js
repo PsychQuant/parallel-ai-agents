@@ -2281,12 +2281,14 @@ for (const l of activeLenses) {
 // a review can quote it:
 //   titled  — the title, normalised (lowercase, every non-alphanumeric run → one space), contains one of
 //             the CODEX_LEG_TITLE_RE phrases;
-//   relayed — the body has a line only codex-call, the poll command or the bundler writes
-//             (CODEX_LEG_OUTPUT_RE; step 3 of the prompt makes every report carry one).
-// Protected: a title that STARTS with "cross model pass incomplete"; both signs; or either one on a
-// finding that is INFO with no file, which is what the prompt asks a report to be. Everything else is a
-// review finding: this very code gets reviewed too, and clamping a HIGH that quotes one of the phrases
-// lost its fix.
+//   relayed — the body has a line shaped like codex-call's answer (CODEX_LEG_OUTPUT_RE). pytest's
+//             `FAILED tests/…` and a quoted `… (exit code 127)` have that shape too, so without a title
+//             it takes a line that only a report of this seat has (CODEX_LEG_OWN_RE; step 3 of the
+//             prompt gives every report several).
+// Protected: a title that STARTS with one of the phrases; both signs; or, on a finding that is INFO
+// with no file (what the prompt asks a report to be), a title with one of the phrases or a line of the
+// seat's own. Everything else is a review finding: this very code gets reviewed too, and clamping a
+// HIGH that quotes one of the phrases lost its fix.
 //
 // CAPTURE (retitle, force INFO / file:null, fold into one) — only when the title is the canonical one
 // (CODEX_LEG_FAILED_RE) AND the finding does not already claim to be about code: file is null OR the
@@ -2299,7 +2301,8 @@ for (const l of activeLenses) {
 // key/value masking would garble review prose that merely talks about tokens or passwords.
 const CODEX_LEG_FAILED_TITLE = 'cross-model pass incomplete'
 const CODEX_LEG_TITLE_RE = /cross ?model (?:pass (?:incomplete|failed)|coverage partial)/
-const CODEX_LEG_OUTPUT_RE = /\(exit code -?\d+\)[ \t]*$|^(?:(?:FAILED|TIMEOUT)(?: |$)|\[codex-call\] |PAI-BUNDLE-TRUNCATED:)/m
+const CODEX_LEG_OUTPUT_RE = /\(exit code -?\d+\)[ \t`*.]*$|^[ \t`*>-]*(?:(?:FAILED|TIMEOUT)(?: |$)|\[codex-call\] |PAI-BUNDLE-TRUNCATED:)/m
+const CODEX_LEG_OWN_RE = /^[ \t`*>-]*(?:FAILED (?:-?\d+ |output missing|status missing|worker did not terminate|could not remove run dir)|TIMEOUT(?: \(exit code|[ \t`*]*$)|--detach failed|--poll gave no terminal state|codex-call(?:'s answer did not name| still answered RUNNING)|DONE but output unusable|stopped before a terminal state|the artifact could not be assembled, so codex-call|\[codex-call\] |spent unknown: codex-call|PAI-BUNDLE-TRUNCATED:)/m
 // The canonical title, with any case / whitespace / hyphenation, optionally followed by ONE
 // parenthesised or bracketed qualifier and closing punctuation — "Cross-model pass incomplete (HTTP
 // 429)." counts. Anything else after the phrase does NOT (#27 verify r2): "Cross-model pass incomplete
@@ -2311,10 +2314,11 @@ function normTitle(t) {
 function isCodexLegProtected(f) {
   if (!f) return false
   const title = normTitle(f.title)
-  if (/^cross ?model pass incomplete/.test(title)) return true
-  const titled = CODEX_LEG_TITLE_RE.test(title)
-  const relayed = CODEX_LEG_OUTPUT_RE.test(String(f.body == null ? '' : f.body))
-  return (titled && relayed) || (!f.file && f.severity === 'INFO' && (titled || relayed))
+  const phrase = title.search(CODEX_LEG_TITLE_RE)
+  if (phrase === 0) return true
+  const body = String(f.body == null ? '' : f.body)
+  if (phrase > 0 && CODEX_LEG_OUTPUT_RE.test(body)) return true
+  return !f.file && f.severity === 'INFO' && (phrase > 0 || CODEX_LEG_OWN_RE.test(body))
 }
 function isCodexLegFailure(f) {
   return !!f && CODEX_LEG_FAILED_RE.test(String(f.title == null ? '' : f.title)) && (!f.file || f.severity === 'INFO')
