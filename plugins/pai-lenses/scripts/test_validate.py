@@ -2920,6 +2920,11 @@ if is_red(rules.get("沒跑完")):
 red = [i for i in (args[1].split(",") if args[:1] == ["--only"] else ["grp", "7", "8", "9"]) if is_red(rules.get(i))]
 for i in red:
     print("✗ 第 %s 項的失敗訊息" % i)
+for i in rules:
+    if rules[i] == "skip" and mut:
+        red.append(i)
+    elif rules[i] == "skip" and args == ["--only", i]:
+        print("↷ 第 %s 項 樁：跳過（沒有 /no-such-tool，或它在這裡跑不起來）" % i)
 if red:
     print("（紅的項目 %d 個：%s）" % (len(red), "、".join(red)))
 sys.exit(1 if red else 0)
@@ -2927,7 +2932,7 @@ sys.exit(1 if red else 0)
 
     def _item_suite_harness(self, td, desc):
         """`oracle-inverted` 守備單位的樁：一個靶（說明是 `desc`）、一支收 `--list`／`--only` 的假 selfcheck。`rules.json` 決定哪一項紅：`"mut"` 突變時紅；
-        `"busy"` 前置檢查之後不論哪一棵樹都紅（負載上來了）；`"once"` 只在突變體的第一次執行紅；`"stops"` 同 `"busy"`，但突變體跑過第二次之後就不紅了；鍵是「沒跑完」時，那一次印不出紅的項目就結束。
+        `"busy"` 前置檢查之後不論哪一棵樹都紅（負載上來了）；`"once"` 只在突變體的第一次執行紅；`"stops"` 同 `"busy"`，但突變體跑過第二次之後就不紅了；`"skip"` 突變時紅、對照時因為缺工具被跳過（rc=0）；鍵是「沒跑完」時，那一次印不出紅的項目就結束。
         回 `(run, calls)`：`run(rules, *旗標)` 跑一輪 `main()`（快取檔每次都是新的），`calls()` 是前置檢查之後的每一次執行（哪一棵樹、哪些項目）。"""
         import contextlib, io, json
         sys.path.insert(0, str(HERE)); import mutation_check as M
@@ -3048,6 +3053,9 @@ sys.exit(1 if red else 0)
             # 負載要到對照跑完之後才下降：對照也紅，停在判不出來，不會因為那一項平常是綠的就算殺掉
             rc, out = run({"9": "stops"}, "--no-cache")
             self.assertIn("靶壞 1", out); self.assertEqual(calls(), ["突變 整套", "原樣 9"])
+            # 對照被跳過（`sandbox-exec` 的可用性檢查在高負載下會逾時）：rc=0 但沒有量到，不能當成對照是綠的
+            rc, out = run({"8": "skip"}, "--no-cache")
+            self.assertEqual((rc, calls()), (1, ["突變 整套", "原樣 8"]), out); self.assertIn("靶壞 1", out)
             # 整套沒跑完、沒有列出紅的項目：以整套為單位做同一件事
             rc, out = run({"沒跑完": "mut"}, "--no-cache")
             self.assertEqual((rc, calls()), (0, ["突變 整套", "原樣 整套", "突變 整套"]), out); self.assertIn("殺掉 1", out)

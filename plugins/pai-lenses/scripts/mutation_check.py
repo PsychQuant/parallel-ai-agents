@@ -2720,12 +2720,16 @@ def named_items(desc, rows):
 # 對照夾在兩次之間，不是排在最後：負載一路下降時，「紅、紅、對照綠」會把負載造成的紅算給突變。這裡不維護「已知會因環境而紅的項目」清單——那份清單要靠人補，漏一項就回到原樣。
 def attribute_red(item, run_mutant, run_original):
     """突變體上紅了的一項是不是突變造成的：`"mutation"`（對照綠、突變體再跑一次仍紅）、`"transient"`（突變體再跑一次就綠了，那一次的紅與突變無關）、
-    `"environment"`（對照不是綠的，或再跑的那一次沒有跑完：現在分不出來）。`item` 是代號；`None` 是整套（整套沒跑完、沒有列出紅的項目時）。"""
+    `"environment"`（對照不是綠的，或再跑的那一次沒有跑完：現在分不出來）。`item` 是代號；`None` 是整套（整套沒跑完、沒有列出紅的項目時）。
+    單獨跑一項時被跳過（rc=0，沒有量到；`sandbox-exec` 的可用性檢查在高負載下會逾時）不算綠。"""
     ids = [] if item is None else [item]
-    if run_original(ids).returncode != 0:
+
+    def green(r):
+        return r.returncode == 0 and (item is None or not skipped_items(r.stdout))
+    if not green(run_original(ids)):
         return "environment", None
     again = run_mutant(ids)
-    if again.returncode == 0:
+    if green(again):
         return "transient", again
     return ("mutation" if item is None or item in red_items(again.stdout) else "environment"), again
 
