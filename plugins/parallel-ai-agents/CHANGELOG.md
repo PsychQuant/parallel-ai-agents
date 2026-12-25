@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`test/lint-ci-log-filter.sh` 預設模式：跨行命令替換之後的雙引號字串看得到了**（#84）。`echo "$(`⏎`true`⏎`)" "$(echo … >&2)" 2>&1 | …`
+  前一版 rc=0，bash 實跑把 PR 文字印到 stderr。根因不在掃描器、在規則層的 `_word`：被切成 code 的字串只跳過開頭的 `"`，收尾的 `"` 被當成下一個字串的開頭，
+  引號奇偶錯一位。所以改的是奇偶，不是「跨行之後一律不解析」——後者碰不到同一個根因的下一行（`x="$(`⏎`true`⏎`)"`⏎`"set" -x`），又會誤擋沒有外流的第二個字串。
+  舊式算術 `$[ "1" + 1 ]` 留下的收尾引號、命令替換裡加了引號的 `"case"` 是同一種錯位，一併修正。命令替換的收尾找不準時（`echo esac` 這類參數、子殼層裡的 `case`）改為 fail-closed，
+  這是新增的誤擋方向，只限掃描器在同一行收不掉的命令替換（與結尾算錯的 `$[…]`）；`--strict` 不經過這段程式，判定不變。
+
 ## [2.25.0] - 2026-10-08
 
 > 版本改記：本 PR 原本記 2.24.0（當時 2.23.0 被 #47 佔用）；#88 先合併進 main 並用掉 2.24.0（`codex-call --image`），所以這一段改記 2.25.0，plugin.json／marketplace.json／description 前綴同步，下方的 `[2.24.0] - 2026-10-07` 是 main 上的原文。

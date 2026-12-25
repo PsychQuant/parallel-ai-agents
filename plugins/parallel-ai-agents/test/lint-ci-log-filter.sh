@@ -207,12 +207,12 @@ if [ "${1:-}" = "--selftest" ]; then
   if [ -n "${LINT_SELFTEST_FAILFAST:-}" ] && [ "${fail}" -ne 0 ]; then exit 1; fi
   # R24 regression F9：門檻寫成 `>=` 而實際值更高時，那個差額**沒有網**——刪掉一個 fixture 仍然綠。
   # 三個門檻一律改成**等於實測值**：要加 fixture 就同步改這裡，讓「少了一個」立刻紅。
-  if [ "${n_pass}" -ne 290 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 290（改動 fixture 請同步改這個數字）" >&2
+  if [ "${n_pass}" -ne 291 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 291（改動 fixture 請同步改這個數字）" >&2
     fail=1
   fi
-  if [ "${n_rule}" -ne 508 ]; then
-    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 508" >&2
+  if [ "${n_rule}" -ne 511 ]; then
+    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 511" >&2
     fail=1
   fi
   if [ "${fail}" -ne 0 ]; then exit 1; fi
@@ -220,12 +220,12 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: parse-red 是 ${n_parse} 個，預期恰好 160（先前這一類完全沒有下限）" >&2
     exit 1
   fi
-  if [ "${n_msg}" -ne 114 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 114" >&2
+  if [ "${n_msg}" -ne 117 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 117" >&2
     exit 1
   fi
-  if [ "${n_each}" -ne 33 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 33" >&2
+  if [ "${n_each}" -ne 35 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 35" >&2
     exit 1
   fi
   echo "lint-ci-log-filter selftest ok: ${n_pass} 正向通過、${n_rule} 條規則紅、${n_parse} 條解析紅、${n_msg} 張訊息斷言（來源逐一比對相符）、${n_each} 張逐步斷言；${cg}"
@@ -1905,9 +1905,24 @@ def _word(C, S, p, stop):
                 # **掃描器把這段雙引號切成了 code**（R37 合併 r37b×r37c）：r37c 讓雙引號裡收不掉的命令替換（跨行、
                 # 或 `_cmdsub_end_case` 也配不起來的）改當 code 掃（`shell_scan` 的 `dq_ret`），C 裡是真的 code、不是挖空的
                 # 內容——這裡若照挖空處理，會在單一實體行的原文上找命令替換的收尾、找不到就 fail-closed，把常見的
-                # `X="$(` ⏎ … ⏎ `)"` 整批誤擋（`good-r37c-dq-cmdsub-multiline-case`）。照 code 讀下去：引號字元本身跳過。
+                # `X="$(` ⏎ … ⏎ `)"` 整批誤擋（`good-r37c-dq-cmdsub-multiline-case`）。照 code 讀：命令替換各自剖析，其餘是挖空的字串內容。
+                # **一路讀到這個字串自己的收尾 `"`**（#84）：前一版只跳過開頭那個 `"` 就回到主迴圈，收尾的 `"` 於是被當成下一個字串的
+                # 開頭、引號奇偶錯一位，直到下一段夾著 code 的地方才回正——同一行或下一行的另一個 `"…"` 因此變成一格一格的空白，裡面的
+                # `$(… >&2)` 沒人剖析（`bypass-r42-default-dq-second-string-cmdsub`）、`"set" -x` 的命令名讀不到（`bypass-i84-dq-multiline-then-quoted-set`）。
                 literal = False
                 skel.append("\0")
+                p += 1
+                while p < n and C[p] != '"':
+                    if C[p] == "`" or C.startswith("$(", p):
+                        end = "`" if C[p] == "`" else ")"
+                        sub, p = _lex(C, S, p + (1 if end == "`" else 2), end)
+                        subs.append(sub)
+                    else:
+                        if C[p] not in " \n":   # 字串內容全是挖空的：看到別的字元＝`_lex` 停得太早（`echo esac` 的 esac 是參數）
+                            bad_sub = True
+                        p += 1
+                if p >= n:                      # 沒看到收尾的 `"`＝`_lex` 停得太晚、一路吃到檔尾
+                    bad_sub = True
                 p += 1
                 continue
             body = S[p + 1:e]
@@ -1961,14 +1976,15 @@ def _word(C, S, p, stop):
                 while e < n and d:
                     d += (S[e] == "[") - (S[e] == "]")
                     e += 1
-                hs = _interior_subs(S, p + 2, e - 1) if not d else None   # 舊式算術裡的命令替換（缺陷 c 的相鄰形狀）
+                # 掃描器在這裡面只留收尾引號（同 `_lex` 的 `((`）；算出來的 [p, e) 還有別的 code＝結尾算錯，不解析
+                hs = None if C[p:e].strip(" \n'\"") else _interior_subs(S, p + 2, e - 1)   # 舊式算術裡的命令替換（缺陷 c 的相鄰形狀）
                 if hs is None:
                     bad_sub = True
                 else:
                     subs.extend(hs)
             literal = False
             skel.append("\0")
-            p = _clamp(C, p, e)
+            p = e if S.startswith("$[", p) else _clamp(C, p, e)   # `$[…]` 整段跳過：停在裡面的收尾引號，它會被讀成下一個字串的開頭（#84）
             continue
         glob = glob or c in "*?["
         lit.append(s)
@@ -2025,8 +2041,8 @@ def _lex(C, S, p=0, stop=None):
                 w = _opaque(C, p, p + 1)
             toks.append(w)
             p = w["e"]
-            if stop == ")" and w["lit"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾
-                cased += 1 if w["lit"] == "case" else (-1 if cased else 0)
+            if stop == ")" and w["code"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾
+                cased += 1 if w["code"] == "case" else (-1 if cased else 0)     # 看 `code`：加了引號就不是保留字（#84）
             continue
         p += len(op)
         if op in _REDIR_OPS:

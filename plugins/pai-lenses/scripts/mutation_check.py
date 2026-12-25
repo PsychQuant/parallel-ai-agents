@@ -1134,7 +1134,7 @@ MUTATIONS += [
      're.fullmatch(r"[0-9]+", prev["lit"])', "lint"),
     ('`_lex` 在 `$(case …)` 裡不追蹤 case（R37 → bypass-r37t8-strict-pipefail-in-cmdsub-case；R42 起 `--strict` 不經 `_lex`，'
      '改由 good-r42-default-subshell-cmdsub-case）',
-     '            if stop == ")" and w["lit"] in ("case", "esac"):',
+     '            if stop == ")" and w["code"] in ("case", "esac"):',
      '            if False:', "lint"),
     ('`_redir_hit` 不認 `>&-`／`<&-` 是關閉 fd（R37 → good-r37t8-close-stdin）',
      '        if tl == "-":\n            return None',
@@ -1248,7 +1248,7 @@ MUTATIONS += [
      '            hs = None if e < 0 else _interior_subs(S, p + 3, e)       # 算術展開裡的命令替換（缺陷 c）',
      '            hs = []', "lint"),
     ('`_word`：舊式算術 `$[…]` 裡的命令替換不剖析（R37 缺陷 c → bypass-r37t8-legacy-arith-cmdsub-stderr）',
-     '                hs = _interior_subs(S, p + 2, e - 1) if not d else None   # 舊式算術裡的命令替換（缺陷 c 的相鄰形狀）',
+     '                hs = None if C[p:e].strip(" \\n\'\\"") else _interior_subs(S, p + 2, e - 1)   # 舊式算術裡的命令替換（缺陷 c 的相鄰形狀）',
      '                hs = []', "lint"),
     ('`_interior_subs` 不看雙引號段（R37 缺陷 c → bypass-r37t8-cond-dq-apostrophe-cmdsub-stderr）',
      '            hs = _hidden_subs(S, k + 1, e - 1, dq=True)\n            if hs is None:\n                return None\n            out.extend(hs)\n            k = e\n',
@@ -2186,6 +2186,24 @@ MUTATIONS += [
      '            except (_Unev, RecursionError, MemoryError):', '            except (_Unev, RecursionError):', 'history-matcher'),
     ('selfcheck: 封閉清單的固定份改成集合比對（R69 Codex 的候選；R70 增量宣稱查核 → --selftest-matcher 的「封閉清單前兩棵對調沒有被抓到」「封閉清單`28ec8c3` 列了兩次沒有被抓到」）',
      '    if tuple(oracle_history.CLOSED_TREES) != _CLOSED_TREES_PIN:', '    if set(oracle_history.CLOSED_TREES) != set(_CLOSED_TREES_PIN):', 'selfcheck-matcher'),
+]
+
+# ── #84：預設模式的規則層把跨行命令替換的收尾 `"` 當成下一個字串的開頭 ──────────────────────────
+MUTATIONS += [
+    ('_word：被切成 code 的雙引號字串不讀到自己的收尾（#84 → bypass-r42-default-dq-second-string-cmdsub、bypass-i84-dq-multiline-then-quoted-set）',
+     '                while p < n and C[p] != \'"\':\n',
+     '                continue\n                while p < n and C[p] != \'"\':\n', "lint"),
+    ('_word：`_lex` 停得太早、字串內容裡露出 code 也不管（#84 → bypass-i84-dq-cmdsub-lex-lost 第一步）',
+     '                        if C[p] not in " \\n":', '                        if False:', "lint"),
+    ('_word：`_lex` 一路吃到檔尾、沒看到收尾的雙引號也不管（#84 → bypass-i84-dq-cmdsub-lex-lost 第二步）',
+     '                if p >= n:   ', '                if False:   ', "lint"),
+    ('_lex：加了引號的 `"case"` 也當成保留字（#84 → good-r42-default-dq-second-string-cmdsub 第二步）',
+     '            if stop == ")" and w["code"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾\n                cased += 1 if w["code"] == "case"',
+     '            if stop == ")" and w["lit"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾\n                cased += 1 if w["lit"] == "case"', "lint"),
+    ('_word：`$[…]` 裡掃描器留下的收尾引號不跳過（#84 → bypass-r42-default-dq-second-string-cmdsub 第四步、good-r42-default-dq-second-string-cmdsub 第三步）',
+     '            p = e if S.startswith("$[", p) else _clamp(C, p, e)', '            p = _clamp(C, p, e)', "lint"),
+    ('_word：`$[…]` 算出來的結尾越過活的 code 也照樣跳過（#84 → bypass-i84-dq-cmdsub-lex-lost 第三步）',
+     """                hs = None if C[p:e].strip(" \\n'\\"") else _interior_subs""", '                hs = _interior_subs', "lint"),
 ]
 
 EXPECTED_SURVIVE = {
