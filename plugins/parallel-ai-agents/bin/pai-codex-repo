@@ -12,7 +12,7 @@
 #   exit：0 RUNNING／DONE／ABORTED；2 FAILED；3 TIMEOUT；1 這次呼叫沒有答案（stdout 空，stderr 一行原因）。
 #   介面與 bin/codex-call 的背景模式同形，所以 engine 的輪詢、刪除、中止命令可以共用。
 #
-# 有界執行（codex exec 會卡住的條件：stdin 是沒關的 pipe 時，它會先讀到 EOF 才開始，不論有沒有給 prompt；
+# 有界執行（codex exec 會卡住、而且重現得到的條件：stdin 是沒關的 pipe 時，它會先讀到 EOF 才開始，不論有沒有給 prompt；
 # 0.138.0 與 0.180.0 都重現過）：
 #   stdin 是 /dev/null；stdout／stderr 寫檔不經 pipe；自己的 process group；到 --max-time 殺掉整個 group；
 #   不重試；每種結局都寫 status.json。

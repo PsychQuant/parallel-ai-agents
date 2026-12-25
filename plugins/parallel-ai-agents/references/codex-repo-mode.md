@@ -38,8 +38,8 @@ permission profile 不生效；舊的 read-only 只擋寫入，沒有禁讀清�
 
 ## 有界執行
 
-`codex exec` 會卡住的條件：stdin 是沒有關的 pipe。它會先讀到 EOF 才開始，給了 prompt 引數也一樣
-（0.138.0 與 0.180.0 都重現過；stdin 關掉就立刻開始）。所以：stdin 是 `/dev/null`，輸出寫檔不經 pipe，自己的 process group，
+`codex exec` 會卡住的條件，目前重現得到的是這一種：stdin 是沒有關的 pipe。它會先讀到 EOF 才開始，給了 prompt 引數也一樣
+（0.138.0 與 0.180.0；stdin 關掉就立刻開始）。別種卡法由時限處理。所以：stdin 是 `/dev/null`，輸出寫檔不經 pipe，自己的 process group，
 到 `codexMaxTime` 殺掉整個 group，不重試，每種結局都有紀錄。agent 只跑 engine 組好的命令，不自己跑 `codex`。
 
 ## 介面

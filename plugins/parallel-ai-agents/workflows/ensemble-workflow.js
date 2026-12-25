@@ -1041,9 +1041,9 @@ function daPrompt(profile, reviewerResults, A, ck) {
 // Cross-model Codex lens. By default it goes through bin/codex-call, a wrapper that does direct HTTPS
 // to the Codex backend and spawns no `codex exec` (the v2.4.0 rewrite). idd-verify, whose own
 // `codex exec` this comment used to be contrasted with, depends on this engine now and takes the same
-// path. When does `codex exec` hang? When its stdin is a pipe that nobody closes: it reads stdin to EOF
-// before it starts the turn, even when the prompt is an argument (reproduced with CLI 0.138.0 and
-// 0.180.0; with stdin closed both start at once). An agent's Bash call can hand it such a pipe.
+// path. When does `codex exec` hang? The one condition reproduced so far: its stdin is a pipe that nobody
+// closes. It reads stdin to EOF before it starts the turn, even when the prompt is an argument (CLI
+// 0.138.0 and 0.180.0; with stdin closed both start at once). An agent's Bash call can hand it such a pipe.
 // codexMode 'repo' (#125) is the one place this plugin runs `codex exec`, and only inside
 // bin/pai-codex-repo: stdin closed, output to files, own process group, a hard limit that kills the
 // whole group, no retry. The agent never runs `codex` itself in either mode.
