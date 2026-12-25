@@ -75,3 +75,13 @@ copy_docs() {
   echo "$output"
   [ "$status" -eq 0 ]
 }
+
+@test "test/README.md 的表：每一支 .bats 與 .test.mjs 恰好一列（#85）" {
+  local f name n=0 bad=0
+  for f in "${BATS_TEST_DIRNAME}"/*.bats "${BATS_TEST_DIRNAME}"/*.test.mjs; do
+    name=${f##*/}; n=$((n + 1))
+    [ "$(grep -cF "| \`$name\` |" "${BATS_TEST_DIRNAME}/README.md")" -eq 1 ] || { echo "$name 不是恰好一列"; bad=1; }
+  done
+  [ "$n" -gt 10 ]
+  [ "$bad" -eq 0 ]
+}

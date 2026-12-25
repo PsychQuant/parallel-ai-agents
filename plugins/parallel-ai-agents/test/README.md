@@ -19,11 +19,11 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 |------|------|
 | `pai-build-diff.bats` | `../bin/pai-build-diff`（ensemble-code-review 的 diff 模式建構器）|
 | `pai-codex-bundle.bats` | `../bin/pai-codex-bundle` ＋ `../bin/pai-codex-bundle-dir`（Codex leg 的 artifact 組裝器：檔案直通 `--prompt-file`、目錄組成有上限的 bundle；#45）|
-| `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，4 個 skill 的底層）|
 | `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，六個 ensemble skill 的底層）|
 | `skill-dispatch.bats` | `../skills/ensemble-*/SKILL.md` 與 `../references/engine-dispatch.md` 怎麼呼叫 engine（#154）：六個都以 `name: "<plugin 名稱>:<meta.name>"` 呼叫、不傳 `scriptPath`、啟動後核對 script、指到處置表；處置表每一列的情形與做法；backend 不可用時有 legacy 流程的四個改走 legacy、eval 不評分。只檢查文字，不啟動 Claude Code |
 | `pai-artifact-fingerprint.test.mjs` | `../bin/pai-artifact-fingerprint`（審閱對象的內容指紋）：在拋棄式 repo 上真的執行，斷言哪些變動讓指紋改變、哪些不會，失敗時 stdout 空且 exit 非零，以及不執行被審 repo 設定的程式 |
 | `pai-parse-lens-csv.bats` | `../bin/pai-parse-lens-csv`（ensemble-compose 的 `--lens-file` CSV 解析器）|
+| `pai-collect-lens-layers.bats` | `../bin/pai-collect-lens-layers`（三層 lens 疊加的層 ②③ 蒐集器：lens 包與使用者自己的 lens；#29）。全部用拋棄式的假 cache 與假使用者目錄 |
 | `pai-parse-verdict.bats` | `../bin/pai-parse-verdict`（ensemble-academic-review `--auto-iterate` 的 verdict tag 解析器）|
 | `pai-iterate-decide.test.mjs` | `../bin/pai-iterate-decide`（`--auto-iterate` 主迴圈的純狀態機：halt / 套 fix / mode 交替 / focus-rotation）|
 | `pai-iter-commit.bats` | `../bin/pai-iter-commit`（`--auto-iterate` 的 per-round checkpoint commit + 空輪防護）|
@@ -40,7 +40,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `codex-call-stream-framing.bats` | `../bin/codex-call` 的 SSE 分幀（#28）：切在 UTF-8 字中間、切在事件中間、最後一個事件沒有結尾空行、壞位元組，以及已有錯誤時不處理殘留事件 —— **macOS-only**。每一則都帶 `--_selftest-stream`，用 `--_selftest-cuts` 依位元組位移切段重播（`all` 在同一個程序內窮舉每個切點）、用 `--_selftest-end timeout` 以逾時結束重播，另有一則把每個位元組都切開的逐位元組重播，不會發 HTTPS |
 | `codex-call-auth.bats` | `../bin/codex-call` 的 `--auth chatgpt\|api-key` 與用量行（#112）—— **macOS-only**。請求端用 `--_selftest-request`（URL、method、header 名稱；`Authorization` 只印長度）與 `--_selftest-payload`，回覆端用 `--_selftest-stream`，非 200 的訊息用 `--_selftest-http-error`，背景模式用 `--_selftest-sleep`；兩個 key 變數在 setup 清掉，逐則給假值。每一則都帶鉤子或在送出前就被拒絕，不會發 HTTPS |
 | `codex-call-detach.bats` | `../bin/codex-call` 的背景模式（`--detach`／`--poll`／`--abort`／`--force-reap`；#37）—— **macOS-only**、95 case；全部走同一條 detach／lock／claim／poll 路徑，只用 `--_selftest-*` 旗標把 HTTP 換成 sleep＋寫檔（任何沒帶 selftest 旗標的 detach 都會真的發 HTTPS）。**不可與另一組 bats 在同一 checkout 並行**（`own_workers` 斷言是 checkout 級） |
-| `skill-docs.bats` | repo 根目錄的 `README.md` 與 `../CLAUDE.md` 的 skill 表（#85）：`skills/` 底下每個目錄在兩個檔都要各有一列。前幾案是 selftest，在拋棄式副本上證明檢查會紅 |
+| `skill-docs.bats` | repo 根目錄的 `README.md` 與 `../CLAUDE.md` 的 skill 表（#85）：`skills/` 底下每個目錄在兩個檔都要各有一列。前幾案是 selftest，在拋棄式副本上證明檢查會紅。另查本表：每一支 `.bats` 與 `.test.mjs` 恰好一列 |
 | `bats-teardown-safety.bats` | 護欄：macOS-only 的 `codex-call-*.bats` 在 setup 自我 skip 時，teardown 不能動到外部環境（#152：skip 發生在 `mktemp` 之前，teardown 卻 `rm -rf` 了繼承來的 `$TMP`）。以 `TMP` 指向 canary 目錄（並帶入同名的 `SETUP_DONE`、`BASE`、`HOME_ORIG`）跑每一支、斷言 canary 還在；detach 的 teardown 以 `chflags` stub 斷言沒有往下做。macOS + swift 上那幾支不 skip，本檔自己 skip。新增會 skip 的 bats 檔若有 teardown，teardown 以 setup 設的記號開頭 |
 | `lint-bats.sh` | 護欄：bats 檔內不得有裸 `!` 斷言（errexit 不觸發，斷言變 no-op；round 6 RC11）。`--selftest` 對 `fixtures/lint-bats-bad.bats` 必須拒絕 |
 | `lint-changelog-counts.sh` | 護欄：CHANGELOG 每個「N 個 case（`grep -c "^@test" <file>`）」宣稱，N 必須等於那條命令此刻的輸出（RC13 第五度復發後機械化，#37 round 10）。`--selftest` 對 `fixtures/changelog-count-bad.md` 拒絕 |
