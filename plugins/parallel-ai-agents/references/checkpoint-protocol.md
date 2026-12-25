@@ -108,7 +108,17 @@ python3 -I -c 'import shlex, subprocess, sys; sys.exit(subprocess.call([sys.argv
   "${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" '<inputs 檔>'
 ```
 
-code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔（args 有 `contextFile` 時加上它）跑工具。
+code-review 的 diff 模式改用這一段：以同樣的方式拆出參數、執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔跑工具。args 有 `contextFile` 時，先在同一個命令的開頭設 `CONTEXT_FILE`（路徑照 `shlex.quote` 加引號）：
+
+```bash
+D="$(mktemp -t pai-codereview-diff.XXXXXX)" || exit 1
+python3 -I -c 'import shlex, subprocess, sys; sys.exit(subprocess.call(["bash", sys.argv[1]] + shlex.split(open(sys.argv[2], encoding="utf-8").read())[1:]))' \
+  "${CLAUDE_PLUGIN_ROOT}/bin/pai-build-diff" '<inputs 檔>' >"$D"; rc=$?
+[ "$rc" -ne 0 ] || "${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$D" ${CONTEXT_FILE:+"$CONTEXT_FILE"} || rc=1
+rm -f "$D"; (exit "$rc")
+```
+
+結束碼 0：印出的 hash 拿去比對。3：現在沒有變更，算不同。其他：工具失敗，照下面「接回時工具失敗」。
 
 **開始審閱時工具失敗**（stdout 是空的、exit 非零），依結束碼分兩種：
 
@@ -117,7 +127,7 @@ code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pa
 
 接回之前，以 `inputs:` 的參數重算，和存下的 args（自己的紀錄或 `args.json`）裡這一行比對：相同才接回；不同就不接回，用重算的那一行組 args，開新的 run（另給新的 `checkpointRun` 或 `checkpointDir`）。hash 不得從 `args.json` 抄：抄來的永遠相同。`args.json` 席次寫得到，比對不會認證它的 `inputs:` 與其他欄位，從它讀回時先核對（見呼叫端契約）；`inputs:` 是資料，拆成參數傳給工具、不經 shell 執行，自己有紀錄就取自己的。
 
-**接回時工具失敗**（指紋工具任何非零 exit，含它的 exit 3；code-review diff 模式裡 `pai-build-diff` 的 exit 3 表示現在沒有變更，照它的 SKILL.md 算不同，不是這裡的失敗）：比對做不了，不接回。也不要自己改用 `checkpoint: false` 重跑：args 因此與存下的不同，Workflow 開的是新的 run，舊 run 的部分結果接不回，使用者卻以為接回了。告訴使用者這個中斷的 run 無法安全接回，附上 stderr 說的原因（提到路徑時照紀錄裡的原樣寫，不照抄跳脫過的 stderr），由使用者決定：修好原因（補回或更正路徑、裝 python3、修權限）之後再接回，或放棄舊 run、開新的 run（另給新的 `checkpointRun`，或 `checkpoint: false`）。
+**接回時工具失敗**（指紋工具任何非零 exit，含它的 exit 3；code-review diff 模式裡 `pai-build-diff` 以 0 與 3 以外的碼結束也算，例如 ref 已經不在、目錄不是 repo、`gh` 沒登入：它留下的是空檔，拿空檔算出的指紋必定不同，會讓呼叫端誤開新的 run；`pai-build-diff` 的 exit 3 表示現在沒有變更，算不同，不是這裡的失敗）：比對做不了，不接回。也不要自己改用 `checkpoint: false` 重跑：args 因此與存下的不同，Workflow 開的是新的 run，舊 run 的部分結果接不回，使用者卻以為接回了。告訴使用者這個中斷的 run 無法安全接回，附上 stderr 說的原因（提到路徑時照紀錄裡的原樣寫，不照抄跳脫過的 stderr），由使用者決定：修好原因（補回或更正路徑、裝 python3、修權限）之後再接回，或放棄舊 run、開新的 run（另給新的 `checkpointRun`，或 `checkpoint: false`）。
 
 engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿存下的 args 接回的呼叫端，會沿用舊版本的結論。
 

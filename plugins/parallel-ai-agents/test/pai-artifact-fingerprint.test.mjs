@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { fileURLToPath } from 'node:url'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -732,6 +732,46 @@ test('文件：協定與 CHANGELOG 不再說裁決待確認；inputs: 是資料�
   assert.ok(!/academic 的分析檔/.test(protocol), '已知限制把有給指紋工具的檔說成不在雜湊裡')
   const skill = readFileSync(join(ROOT, 'skills', 'ensemble-code-review', 'SKILL.md'), 'utf8')
   assert.ok(!/\d+ 個 bats 測試/.test(skill), 'code-review 還寫死 bats 的個數')
+})
+
+test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 diff 是工具失敗，不是「不同」（#110、#117）', () => {
+  const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
+  const m = protocol.match(/```bash\n(D="\$\(mktemp[\s\S]*?)\n```/)
+  assert.ok(m, '協定找不到 diff 模式的重算命令')
+  assert.match(protocol, /\*\*接回時工具失敗\*\*（[^）]*`pai-build-diff` 以 0 與 3 以外的碼結束也算/)
+  const skill = readFileSync(join(ROOT, 'skills', 'ensemble-code-review', 'SKILL.md'), 'utf8')
+  assert.match(skill.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)[0], /0 與 3 以外是工具失敗/)
+  const d = scratch()
+  const repo = join(d, 're po'), tmp = join(d, 'tmp'), ctx = join(d, 'con text')
+  for (const p of [repo, tmp]) mkdirSync(p)
+  for (const a of [['init', '-q'], ['config', 'user.email', 't@example.invalid'], ['config', 'user.name', 't'], ['commit', '-q', '--allow-empty', '-m', 'base']]) {
+    execFileSync('git', ['-C', repo, ...a])
+  }
+  writeFileSync(join(repo, 'a.txt'), 'one\n')
+  writeFileSync(ctx, 'context\n')
+  const run = (args, context) => {
+    const inputs = join(d, 'inputs.txt')
+    writeFileSync(inputs, spawnSync('python3', ['-I', '-c', 'import shlex, sys; print(shlex.join(sys.argv[1:]))', 'pai-build-diff', '-C', repo, ...args], { encoding: 'utf8' }).stdout)
+    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, TMPDIR: tmp }
+    delete env.CONTEXT_FILE
+    if (context) env.CONTEXT_FILE = context
+    const r = spawnSync('bash', ['-c', m[1].replace('<inputs 檔>', inputs)], { cwd: d, env, encoding: 'utf8' })
+    assert.deepEqual(readdirSync(tmp), [], '暫存的 diff 沒有刪掉')
+    return r
+  }
+  // 與開始審閱時的做法比：mktemp 建的檔（0600）加上選填的 context 檔
+  const diff = join(d, 'diff')
+  writeFileSync(diff, execFileSync('bash', [join(ROOT, 'bin', 'pai-build-diff'), '-C', repo, '--diff']), { mode: 0o600 })
+  assert.equal(run(['--diff']).stdout.trim(), fp(diff))
+  assert.equal(run(['--diff'], ctx).stdout.trim(), fp(diff, ctx))
+  const none = run(['--commits', '1'])
+  assert.equal(none.status, 3, '現在沒有變更要回 3')
+  assert.equal(none.stdout, '')
+  for (const r of [run(['--base', 'no-such-ref']), run(['--diff'], join(d, 'missing'))]) {
+    assert.ok(r.status !== 0 && r.status !== 3, `工具失敗要與「沒有變更」分得開，得到 ${r.status}`)
+    assert.equal(r.stdout, '', '工具失敗時不得印出指紋')
+  }
+  rmSync(d, { recursive: true, force: true })
 })
 
 test('文件：inputs: 照 shlex.join 寫、shlex.split 拆；協定給的重算命令照抄就能跑，結束碼照傳（#110）', () => {
