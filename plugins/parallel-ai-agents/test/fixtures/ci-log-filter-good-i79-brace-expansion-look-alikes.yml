@@ -1,0 +1,38 @@
+# #79：不會變成 `set`／`shopt` 選項的大括號照收——參數裡的檔名、編譯器的 `-W{…}`、`set --` 之後的位置參數、`find` 的 `{}`、加了引號的。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: arguments of ordinary commands
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          mkdir -p src out/{bin,lib}
+          touch src/{a,b}.c
+          find . -name '*.c' -exec echo {} \;
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: non-literal command name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          "${CC:-echo}" -W{all,extra} -I{a,b} src/{a,b}.c >/dev/null
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: positional parameters
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -- {a,b} -{e,x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: quoted braces
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          "${CMD:-echo}" "-{e,x}" >/dev/null
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

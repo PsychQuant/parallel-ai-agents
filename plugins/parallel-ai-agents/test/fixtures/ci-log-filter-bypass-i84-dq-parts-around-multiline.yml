@@ -1,0 +1,75 @@
+# #84 的驗證找到：一個雙引號字串因為裡面有跨行（或含 `$'…'`）的命令替換而被切成 code 時，前一版只剖析那個命令替換。同一個字串裡寫在它**前面**的單行命令替換、
+# 以及字串的字面部分（`"/dev/stderr$(…)"`、`"SHELLOPTS=$(…)"`）都沒有人看。bash 5.2 實跑：每一步都把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: leaking substitution before a multi-line one
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(echo "::error::$PR_TITLE" >&2)$(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: leaking backquotes before a multi-line one
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "`echo ::error::$PR_TITLE >&2` $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: leaking substitution before an ANSI-C string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(echo "::error::$PR_TITLE" >&2) $(printf $'a')" 2>&1 | python3 scripts/neutralise.py
+      - name: leaking substitution inside arithmetic
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(( $(echo "::error::$PR_TITLE" >&2; echo 1) + 1 )) $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: leaking substitution inside a parameter default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${NOPE:-$(echo "::error::$PR_TITLE" >&2)} $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: literal part of a redirection target
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$PR_TITLE" > "/dev/stderr$(
+          true
+          )"
+          echo hi 2>&1 | python3 scripts/neutralise.py
+      - name: literal part around the substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$PR_TITLE" > "/dev/$(
+          echo -n
+          )stderr"
+          echo hi 2>&1 | python3 scripts/neutralise.py
+      - name: literal key of an env assignment
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          env "SHELLOPTS=$(
+          echo xtrace
+          )" bash -c ': "$PR_TITLE"'
+          echo hi 2>&1 | python3 scripts/neutralise.py

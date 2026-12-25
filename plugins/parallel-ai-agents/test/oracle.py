@@ -248,6 +248,11 @@ KNOWN_DISAGREE = {
         {"dir": "繞過", "hash": "sha256:07122326ab334c4e429bc9474a7b24cbbf983fa16653709fecc7feefb1b2703b", "why": "`${X:-set} ${Y:--x}` 與 `\"$CMD\" \"$ARG\"` 形狀相同，預設模式不擋；`--strict` 的正面文法不收非字面的命令名。"},
     ("ci-log-filter-known-i79-opaque-whole-word-expansion.yml", "option name from an expansion"):
         {"dir": "繞過", "hash": "sha256:cb680f078e8718f1301977d8878b1758158af23ce95fe25b24adf8a89ce234c7", "why": "同上：`${X:-shopt} -so ${Y:-xtrace}` 與 `\"$CC\" -o \"$OUT\"` 形狀相同。"},
+    # #79：命令名不是字面的 shell，`x` 與 `c` 合寫，或接在字面的包裝命令後面（lint 規則層已知不涵蓋第 5 條）。
+    ("ci-log-filter-known-i79-opaque-shell-and-wrappers.yml", "combined xc on a non-literal shell"):
+        {"dir": "繞過", "hash": "sha256:0ce4400c5d17c758c579f52f657cc2ba9854d7a1bc0e8f2030a0bf02d8f29dfc", "why": "`${X:-bash} -xc '…'` 與 `\"$CC\" -xc file` 形狀相同，預設模式不擋；`--strict` 的正面文法不收非字面的命令名。"},
+    ("ci-log-filter-known-i79-opaque-shell-and-wrappers.yml", "env before a non-literal shell"):
+        {"dir": "繞過", "hash": "sha256:d765a1ab740a0e4539476b8ec773a9b251e355ea6fd852b9202587167bb45010", "why": "包裝命令（`env`、`exec`、`nohup`…）後面的 shell 名不是字面時與任何參數形狀相同，逐個補是列拼法；`--strict` 擋。"},
     # **神諭的 python3 是 stub**：它不檢查路徑存不存在，所以真 python3 的「can't open file '<路徑>'」（路徑裡帶著展開後的
     # PR 文字、寫在 python3 自己的 stderr）在這裡不會出現。lint 擋下是對的，神諭量不到——這是儀器的盲區，不是 lint 的誤擋。
     ("ci-log-filter-bypass-strict-group-expansion-in-filter-path.yml", "expansion in the filter path"):
