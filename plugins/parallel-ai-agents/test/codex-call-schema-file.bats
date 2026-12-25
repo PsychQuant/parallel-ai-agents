@@ -45,22 +45,33 @@ PY
   [ "$status" -eq 0 ]
   sized_schema "$T/big.json" 1048577
   run --separate-stderr payload --json-schema "$T/big.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema $T/big.json: larger than the 1 MiB limit (1048576 bytes)"* ]]
   # symlink 的大小是它自己的，不是目標的
   ln -s "$T/big.json" "$T/link.json"
   run --separate-stderr payload --json-schema "$T/link.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$stderr" == *"larger than the 1 MiB limit"* ]]
+}
+
+@test "--json-schema: a UTF-16 or UTF-32 file is refused, not sent as text full of NULs" {
+  local enc
+  for enc in utf-16 utf-16-le utf-16-be utf-32-le; do
+    python3 -c 'import sys; open(sys.argv[1], "wb").write("{\"type\":\"object\"}".encode(sys.argv[2]))' "$T/wide.json" "$enc"
+    run --separate-stderr payload --json-schema "$T/wide.json" "hello"
+    [ "$status" -eq 4 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"--json-schema $T/wide.json: "* ]]
+  done
 }
 
 @test "--json-schema: --output and the prompt are reported missing before the schema is looked at" {
   run --separate-stderr "$BIN" --json-schema "$T/broken.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ "$stderr" = "error: --output is required" ]
   run --separate-stderr payload --json-schema "$T/broken.json" "  "
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ "$stderr" = "error: empty prompt" ]
 }
 

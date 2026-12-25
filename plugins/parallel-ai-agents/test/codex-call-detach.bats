@@ -436,7 +436,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   mkdir -p "$BASE/$old" "$BASE/$new"; printf 'x\n' > "$BASE/$old.out.md"; printf 'x\n' > "$BASE/$new.out.md"
   touch -t 202001010000 "$BASE/$old" "$BASE/$old.out.md"
   mkdir -p "$BASE/not-a-run"; touch -t 202001010000 "$BASE/not-a-run"
-  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "live"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "live"   # 掃 $old 時 stderr 有一行（#52）
   live="$output"
   touch -t 202001010000 "$BASE/$live"                 # 舊 mtime 但持鎖中 → 必須留下
   lpid=$(pgrep -f -- "--_worker $live" | head -1)
