@@ -2,7 +2,7 @@
 name: ensemble-code-review
 description: |
   Claude + Codex 雙 AI 獨立審閱程式碼，交叉比對找共識和盲點。
-  4 Claude teammates（architecture, correctness, security, devils-advocate）+ Codex GPT-5.5 獨立審一遍，最後合成比較表。
+  4 Claude teammates（architecture, correctness, security, devils-advocate）+ Codex 獨立審一遍，最後合成比較表。
   可審：檔案/目錄現狀、uncommitted diff（--diff）、分支比較（--base <ref>）、最近 N 個 commit（--commits N）、--since <ref>、PR（--pr N）。
   Use when: 程式碼、技術文件、設計文件發布前需要嚴格審閱；或 commit / PR 前審變更。
 argument-hint: "[FILE_OR_DIR | --diff | --base <ref> | --commits <N> | --since <ref> | --pr <N>] [--focus '...'] [--replicas N] e.g. 'src/auth/', '--diff', '--base main', '--pr 123'"
@@ -25,7 +25,7 @@ allowed-tools:
 
 # /ensemble-review — Orchestrated Team + Codex 交叉審閱
 
-4 個 Claude teammates（orchestrated team）+ 1 個 Codex（gpt-5.x）各自獨立審閱，合成比較表找出共識和盲點。
+4 個 Claude teammates（orchestrated team）+ 1 個 Codex 各自獨立審閱，合成比較表找出共識和盲點。
 
 > **原理同 Ensemble OCR**：不同模型、不同角色的錯誤模式不重疊。4 個 Claude 以不同專業角度審閱且互相挑戰，Codex 提供跨模型盲驗。
 
@@ -40,7 +40,7 @@ allowed-tools:
 │   ├── security — injection、secrets、權限、輸入驗證（攻擊者視角）
 │   └── devils-advocate — 讀前 3 人結論，反駁「通過」判斷
 │
-└── Codex（gpt-5.x，完全獨立 process，跨模型盲驗）
+└── Codex（完全獨立 process，跨模型盲驗）
 
 → 5 份 findings 合併去重 → 比較表
 ```
@@ -48,7 +48,7 @@ allowed-tools:
 **為什麼 5 個？**
 - 4 個 Claude teammates 在同一個 team 裡**互相挑戰**（不是各自獨立報告）
 - Devil's Advocate 的工作是**試著證明其他 3 個的通過判斷是錯的**
-- Codex 是完全不同的模型家族（gpt-5.x），提供**跨模型盲驗**
+- Codex 是完全不同的模型家族，提供**跨模型盲驗**
 
 ## 執行流程
 
@@ -166,7 +166,7 @@ esac
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 1. 解析 harness 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js`。
-2. **解析 codex 治理**（#23，codexEnabled=true 必經）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`（缺席 fail-fast + 安裝指令）。
+2. **解析 codex 治理**（#23，codexEnabled=true 必經）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex（diff 模式先刪 `$DIFF_FILE`）。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
 3. 解析 wrapper 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/bin/codex-call`（**用絕對路徑**，不賭 workflow agent shell 的 PATH —— install-time PATH 注入是 version-pinned、可能 stale/不存在）。
 4. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" code` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"code"`，不可改成 `"custom"`** —— 理由（`profile.title` 無 args 覆寫路徑）在該文件。
 5. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `scriptPath`（harness 絕對路徑）+ `args`：
@@ -193,8 +193,8 @@ esac
    - **`file` 可以是目錄**（#45）：Codex leg 一律經 `pai-codex-bundle`（預設取 `codexCallPath` 同目錄；可用 `codexBundlePath` 覆蓋）——檔案逐 byte 直通、目錄組成有上限的 bundle。不需要也不應該自己先把目錄內容讀出來或串成暫存檔。
    - **遷移（#45）**：`file` 模式現在依賴 `codexCallPath` 同目錄的 `pai-codex-bundle`（目錄還要 `pai-codex-bundle-dir` 與 python3）。從 `${CLAUDE_PLUGIN_ROOT}/bin/` 傳路徑就自動滿足；外部 consumer 若把 `codex-call` 複製到別處，要一起複製這兩支，或傳 `codexBundlePath`。
 
-   - `codexEnabled: true` → Codex（gpt-5.x）作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 只看 artifact，結果多一則 INFO `codex: context not sent`。
-   - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast = 2.5× credit）。
+   - `codexEnabled: true` → Codex 作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 只看 artifact，結果多一則 INFO `codex: context not sent`。
+   - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast 的 credit 消耗較高）。
 6. Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
 
 > 跨模型獨立性由 harness 保證：codexPrompt **不**提及 Claude reviewers、**不**餵 Codex 他們的 findings；DA 則**會**讀 Claude reviewers 的完稿 findings（兩者 prompt builder 分開）。DA 為 downstream node（讀完稿，非 live SendMessage）。
@@ -202,6 +202,8 @@ esac
 #### Backend B — Legacy TeamCreate + Codex Bash（fallback）
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
+>
+> **派發之前先解析 codex 治理（#23、#49）**：同 Backend A 第 2 步。失敗就停，4 個 teammate 也不派；成功就把印出的兩個字面值填進 2b 的 `<CODEX_MODEL>`、`<CODEX_EFFORT>`。
 
 > **diff 模式時**（不只換路徑字串）：① 把下方 prompt 的 `審閱範圍：{FILE_OR_DIR}` 換成 `審閱範圍（diff）：$DIFF_FILE`；② **在每個 reviewer prompt 開頭加一句框架引導**：「以下是一份 diff，只審變更行、評估**變更的影響面與回歸風險**；需要時自行 Read 周邊原始碼補 context」——否則 teammate 會用『審整棵原始碼樹』的 mental model 看 diff（如 architecture 的『檔案組織/死碼』對著一份 diff 語意走樣）；③ TeamCreate 的 `description` 不要塞 temp 檔路徑，用「diff review」之類描述。devil's-advocate 走 SendMessage 不受影響。
 
@@ -424,7 +426,7 @@ Agent:
 #    組好，不要在這裡自己仿寫。
 "$CLAUDE_PLUGIN_ROOT/bin/pai-codex-bundle" -- "$ARTIFACT" -- \
   "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
-  --model "$CODEX_MODEL" --effort "$CODEX_EFFORT" \
+  --model '<CODEX_MODEL>' --effort '<CODEX_EFFORT>' \
   --service-tier fast --max-time 600 \
   --instructions "你是嚴謹的審閱者，用繁體中文輸出。"
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
@@ -502,7 +504,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 >
 > **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
 >
-> **Fast mode**：傳 `--service-tier fast`，wrapper 內部會翻譯成 backend 接受的 `priority`（codex CLI 內部也是這樣翻譯）。Fast = 1.5× 速度、2.5× credit（gpt-5.x）；ensemble 場景值得，因為 user 在等。
+> **Fast mode**：傳 `--service-tier fast`，wrapper 內部會翻譯成 backend 接受的 `priority`（codex CLI 內部也是這樣翻譯）。Fast 較快、credit 消耗較高，倍率依模型而定；ensemble 場景值得，因為 user 在等。
 >
 > **OAuth token**：wrapper 自動讀 `~/.codex/auth.json`（codex CLI 的同一份），到期前 5 分鐘自動 refresh，用 file lock 避免 ensemble 平行 race。
 
@@ -548,7 +550,7 @@ Codex prompt 應包含：
 
 ### 審閱者
 - **Claude Team**: architecture, correctness, security, devils-advocate（orchestrated）
-- **Codex GPT-5.5**: 獨立盲驗
+- **Codex**: 獨立盲驗
 
 ### 共識（≥2 個來源都指出）
 | # | 問題 | 嚴重性 | 來源 | 說明 |

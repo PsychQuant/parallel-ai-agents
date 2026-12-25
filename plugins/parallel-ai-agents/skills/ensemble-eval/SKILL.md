@@ -59,6 +59,11 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
    }
    ```
 
+   `--codex` 時改成 `"codexEnabled": true`，另傳 `"codexCallPath": "${CLAUDE_PLUGIN_ROOT}/bin/codex-call"` 與
+   `codexModel`、`codexEffort`：第一次 run 之前依 [`references/codex-governance.md`](../../references/codex-governance.md)
+   解析一次，K 次 run 用同一組值。解析失敗就停在這裡，照該檔「解析失敗時」辦，不派發、不自己改成不跑 Codex；
+   engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
+
    ⚠️ **每次 run 給自己的 `checkpointDir`（#103）**。K 次 run 的 args 完全相同，不給的話會共用預設目錄
    `~/.cache/pai-ensemble/<dirKey>/`：第 i 次中途中斷、第 i+1 次開跑時，後者的席次會接著前者的部分結果做，
    各 run 就不再獨立，量到的偵測率失真。協定見 `references/checkpoint-protocol.md`。本 skill 不在 `contextBlock`

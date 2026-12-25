@@ -2,7 +2,7 @@
 
 Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 
-目前只裝一個 plugin：`parallel-ai-agents`。把任務平行派發給多個 AI agent（Claude teammates + Codex GPT-5.5），各自**獨立執行**後交叉比對，找出共識與盲點。
+目前只裝一個 plugin：`parallel-ai-agents`。把任務平行派發給多個 AI agent（Claude teammates + Codex），各自**獨立執行**後交叉比對，找出共識與盲點。
 
 ## 安裝
 
