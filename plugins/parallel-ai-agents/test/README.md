@@ -24,7 +24,8 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `pai-parse-verdict.bats` | `../bin/pai-parse-verdict`（ensemble-academic-review `--auto-iterate` 的 verdict tag 解析器）|
 | `pai-iterate-decide.test.mjs` | `../bin/pai-iterate-decide`（`--auto-iterate` 主迴圈的純狀態機：halt / 套 fix / mode 交替 / focus-rotation）|
 | `pai-iter-commit.bats` | `../bin/pai-iter-commit`（`--auto-iterate` 的 per-round checkpoint commit + 空輪防護）|
-| `pai-eval-grade.test.mjs` | `../bin/pai-eval-grade`（eval 評分器：detect 容差聚合 / fix 修稿驗證 —— eval 裡唯一確定性、可單元測的部分）|
+| `pai-eval-grade.test.mjs` | `../bin/pai-eval-grade`（eval 評分器：detect 容差聚合 / fix 修稿驗證 —— eval 裡唯一確定性、可單元測的部分）。#74：integrity 紀錄的判定用**真的 harness 輸出**釘住（每一種「leg 沒跑完」各跑一次）——harness 改 title 而 grader 沒跟上會紅 |
+| `pai-bound-external.test.mjs` | `../bin/pai-bound-external`（舊路徑 Backend B 把 codex-call 失敗輸出截斷、遮罩、加 fence 的 filter；#72）。它載入 harness 裡 `pai-external-text` 標記之間那一段，所以這裡釘的是**兩邊一致**（同一批輸入經真的 harness 與經這支，body 相同）、fail-closed（harness 壞掉時絕不把輸入原樣印出）與兩份 SKILL.md 的接線 |
 | `codex-call-error-extract.bats` | `../bin/codex-call` 的 SSE error 訊息提取（`--selftest-error-extract`）—— **macOS-only**（codex-call 是 `#!/usr/bin/swift` script），在非 macOS 環境自我 skip |
 | `codex-profile.bats` | repo root `.codex-pro/profile.yaml`（#48 專案層 codex-pro profile pin）—— 用 `references/codex-governance.md` 同組正規式鎖住解析後字面、重複 key、git 追蹤；fixture 三層優先序（不依賴 codex-pro cache）；形狀驗證拒絕注入。與 governance 文件是連動點（codex-pro#18 / #19）|
 | `plugin-manifest.bats` | `../.claude-plugin/plugin.json` 與 repo 根目錄 `marketplace.json` 的 description（#86）：不含版本號、兩處相同、最多 400 字元（版本紀錄只放 CHANGELOG）|
@@ -48,6 +49,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 `pai-build-diff.bats` 涵蓋：5 種模式（`--diff`/`--base`/`--since`/`--commits`/`--pr`）、退出碼契約（0 有 diff／3 無變更／1 錯誤）、ref/N 驗證（injection、dashed-ref、0/leading-zero、位數溢位）、untracked 安全（symlink no-follow、FIFO no-hang、換行檔名 C-quote）、empty-tree base、未知 mode 的多位元組 regression。
 
 `ensemble-workflow.test.mjs` 涵蓋 harness 的 **fail-closed 不變式**：unknown profile、空 lens 組合、core lens 被 skip（null）/ error（throw）/ devil's-advocate 缺席 → 一律 HIGH integrity（不可假 PASS）、codex 缺席 → INFO 非阻塞、mergeDedup 對 malformed severity 穩健。把「null-skip fail-open」的修正鎖死成 regression。（純 node，無框架；把 workflow script body 包成可 import 的 async 函式、注入 mock globals 實跑。）checkpoint（#103）那幾案另外把 prompt 裡組好的 python 讀檔器、紀錄命令與 args 比對程式抽出來，以暫存目錄當 `HOME` **實際執行**（需要 python3），並比對 JS 與 python 算出的雜湊。
+`ensemble-workflow.test.mjs` 涵蓋 harness 的 **fail-closed 不變式**：unknown profile、空 lens 組合、core lens 被 skip（null）/ error（throw）/ devil's-advocate 缺席 → 一律 HIGH integrity（不可假 PASS）、codex 缺席 → INFO 非阻塞（#27：codex-call 回報的失敗原因——title 是標準 title 加至多一個括號限定語、且 file 為 null 或本來就是 INFO 才捕獲：強制 INFO、多筆合成一筆且各自有界、只帶標準欄位；title 以該片語開頭的其他 finding 保留自己的嚴重度／file，但 body 一樣受保護——經 `boundExternalText()` 剝字元／遮罩憑證（整段文字上的 PEM 與跨行引號值、再逐行；全數字值只有 token 計數欄位保留；#73：再遮家目錄路徑裡的使用者名稱、信箱、帳號識別的 key 與內文裡的 `org-…`／`user-…` id，一般診斷文字原樣保留）／反引號串與 sentinel 先處理再頭部優先截斷，組成「inline code 單行摘要＋一律 fence 框起來的 UNTRUSTED 引用」、整段 ≤ 3000 code point，sentinel 中和最後再做一次；對抗輸入下的線性時間；agent 本身未完成用不同 title 並區分 skip／errored，錯誤訊息 ≤ 3 行／300 code point）、mergeDedup 對 malformed severity 穩健。把「null-skip fail-open」的修正鎖死成 regression。（純 node，無框架；把 workflow script body 包成可 import 的 async 函式、注入 mock globals 實跑。）
 
 ## 跑法
 
