@@ -113,10 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     equality 守得住「同步」，守不住「有 bump」。**git 跑不起來時報錯而非略過** ——
     「閘門沒跑」與「無需 bump」是兩回事
   - `check_csvs` 內的 profile 檢查 — CSV 檔名必須是既有 profile（真源查 `bin/pai-list-profiles`）；
-    並對「lens 進不到該 profile 專屬 skill」的情況發警告：`minutes` **有**專屬 skill
-    （`/ensemble-minutes-review`，v2.22.0 出貨）但尚未呼叫 collector（接線缺口，追蹤於 #40），
-    `general` / `custom` 則本來就沒有專屬 skill。兩種情況下該 profile 的層 ②③ lens 都只在
-    `/ensemble-compose --base <profile>` 生效。**這個警告是掃 SKILL.md 文字的啟發式，
+    並對「lens 進不到該 profile 專屬 skill」的情況發警告：有專屬 skill 但它沒有呼叫 collector
+    （前例是 `/ensemble-minutes-review`，本版由 #40 接上），或像 `general` / `custom` 本來就沒有專屬 skill。
+    兩種情況下該 profile 的層 ②③ lens 都只在 `/ensemble-compose --base <profile>` 生效。**這個警告是掃 SKILL.md 文字的啟發式，
     可能誤判**（R5 實測：註解掉的呼叫會被判成沒接、散文提及會被判成已接），訊息本身有標注
   - CSV 形狀：未知 header 欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus` 的列、
     整份複製 catalog 造成的欄位錯位，全部改為 error
@@ -243,6 +242,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`bin/pai-collect-lens-layers` 遇到讀不到的那一層會出聲，不再崩潰或看起來像沒裝（#56）**：
+  - pack 的 `lenses/` 或 `~/.claude/pai-lenses/` 沒有搜尋權限時，Python 3.13 以前整支 traceback、exit 1，連讀得到的那一層也沒了
+    （3.14 起會變成沒有警告的 `absent`）。現在那一層是 `corrupt` 加一條警告，另一層照常。
+  - `<profile>.csv` 是懸空的 symlink 或不是一般檔時，原本是安靜的 `absent`，現在也是 `corrupt`。
+  - marketplace 目錄或 cache 根目錄看不進去時，原本安靜略過、可能改選較低的版本，現在會警告。
+  - `pai-lenses/` 是空目錄時不再說「已安裝但 plugin.json 缺 version」；有目錄被略過、旁邊只剩非 semver 目錄時，警告改說有目錄被略過。
+- **`bin/pai-parse-lens-csv` 不再安靜截斷 focus（#41）**：某一列的欄位數多於 header（多半是 focus 裡的逗號沒用雙引號包）時 exit 1
+  並點名第幾列。原本照收，reviewer 只收到第一個逗號之前的字，錯位的值還可能被當成 `override`。pack 的 CSV 早就由 `validate.py`
+  以同一個判定擋下，個人的 CSV 與 `--lens-file` 沒有這道檢查。多出來的欄全是空的（尾端多逗號）仍照收。
+- **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
+  沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
+  它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
 - **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。
 - **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會 `git init` 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
 - **`test/codex-call-detach.bats` 在非 macOS 上會 `rm -rf` 外部環境的 `$TMP`（#152）**。`setup()` 在 `TMP="$(mktemp -d)"` 之前就 skip（不是 macOS 或沒有 swift），bats 照樣跑 `teardown()`，而 `teardown()` 無條件 `rm -rf "$TMP"`，刪掉的是外部環境繼承來的值（很多容器 export `TMP=/tmp`）；同一個 teardown 還會在 `BASE` 沒設時對 `/*/` 的每個目錄名呼叫 `--abort`，並在 `HOME_ORIG` 沒設時把 `HOME` 設成空字串。現在 `setup()` 一開頭 `unset SETUP_DONE BASE`，`mktemp` 之後才設 `SETUP_DONE=1`，`teardown()` 第一行 `[ -n "${SETUP_DONE:-}" ] || return 0`，`BASE` 沒設時不迴圈。`codex-call-json-schema.bats` 與 `codex-call-stream-framing.bats` 的 teardown（只還原 `HOME`，不刪東西）加上同樣的記號。macOS + swift 上 setup 不 skip，清理行為不變；會踩到的是在 Linux、容器或沒有 swift 的機器上跑整個 `test/`、環境裡又有 `TMP` 的情形。修正後不論環境裡有沒有 `TMP`，skip 路徑都不清任何東西。
@@ -1062,7 +1073,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 56 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 11 個是 #41 加的）。
+  本檔現為 59 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 11 個是 #41 加的、3 個是上面讀不到／損壞那幾項的）。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

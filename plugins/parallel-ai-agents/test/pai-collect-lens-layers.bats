@@ -1122,3 +1122,80 @@ assert b.startswith("提示：個人 lens「docs」已收錄，本機可刪"), b
   run "$BIN"
   [ "$status" -eq 2 ]
 }
+
+@test "#56 讀不到的那一層是損壞、不是缺席：pack 的 lenses/、user 目錄、marketplace 目錄不可搜尋 → 有警告、另一層照常、不 traceback" {
+  # `is_file()`／`glob()` 對 EACCES 的行為隨 Python 版本不同（3.13 丟例外、3.14 回 False），兩種都不對。
+  unpriv_setup
+  mkpack psychquant 1.0.0
+  printf 'key,focus\np,fp\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nu,fu\n' > "${USERDIR}/code.csv"
+  local dir want
+  for dir in "${PACK}/lenses" "$USERDIR" "${CACHE}/psychquant"; do
+    case "$dir" in "$USERDIR") want=user ;; "${CACHE}/psychquant") want=market ;; *) want=pack ;; esac
+    chmod 000 "$dir"
+    run as_collector "$BIN" code
+    chmod 755 "$dir"
+    echo "$want: $output"
+    [ "$status" -eq 0 ]
+    [ "${output#*Traceback}" = "$output" ]
+    python3 -c '
+import json,sys
+d=json.loads(sys.argv[1]); want=sys.argv[2]
+status={l["name"]: l["status"] for l in d["layers"]}
+keys=[x["key"] for x in d["lenses"]]
+assert keys==(["p"] if want=="user" else ["u"]), keys
+assert status=={"pack": {"pack":"corrupt","user":"ok","market":"absent"}[want], "user": "corrupt" if want=="user" else "ok"}, status
+assert len(d["warnings"])==1, d["warnings"]
+' "$output" "$want"
+  done
+}
+
+@test "#56 user CSV 損壞（編碼壞、欄位多於 header、懸空 symlink、是目錄）→ corrupt 加一條警告，pack 照常" {
+  mkpack psychquant 1.0.0
+  printf 'key,focus\np,fp\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  local kind f
+  for kind in encoding overflow dangling directory; do
+    f="${USERDIR}/${kind}/code.csv"
+    mkdir -p "${USERDIR}/${kind}"
+    case "$kind" in
+      encoding) printf 'key,focus\nu,\377\376\n' > "$f" ;;
+      overflow) printf 'key,focus\nu,a, b\n' > "$f" ;;
+      dangling) ln -s /nonexistent/code.csv "$f" ;;
+      directory) mkdir "$f" ;;
+    esac
+    PAI_USER_LENS_DIR="${USERDIR}/${kind}" run "$BIN" code
+    echo "$kind: $output"
+    [ "$status" -eq 0 ]
+    python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+assert [x["key"] for x in d["lenses"]]==["p"], d["lenses"]
+assert {l["name"]: l["status"] for l in d["layers"]}=={"pack":"ok","user":"corrupt"}, d["layers"]
+assert len(d["warnings"])==1 and "code.csv" in d["warnings"][0], d["warnings"]
+' "$output"
+  done
+}
+
+@test "#56 pai-lenses/ 是空的 → absent、不警告；有目錄被略過、旁邊只有非 semver 目錄 → 不怪 plugin.json" {
+  mkdir -p "${CACHE}/psychquant/pai-lenses"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+assert d["layers"][0]["status"]=="absent" and d["warnings"]==[], d
+' "$output"
+  mkdir -p "${CACHE}/psychquant/pai-lenses/unknown" "${BATS_TEST_TMPDIR}/real"
+  ln -s "${BATS_TEST_TMPDIR}/real" "${CACHE}/psychquant/pai-lenses/1.0.0"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+assert d["layers"][0]["status"]=="unversioned", d
+assert len(d["warnings"])==2 and "symlink" in d["warnings"][0], d["warnings"]
+assert "略過" in d["warnings"][1] and "plugin.json" not in d["warnings"][1], d["warnings"]
+' "$output"
+}

@@ -211,7 +211,7 @@ def find_pack_dir(cache_root, warnings):
         traceback、exit 1，連層 ③ 都沒蒐集到。
     略過會改變選版（被略過的可能正是最高版），所以每個都印警告。"""
     candidates = []
-    live_seen = orphan_seen = skipped_seen = False
+    live_seen = skipped_seen = False
 
     def skip(path, why):
         nonlocal skipped_seen
@@ -220,14 +220,26 @@ def find_pack_dir(cache_root, warnings):
 
     try:
         cache_real = cache_root.resolve()
-        homes = sorted(cache_root.glob(f"*/{PACK_PLUGIN}")) if cache_root.is_dir() else []
+        markets = sorted(cache_root.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return None, None, "absent", None
     except OSError as e:
         warnings.append(f"無法讀取 plugin cache（{cache_root}）：{e} —— 層 ② 已略過。")
         return None, None, "absent", None
+    homes = []
+    for market in markets:
+        # 逐一 stat 而不是 glob：glob 會吞掉不可搜尋的 marketplace 目錄，看起來像沒裝。
+        home = market / PACK_PLUGIN
+        try:
+            if stat.S_ISDIR(os.stat(home).st_mode):
+                homes.append(home)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            # 連裡面有沒有 pack 都不知道，不算「裝了但不可用」；但可能藏著最高版，所以要說。
+            warnings.append(f"看不到 {market} 裡有沒有 {PACK_PLUGIN}（{e.strerror or e}），略過這個 marketplace（不參與選版）。")
     for home in homes:
         try:
-            if not home.is_dir():
-                continue
             children = list(home.iterdir())
         except OSError as e:
             skip(home, f"無法列出內容（{e.strerror or e}）")
@@ -255,7 +267,6 @@ def find_pack_dir(cache_root, warnings):
                 skip(child, f"無法判斷是否為孤兒（{e.strerror or e}；多半是權限）")
                 continue
             if orphan:
-                orphan_seen = True
                 continue
             live_seen = True
             key = version_key(child.name)
@@ -269,14 +280,14 @@ def find_pack_dir(cache_root, warnings):
             if not same:
                 return None, None, "ambiguous", (winners, why)
         return winners[0], winners[0].name, "ok", None
-    # 只剩孤兒 = Claude Code 已解除安裝、還沒清掉的殘留 → 沒裝（靜默）
-    if orphan_seen and not live_seen and not skipped_seen:
+    # 沒有任何現役或被略過的版本目錄（空的 pai-lenses/、或只剩孤兒 = Claude Code 已解除安裝、
+    # 還沒清掉的殘留）→ 沒裝（靜默）
+    if not live_seen and not skipped_seen:
         return None, None, "absent", None
-    # 有 pai-lenses 目錄卻挑不出 semver 版本 = 裝了但不可用，不是沒裝。
-    # detail "skipped"：唯一的現役候選都被上面略過了（理由已在 warnings），不是 plugin.json 缺 version。
-    if homes:
-        return None, None, "unversioned", ("skipped" if skipped_seen and not live_seen else None)
-    return None, None, "absent", None
+    # 有版本目錄卻挑不出 semver 版本 = 裝了但不可用，不是沒裝。有目錄被上面略過時（理由已在 warnings），
+    # 成因可能是略過，不能只怪 plugin.json 缺 version："skipped" = 全部被略過，"mixed" = 剩下的都不是 semver。
+    detail = None if not skipped_seen else ("mixed" if live_seen else "skipped")
+    return None, None, "unversioned", detail
 
 
 def ambiguous_warning(tied, why):
@@ -312,8 +323,23 @@ def ambiguous_warning(tied, why):
 
 def parse_csv(path):
     """→ (lenses, status, warning)。解析委派給 pai-parse-lens-csv。"""
-    if not path or not path.is_file():
+    if not path:
         return [], "absent", None
+    # 不用 is_file()：所在目錄不可搜尋時，Python 3.13 以前丟 PermissionError（traceback、exit 1，
+    # 另一層也沒了），3.14 起回 False（看起來像沒裝）。只有「這個名字不存在」是缺席；
+    # 在、卻讀不到（權限、懸空 symlink、不是一般檔）是損壞，要出聲、不影響另一層。
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return [], "absent", None
+    except OSError as e:
+        return [], "corrupt", f"lens CSV 讀不到（{path}）：{e.strerror or e}"
+    try:
+        regular = stat.S_ISREG(os.stat(path).st_mode)
+    except OSError as e:
+        return [], "corrupt", f"lens CSV 讀不到（{path}，多半是懸空的 symlink）：{e.strerror or e}"
+    if not regular:
+        return [], "corrupt", f"lens CSV 不是一般檔（{path}）"
     proc = subprocess.run(
         [sys.executable, str(PARSER), str(path)],
         capture_output=True, text=True,
@@ -418,6 +444,10 @@ def main():
     elif pack_status == "unversioned" and detail == "skipped":
         warnings.append(
             f"{PACK_PLUGIN} 的非孤兒版本目錄全部被略過（理由見上方警告），沒有可載入的版本。本層已略過。"
+        )
+    elif pack_status == "unversioned" and detail == "mixed":
+        warnings.append(
+            f"{PACK_PLUGIN} 沒有可載入的版本：有目錄被略過（理由見上方警告），其餘的目錄名不是 semver。本層已略過。"
         )
     elif pack_status == "unversioned":
         warnings.append(

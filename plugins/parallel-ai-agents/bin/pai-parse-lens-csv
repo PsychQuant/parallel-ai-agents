@@ -11,6 +11,8 @@ CSV，每列 = 一個自訂 lens，輸出 JSON array 到 stdout：
   - needsSrt / override ∈ {1,true,yes}（不分大小寫）→ true；否則省略該欄
   - 保留列序、不去重（跨來源去重由 harness 做：預設 first-wins，標了
     override 的列才取代同 key 的既有 lens —— 見 #29）
+  - 某一列的欄位數多於 header（多半是 focus 裡的逗號沒用雙引號包）→ stderr + exit 1：照收會把 focus
+    安靜截斷，錯位的值還可能被當成 override。validate.py 對 pack 的 CSV 是同一個判定
   - 檔案不存在/不可讀 → stderr + exit 1
 
 退出碼：0 成功（含空 array）；1 錯誤；2 用法錯。
@@ -31,12 +33,15 @@ def main():
         print("用法：pai-parse-lens-csv <csv-path>", file=sys.stderr)
         return 2
     path = sys.argv[1]
-    out = []
+    out, overflow = [], []
     try:
         # utf-8-sig：吃掉 Excel/Windows 存檔的 BOM，否則首欄 header 變 '﻿key'
         # → 每列 r.get('key') 回 None → 整批 lens 被靜默丟棄。
         with open(path, newline="", encoding="utf-8-sig") as f:
-            for row in csv.DictReader(f):
+            for n, row in enumerate(csv.DictReader(f, restkey="__extra__"), start=2):
+                if any((v or "").strip() for v in row.get("__extra__") or ()):
+                    overflow.append(str(n))
+                    continue
                 key = (row.get("key") or "").strip()
                 focus = (row.get("focus") or "").strip()
                 if not key or not focus:
@@ -52,6 +57,10 @@ def main():
         return 1
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         print(f"讀 CSV 失敗: {e}", file=sys.stderr)
+        return 1
+    if overflow:
+        print(f"第 {'、'.join(overflow)} 列（header 是第 1 列）的欄位數多於 header —— 多半是 focus 裡的逗號"
+              "沒有用雙引號包起來，那會讓 focus 被截斷、後面的欄位錯位", file=sys.stderr)
         return 1
     json.dump(out, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
