@@ -1149,8 +1149,9 @@ function daPrompt(profile, reviewerResults, A, ck) {
   const summary = reviewerResults
     .map(
       (r) =>
-        `${r.lens}${r.ok === false ? ' (ERRORED — did not run)' : ''}: ` +
-        ((r.findings || []).map((f) => `[${f.severity}] ${oneLine(f.title)}`).join('; ') || '(passed)')
+        r.ok === false
+          ? `${r.lens} (ERRORED — did not run): no result`
+          : `${r.lens}: ` + ((r.findings || []).map((f) => `[${f.severity}] ${oneLine(f.title)}`).join('; ') || '(passed)')
     )
     .join('\n')
   return [
@@ -2555,9 +2556,9 @@ const codexThunk = codexOn
   ? () =>
       agent(codexPrompt(profile, A, CKPT), { schema: (codexMode(A) === 'repo' ? repoSchema : (x) => x)(CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA), label: 'codex', phase: 'review', model: AGENT_MODEL })
         .then((r) => (r == null
-          ? { lens: 'codex', findings: [], ok: false, agentFailure: { kind: 'skipped' } }   // → process gap
-          : { lens: 'codex', findings: codexFindings(r.findings || []), ok: true, repoTree: parseRepoTree(r.repoTree), label: 'codex', resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
-        .catch((e) => ({ lens: 'codex', findings: [], ok: false, agentFailure: { kind: 'errored', error: e && e.message != null ? e.message : e } }))
+          ? { lens: 'codex', codexSeat: true, findings: [], ok: false, agentFailure: { kind: 'skipped' } }   // → process gap
+          : { lens: 'codex', codexSeat: true, findings: codexFindings(r.findings || []), ok: true, repoTree: parseRepoTree(r.repoTree), label: 'codex', resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
+        .catch((e) => ({ lens: 'codex', codexSeat: true, findings: [], ok: false, agentFailure: { kind: 'errored', error: e && e.message != null ? e.message : e } }))
   : null
 // #103: rides the same barrier, LAST in the array. After an args edit the journal answers only the calls
 // before the first changed one in dispatch order; that call and every call after it run again, even with
@@ -2591,7 +2592,9 @@ const initResult = initThunk ? round1All[round1All.length - 1] || { saved: false
 const round1 = (initThunk
   ? (codexThunk ? [round1All[reviewThunks.length], ...round1All.slice(0, reviewThunks.length)] : round1All.slice(0, -1))
   : round1All).filter(Boolean)
-const reviewerResults = round1.filter((r) => r.lens !== 'codex')
+// By seat, not by name: a caller may name a lens of its own `codex`.
+const codexResult = round1.find((r) => r.codexSeat)
+const reviewerResults = round1.filter((r) => !r.codexSeat)
 
 // Phase 2: devil's-advocate adversarially refutes the reviewers' judgments (also fail-aware).
 phase('adversarial')
@@ -2616,7 +2619,7 @@ const scratchResult = await callAgent(scratchCleanupPrompt(SCRATCH), { schema: S
 // so the verdict cannot be PASS with a core lens missing. A missing Codex lens is a non-blocking
 // INFO process gap (the Claude-lens verdict stands).
 phase('merge')
-const okLenses = new Set(round1.filter((r) => r.ok).map((r) => r.lens))
+const okLenses = new Set(reviewerResults.filter((r) => r.ok).map((r) => r.lens))
 const integrity = []
 for (const l of activeLenses) {
   if (!okLenses.has(l.key)) {
@@ -2626,7 +2629,7 @@ for (const l of activeLenses) {
 if (!da.ok) {
   integrity.push({ lens: 'devils-advocate', severity: 'HIGH', title: 'devils-advocate did not complete', file: null, body: 'the adversarial pass errored — pass judgments were not challenged (fail-closed).' })
 }
-if (codexOn && !okLenses.has('codex')) {
+if (codexOn && !(codexResult && codexResult.ok)) {
   // #27: a DIFFERENT title from the codex agent's own 'cross-model pass incomplete'. The two can
   // never both be present (this one is pushed only when the codex agent returned nothing — no
   // findings of its own), so this is not about mergeDedup; it is about meaning: that one says
@@ -2634,7 +2637,7 @@ if (codexOn && !okLenses.has('codex')) {
   // never finished, so nobody read codex-call's output. Under a shared title the report could not
   // tell them apart. Body shape matches codexFailureBody: one fixed summary line (table-safe), then
   // the runtime's error — external text — bounded and fenced as quoted data, never spliced mid-sentence.
-  const fail = (round1.find((r) => r.lens === 'codex') || {}).agentFailure || { kind: 'unknown' }
+  const fail = (codexResult || {}).agentFailure || { kind: 'unknown' }
   const what = fail.kind === 'skipped'
     ? 'returned no result — the user skipped it, or its API call failed for good (the runtime does not say which)'
     : fail.kind === 'errored' ? 'errored' : 'did not complete (no reason available)'
@@ -2677,9 +2680,8 @@ if (codexOn && codexContextMode(A) === 'too-long') {
 }
 // #125: a run in repo mode says what Codex read. Not when the seat failed (its one INFO finding already
 // names the mode) or had nothing to review.
-const codexSeat = round1.find((r) => r.lens === 'codex')
-const codexRepoTree = (codexSeat && codexSeat.repoTree) || null
-if (codexOn && codexMode(A) === 'repo' && codexSeat && codexSeat.ok && (A.diffFile || A.file || A.contextFile || A.contextBlock) && !codexSeat.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
+const codexRepoTree = (codexResult && codexResult.repoTree) || null
+if (codexOn && codexMode(A) === 'repo' && codexResult && codexResult.ok && (A.diffFile || A.file || A.contextFile || A.contextBlock) && !codexResult.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
   processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: read the repository itself', file: null, body: neutraliseSentinels(codexRepoNote(codexRepoTree)) })
 }
 if (initResult && !initResult.saved) {

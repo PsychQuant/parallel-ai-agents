@@ -401,6 +401,42 @@ test('#124＋#137 agent() 當場 throw（不是回傳 rejected promise）時結�
   }
 })
 
+// 引擎以前用 lens 名稱 codex 認跨模型席次，自訂 lens 也叫 codex 時兩者互相頂替。
+test('自訂 lens 的 key 叫 codex：它失敗照樣出 HIGH，Codex 席次失敗照樣出 INFO，devil\'s-advocate 看得到它的結果', async () => {
+  const args = { profile: 'custom', customLenses: [{ key: 'codex', focus: 'codex 的用法' }, { key: 'logic', focus: 'y' }], diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' }
+  const run = async (a, failing) => {
+    let da = ''
+    const out = await runEnsemble(a, async (p, o) => {
+      if (o.label === 'devils-advocate') da = String(p)
+      if (o.label === failing) throw new Error('ECONNRESET')
+      return { findings: o.label === 'review:codex' ? [{ severity: 'LOW', title: '自訂角度的發現', file: null, body: 'b' }] : [], saved: true, cleaned: true }
+    })
+    return { out, da }
+  }
+  const lensDown = await run(args, 'review:codex')
+  assert.equal(lensDown.out.verdict, 'FINDINGS', '自訂 lens 兩次都失敗，verdict 卻是 PASS')
+  assert.deepEqual(lensDown.out.findings.map((f) => [f.severity, f.title]), [['HIGH', 'codex lens did not complete']])
+  assert.match(lensDown.da, /^codex \(ERRORED/m)
+  const seatDown = await run(args, 'codex')
+  assert.ok(seatDown.out.findings.some((f) => f.severity === 'INFO' && f.title === 'cross-model agent did not complete'), 'Codex 席次沒跑完，報告看不出來')
+  for (const codexEnabled of [true, false]) {
+    assert.match((await run({ ...args, codexEnabled }, null)).da, /^codex: \[LOW\] 自訂角度的發現$/m, "devil's-advocate 看不到這個 lens 的結果")
+  }
+})
+
+test("沒跑完的席次在 devil's-advocate 的摘要裡不寫成 (passed)", async () => {
+  let da = ''
+  await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, async (p, o) => {
+    if (o.label === 'devils-advocate') da = String(p)
+    if (o.label === 'review:security') throw new Error('ECONNRESET')
+    return { findings: [], saved: true }
+  })
+  const line = da.split('\n').find((l) => l.startsWith('security'))
+  assert.match(line, /ERRORED — did not run/)
+  assert.ok(!line.includes('(passed)'), line)
+  assert.match(da, /^correctness: \(passed\)$/m)
+})
+
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
   const seen = []
   let failed = false
