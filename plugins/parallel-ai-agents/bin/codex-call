@@ -330,7 +330,8 @@ func httpErrorMessage(status: Int, body: String, auth: String, secret: String? =
 
 // The line printed at the end of a call. The four numbers come from the terminal event's
 // `response.usage`; with --auth api-key they are what the call is billed on. A terminal event without
-// usage, or no terminal event at all, gives `usage unknown` — never zeros.
+// usage, or no terminal event at all, gives `usage unknown` — never zeros. Cache writes are a fifth
+// number at the end, only when the response reports them: an absent field is not a zero.
 func usageSummary(_ usage: [String: Any]?) -> String {
     guard let u = usage,
           let input = (u["input_tokens"] as? NSNumber)?.intValue,
@@ -338,7 +339,9 @@ func usageSummary(_ usage: [String: Any]?) -> String {
     else { return "usage unknown" }
     let cached = ((u["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? NSNumber)?.intValue ?? 0
     let reasoning = ((u["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? NSNumber)?.intValue ?? 0
+    let written = ((u["input_tokens_details"] as? [String: Any])?["cache_write_tokens"] as? NSNumber)?.intValue
     return "usage input=\(input) cached_input=\(cached) output=\(output) reasoning=\(reasoning)"
+        + (written.map { " cache_write=\($0)" } ?? "")
 }
 
 // MARK: - SSE error message extraction
@@ -1263,9 +1266,11 @@ func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     return clampToBudget(stripInvisibleUnicode(sanitizeBackendText(joined)), maxBytes: maxBytes, maxLines: maxLines)
 }
 
-/// #112: the worker's own `usage …` line, for --poll to repeat when it reports DONE. Only a line of
+/// #112: the worker's own `usage …` line, repeated by --poll when it reports DONE and by --abort and
+/// --force-reap before they delete the run (a worker stopped mid-call wrote none). Only a line of
 /// exactly the shape usageSummary() prints is repeated — worker.log also carries backend text, and
-/// nothing else from it belongs on a successful poll's stderr.
+/// nothing else from it belongs on their stderr. The shape is all that is checked: whoever can
+/// write the run directory can put a line of that shape there (contract §6 (5)).
 func usageLineFromWorkerLog(_ dir: String) -> String? {
     let tail = tailOfFile(dir + "/worker.log", maxLines: 12, maxBytes: 1200)
     let prefix = "[codex-call] "
@@ -1273,7 +1278,7 @@ func usageLineFromWorkerLog(_ dir: String) -> String? {
         guard line.hasPrefix(prefix) else { continue }
         let rest = String(line.dropFirst(prefix.count))
         if rest == "usage unknown" { return rest }
-        if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}$",
+        if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}( cache_write=[0-9]{1,12})?$",
                       options: .regularExpression) != nil { return rest }
     }
     return nil
@@ -1519,6 +1524,7 @@ func doAbort(id: String) -> Never {
     case .marked: break
     }
     removeDefaultOutput(meta, id: id)   // R3-H8
+    if let u = usageLineFromWorkerLog(dir) { log(u) }   // #112: spent, even though the result is discarded
     // R3-M5 (requirements): a run dir we could not remove is not "aborted" — say so.
     guard removeRun(dir) else {
         // L-R5-7: nothing left to clean is success, not a cleanup failure.
@@ -1589,6 +1595,7 @@ func doForceReap(id: String) -> Never {
     let out = runsBase() + "/" + id + ".out.md"
     var st = stat()
     let haveOutput = lstat(out, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0
+    if let u = usageLineFromWorkerLog(dir) { log(u) }   // #112: nothing when the directory is gone
     // No claim, no `reported`: the documented bypass. A concurrent poll/abort gets `unknown run id`.
     // Round 11 R11-5: "always retrieves the output" must survive a failed cleanup — the token
     // carries the output path (contract §2 lists it; round 10 printed a third token it had not).
@@ -1930,7 +1937,8 @@ func parseArgs() -> Args {
             Auth: --auth chatgpt reads ~/.codex/auth.json (auto-refreshes if expired);
                   --auth api-key reads CODEX_API_KEY or OPENAI_API_KEY and no file.
             Every finished call ends with a `usage input=… cached_input=… output=… reasoning=…`
-            line on stderr (`usage unknown` when the reply carried no usage).
+            line on stderr, plus ` cache_write=…` when the reply reports cache writes
+            (`usage unknown` when the reply carried no usage).
             """)
             exit(0)
         case "--":

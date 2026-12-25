@@ -54,6 +54,8 @@ DELTA='{"type":"response.output_text.delta","delta":"hello"}'
 DONE_USAGE='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":30}}}'
 DONE_BARE='{"type":"response.completed","response":{"status":"completed"}}'
 DONE_PARTIAL='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":5}}}'
+DONE_CACHE_WRITE='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":6},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8}}}}'
+DONE_CACHE_WRITE_0='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":0},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8}}}}'
 
 wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   for _ in $(seq 1 80); do
@@ -140,7 +142,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ "$status" -eq 0 ]
   run pyjson 'print(d["reads_auth_json"])' <<<"$output"
   [ "$output" = "True" ]
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'print(d["reads_auth_json"])' <<<"$output"
   [ "$output" = "False" ]
@@ -375,6 +377,22 @@ os.replace(p+".new",p)' "$meta"
   [[ "$stderr" == *"usage input=3 cached_input=0 output=5 reasoning=0"* ]]
 }
 
+@test "usage: cache_write is printed when the response has it, zero included, and left out when it does not" {
+  local line='[codex-call] usage input=10 cached_input=4 output=20 reasoning=8'
+  sse "$T/w.sse" "$DELTA" "$DONE_CACHE_WRITE"
+  run --separate-stderr stream "$T/w.sse" "hi"
+  [ "$status" -eq 0 ]
+  grep -qxF -- "$line cache_write=6" <<<"$stderr"
+  sse "$T/z.sse" "$DELTA" "$DONE_CACHE_WRITE_0"
+  run --separate-stderr stream "$T/z.sse" "hi"
+  [ "$status" -eq 0 ]
+  grep -qxF -- "$line cache_write=0" <<<"$stderr"
+  sse "$T/u.sse" "$DELTA" "$DONE_USAGE"
+  run --separate-stderr stream "$T/u.sse" "hi"
+  [ "$status" -eq 0 ]
+  grep -qxF -- "$line" <<<"$stderr"
+}
+
 @test "usage: printed on both routes" {
   sse "$T/u.sse" "$DELTA" "$DONE_USAGE"
   run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/u.sse" --auth api-key "hi"
@@ -406,6 +424,52 @@ os.replace(p+".new",p)' "$meta"
   [ "$POLL_RC" -eq 0 ]
   [ "$POLL_OUT" = "DONE $BASE/$id.out.md" ]
   [[ "$POLL_ERR" != *"usage"* ]]
+}
+
+# 已經跑完、還沒回報的一個 run：worker 在 worker.log 寫了用量行、已釋放鎖。印 id。
+finished_run() {
+  local id
+  id=$("$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-usage "hi") || return 1
+  for _ in $(seq 1 80); do [ -e "$BASE/$id/status" ] && break; sleep 0.25; done
+  [ -e "$BASE/$id/status" ] && echo "$id"
+}
+
+@test "usage: --poll repeats a line that carries cache_write, and no line with anything after it" {
+  id=$(finished_run)
+  sed -i.bak 's/reasoning=7$/reasoning=7 cache_write=9/' "$BASE/$id/worker.log"
+  wait_terminal "$id"
+  [ "$POLL_OUT" = "DONE $BASE/$id.out.md" ]
+  grep -qxF '[codex-call] usage input=11 cached_input=5 output=13 reasoning=7 cache_write=9' <<<"$POLL_ERR"
+
+  id=$(finished_run)
+  sed -i.bak 's/reasoning=7$/reasoning=7 cache_write=9 and more/' "$BASE/$id/worker.log"
+  wait_terminal "$id"
+  [ "$POLL_OUT" = "DONE $BASE/$id.out.md" ]
+  [[ "$POLL_ERR" != *"usage input"* ]]
+}
+
+@test "usage: --abort of a finished run repeats its usage line on stderr; stdout stays one token" {
+  id=$(finished_run)
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ABORTED" ]
+  [[ "$stderr" == *"[codex-call] usage input=11 cached_input=5 output=13 reasoning=7"* ]]
+}
+
+@test "usage: --force-reap of a finished run repeats its usage line on stderr; stdout stays one token" {
+  id=$(finished_run)
+  run --separate-stderr "$BIN" --force-reap "$id"
+  [ "$status" -eq 0 ]
+  [ "$output" = "REAPED $BASE/$id.out.md" ]
+  [[ "$stderr" == *"[codex-call] usage input=11 cached_input=5 output=13 reasoning=7"* ]]
+}
+
+@test "usage: --abort of a run that was stopped mid-call has no usage to repeat" {
+  id=$("$BIN" --detach --model m --effort e --_selftest-sleep 30 --_selftest-usage "hi")
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 0 ]
+  [ "$output" = "ABORTED" ]
+  [[ "$stderr" != *"usage"* ]]
 }
 
 @test "--_selftest-usage requires --_selftest-sleep" {
