@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
   - **呼叫端要做的事**：兩個值都已經明確傳的不用改；其餘的兩個都傳（可照 `references/codex-governance.md` 從 codex-pro 解析），或在 engine 傳 `codexEnabled: false`。釘選 `codex-call` 快照的下游在更新快照前，先確認每一個呼叫都傳兩個值，額度探測這類小呼叫也算。遷移說明在 `references/codex-call-contract.md` §8。
   - **skill**：`references/codex-governance.md` 新增「解析失敗時」：codex-pro 缺席、或哪一層都沒有給值時，整個審閱停在清楚的訊息，不派發任何 agent，也不自己改成不跑 Codex。那段命令成功時把兩個值印在 stdout。舊路徑（Backend B）以前沒寫要先解析，命令又讀另一次 Bash 呼叫設的變數（到那裡已經是空的）；現在派發前先解析、把字面值填進命令。`ensemble-eval --codex` 以前沒寫要傳這兩個值，已補上。
-  - 測試：`codex-call-args.bats` 新增 7 則；`ensemble-workflow.test.mjs` 新增 3 則；新增 `test/codex-governance.bats`，把文件裡的解析命令抽出來執行。既有測試的每個呼叫都改成明確傳兩個值。
+  - 測試：新增 `test/codex-call-required.bats`，7 個 case（`grep -c "^@test" test/codex-call-required.bats`），與 `test/codex-governance.bats`，7 個 case（`grep -c "^@test" test/codex-governance.bats`）——後者把文件裡的解析命令抽出來執行；`ensemble-workflow.test.mjs` 新增 3 則。既有測試的每個呼叫都改成明確傳兩個值。
 - **skill、CLAUDE.md 與 README 不再寫 Codex 的模型世代名稱（#49）**：那些名稱已經過時，實際用哪一個由 codex-pro 的治理契約決定。Fast mode 的倍率依模型而定，也不再寫固定數字。
 - **`plugin.json` 與 `marketplace.json` 的 description 改成兩句話，不再帶版本紀錄（#86）**。原本 `plugin.json` 的 description 有 1,662 字元，是從 v2.22.0 往回累積的 release notes，停在 v2.22.0；marketplace 的 entry 也停在 v2.21.0。現在兩處相同：說 plugin 是什麼（多個角度互不重疊的 Claude reviewer、devil's advocate、可加的 Codex 跨模型盲驗、合併去重）與 Codex 走 `bin/codex-call`，不含版本號；版本紀錄只在本檔。`version` 欄位不動。新增 `test/plugin-manifest.bats`：description 不含版本號、兩處相同、最多 400 字元。
 - **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
