@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`maxAgents` 裝不下的 lens 不再無聲消失（#29）**。`maxAgents` 給得小（下限 4），或自訂 lens 太多時，engine 從 lens 清單的尾端砍起，內建的 lens 也可能被砍；以前只寫進執行紀錄，報告是 `PASS`，`stats.lensProvenance` 還寫著 `added`。現在每個被砍的 lens 在 `stats.lensProvenance` 多一筆 `action: "dropped"`（同一個 key 以最後一筆為準），結果多一則 INFO `lenses dropped by the agent ceiling`，點名是哪幾個。verdict 不受影響：上限是呼叫端自己給的。
 - **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。
 - **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會 `git init` 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
 - **`test/codex-call-detach.bats` 在非 macOS 上會 `rm -rf` 外部環境的 `$TMP`（#152）**。`setup()` 在 `TMP="$(mktemp -d)"` 之前就 skip（不是 macOS 或沒有 swift），bats 照樣跑 `teardown()`，而 `teardown()` 無條件 `rm -rf "$TMP"`，刪掉的是外部環境繼承來的值（很多容器 export `TMP=/tmp`）；同一個 teardown 還會在 `BASE` 沒設時對 `/*/` 的每個目錄名呼叫 `--abort`，並在 `HOME_ORIG` 沒設時把 `HOME` 設成空字串。現在 `setup()` 一開頭 `unset SETUP_DONE BASE`，`mktemp` 之後才設 `SETUP_DONE=1`，`teardown()` 第一行 `[ -n "${SETUP_DONE:-}" ] || return 0`，`BASE` 沒設時不迴圈。`codex-call-json-schema.bats` 與 `codex-call-stream-framing.bats` 的 teardown（只還原 `HOME`，不刪東西）加上同樣的記號。macOS + swift 上 setup 不 skip，清理行為不變；會踩到的是在 Linux、容器或沒有 swift 的機器上跑整個 `test/`、環境裡又有 `TMP` 的情形。修正後不論環境裡有沒有 `TMP`，skip 路徑都不清任何東西。
@@ -236,7 +237,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **行為改變**：title 只是「含有」那兩段字的 finding 不再被排除，會參與命中判定。
   - issue-driven-dev 的 verify gate 與文件還只認得舊的 title，在那個 repo 追蹤：PsychQuant/issue-driven-development#966。
   - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`checkpoint: args.json not saved`
-    （#103）、`scratch: temporary files may remain`（#137）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
+    （#103）、`scratch: temporary files may remain`（#137）、`lenses dropped by the agent ceiling`（`maxAgents`）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
     也不表示 run 壞掉。它們的 body 裡有 `errored` 這類字，原本會被當成一般 finding 比對；現在另外計數，列在
     每個 run 的 `notes`。
   - regression：`test/pai-eval-grade.test.mjs` 新增 6 個 #74 測試，其中 5 個拿**真的 harness**

@@ -430,6 +430,29 @@ test('#29 stats.lensProvenance 記錄 added / overridden / ignored', async () =>
   assert.equal(byKey.perf.action, 'added', JSON.stringify(prov))
 })
 
+test('maxAgents 裝不下的 lens：provenance 記 dropped（#29）、一則 INFO 點名是誰，verdict 與席次數不受影響', async () => {
+  const { seen, impl } = captureLenses()
+  const args = { profile: 'code', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc', maxAgents: 4,
+    customLenses: [{ key: 'security', focus: 'REPLACED', override: true }, { key: 'perf', focus: 'P' }] }
+  const out = await runEnsemble(args, impl)
+  assert.deepEqual(seen.map((s) => s.key), ['architecture', 'correctness'], '前提不成立：沒有裁掉 lens')
+  // 每個 key 的最後一筆是最終處置；先前的 added／overridden 留著，看得出被丟的是哪一層的 lens
+  const last = Object.fromEntries(out.stats.lensProvenance.map((p) => [p.key, p]))
+  assert.deepEqual(last.security, { key: 'security', origin: 'custom', action: 'dropped' })
+  assert.deepEqual(last.perf, { key: 'perf', origin: 'custom', action: 'dropped' })
+  assert.equal(last.architecture.action, 'added')
+  assert.equal(out.verdict, 'PASS')
+  assert.equal(out.stats.integrity, 0)
+  const notes = out.findings.filter((f) => f.title === 'lenses dropped by the agent ceiling')
+  assert.equal(notes.length, 1, JSON.stringify(out.findings))
+  assert.equal(notes[0].severity, 'INFO')
+  assert.match(notes[0].body, /security, perf\b/)
+  assert.match(notes[0].body, /maxAgents\b.*\b4\b/)
+  // 裝得下時兩樣都沒有
+  const all = await runEnsemble({ ...args, maxAgents: 16 }, allPass)
+  assert.ok(!all.findings.some((f) => /dropped/.test(f.title)) && !all.stats.lensProvenance.some((p) => p.action === 'dropped'))
+})
+
 // ── #37 codex leg：artifact 不得經過 wrapper agent 的 context ────────────────
 // #37 的成因：codexPrompt 要 agent 先「讀」 artifact、再把它「寫」回暫存檔，
 // 同一份 bytes 兩次過 context（實測 ~976k token）。tool call 之間的模型延遲

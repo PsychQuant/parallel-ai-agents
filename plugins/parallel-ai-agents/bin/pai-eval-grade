@@ -101,6 +101,7 @@ const PROCESS_NOTES = new Map([
   ['codex: context not sent', 'codex'],              // #108
   ['checkpoint: args.json not saved', 'checkpoint'], // #103
   ['scratch: temporary files may remain', 'scratch'], // #137
+  ['lenses dropped by the agent ceiling', 'harness'], // maxAgents
 ])
 function isProcessNote(f) {
   return Boolean(f && typeof f === 'object' && !f.file && typeof f.title === 'string' && PROCESS_NOTES.has(f.title) && PROCESS_NOTES.get(f.title) === f.lens)

@@ -82,7 +82,9 @@
  *   includeLenses: [string]                           — pull lenses from OTHER profiles: ["code.security", "academic.methodology"]
  *   customLenses : [{ key, focus, needsSrt? }]        — caller-defined reviewer roles ("自由組合"); appended to the active set
  *   maxAgents    : integer                            — override the reviewer ceiling (default 16, hard-capped to 4..30):
- *                                                     lenses × replicas + codex + DA. With checkpointing on, one more
+ *                                                     lenses × replicas + codex + DA. Lenses that do not fit are dropped from
+ *                                                     the end of the set: an INFO finding names them, and stats.lensProvenance
+ *                                                     ends with one { action: 'dropped' } record for each. With checkpointing on, one more
  *                                                     agent (checkpoint-init) is dispatched outside this ceiling, and
  *                                                     every run ends with one scratch-cleanup agent (#137), also outside it.
  *   daFocus / codexInstructions / codexMaxTime        — override the profile defaults (used by profile:"custom")
@@ -2179,6 +2181,7 @@ const maxAgents = Math.min(30, Math.max(4, Math.floor(Number(A.maxAgents) || MAX
 const maxBaseLenses = Math.max(1, maxAgents - (codexOn ? 1 : 0) - 1) // reserve Codex + DA
 if (assembled.length > maxBaseLenses) {
   log(`pai-ensemble: lens set ${assembled.length} → ${maxBaseLenses} (maxAgents=${maxAgents}, codex=${codexOn}); extra lenses dropped`)
+  assembled.slice(maxBaseLenses).forEach((l, i) => lensProvenance.push({ key: l.key, origin: originBySlot[maxBaseLenses + i], action: 'dropped' }))
   assembled = assembled.slice(0, maxBaseLenses)
 }
 const activeLenses = assembled
@@ -2423,6 +2426,12 @@ if (codexOn && !okLenses.has('codex')) {
 // #103: args.json not saved is a process note, not an integrity gap — the review itself is
 // complete; only the "resume without the caller's own copy of args" convenience is missing.
 const processNotes = []
+// The ceiling is the caller's own choice, so a lens it leaves out is a note, not an integrity gap; but the
+// report must say which angle nobody looked at (a built-in lens can be the one dropped).
+const droppedLenses = lensProvenance.filter((p) => p.action === 'dropped').map((p) => p.key)
+if (droppedLenses.length) {
+  processNotes.push({ lens: 'harness', severity: 'INFO', title: 'lenses dropped by the agent ceiling', file: null, body: `not run: ${droppedLenses.join(', ')}. The ceiling is maxAgents = ${maxAgents} agents, ${codexOn ? 'Codex and the' : 'the'} devil's-advocate included; raise maxAgents (at most 30) or disable another lens to run them.` })
+}
 // The `detail` of checkpoint-init and scratch-cleanup is a line their command printed, or whatever the seat
 // wrote instead: it can name a path under the user's home directory, and nothing bounds it. It lands in the
 // same report as the codex leg's text, so it gets the same treatment (#73), as one line of inline code.
