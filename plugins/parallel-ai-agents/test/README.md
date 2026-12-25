@@ -51,8 +51,9 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `codex-call-detach.bats` | `../bin/codex-call` 的背景模式（`--detach`／`--poll`／`--abort`／`--force-reap`；#37）—— **macOS-only**、95 case；絕大多數案例走同一條 detach／lock／claim／poll 路徑（另有 5 個不走：1 個同步路徑、2 個對原始碼／契約文件的靜態斷言、2 個 lint 呼叫），用 `--_selftest-sleep`（加上 -fail／-grace／-ignore-term／-prelock-sleep／-gc-age 這幾個修飾旗標）把 streamCodex 換成 sleep＋寫檔，另有 `--_selftest-classify` 與 `--selftest-error-extract` 兩個不經 worker 的鉤子（任何通過參數驗證、沒帶 `--_selftest-sleep` 的 detach，worker 都會真的發 HTTPS）。**不可與另一組 bats 在同一 checkout 並行**（`own_workers` 斷言是 checkout 級） |
 | `contract-run-id.bats` | `../references/codex-call-contract.md` §6 的跨 uid 列與 `../bin/codex-call`（#77）：worker 的 argv 帶著 run id，契約就必須寫明別的 uid 讀得到它、讀到之後能以檔名植入，以及它和 HOME 注入的組合。只比對文字，不是 macOS-only。前三案是 selftest |
 | `codex-call-force-reap.bats` | `../bin/codex-call` 的 `--force-reap` 送訊號順序（#53）：每個 SIGTERM／SIGKILL 的前一次 `ps` 必須列出那個 pid，`ps` 失敗時不沿用舊清單 —— **macOS-only**。送訊號與等待的每一則都走 `--_selftest-reap`（`ps` 的答案照劇本給，等待印成 `wait`），不查也不動任何程序；最後一案只比對契約 §9；真的終止 worker 的路徑在 `codex-call-detach.bats` |
+| `codex-protocol-conformance.bats` | `codex-protocol-conformance.py`（#123）：從官方 Codex 原始碼與 `codex-call` 抽出協定清單、做集合比對，並把差異開成 issue。全部離線：官方檔案與 `codex-call` 用 `fixtures/codex-protocol/` 的虛構檔，`git`／`gh` 用 stub。只有第一則讀真的 `../bin/codex-call` 與 `codex-protocol-accepted.json`：抽取程式認不得 `codex-call` 的寫法時它會紅，補上或記下一項差異不會。說明見下面「官方協定的每日檢查」|
 | `lint-bats.sh` | 護欄：bats 檔內不得有裸 `!` 斷言（errexit 不觸發，斷言變 no-op；round 6 RC11）。`--selftest` 對 `fixtures/lint-bats-bad.bats` 必須拒絕 |
-| `lint-contract-enumerations.sh` | 護欄：`references/codex-call-contract.md` 自稱封閉的列舉（各命令的 stdout token、exit-1 答案、abort 表列數、§6 項數、`R10-B5s` pattern 唯一性、§6 第 (5) 項的 meta 欄位清單與個數）必須與 `bin/codex-call` 一致（#37 round 11——同型手打枚舉缺陷在一輪契約裡復發四次；meta 欄位那一項是 #71，從 `readMeta` 的回傳值一路跟到每個字面下標，看不懂的用法報錯而不略過）。`--selftest` 對 `fixtures/contract-enum-bad/` 八個 fixture 各自拒絕，而且必須是被檔名開頭字母那一項檢查拒絕；`f-*` 三個還必須恰好只報一條（契約增加 meta 欄位時三份要一起補，否則它們會因為同一個無關的理由被拒絕，子檢查拿掉也看不出來）；另以 `fixtures/contract-enum-meta-forms.swift` 鎖住抽取結果（每種讀取寫法各一、每種「長得像但不是 meta 讀取」的寫法各一），`fixtures/contract-enum-meta-unfollowed-*.swift` 三個檔必須被拒絕。`--meta-reads [檔]` 只印抽出的欄位與行號 |
+| `lint-contract-enumerations.sh` | 護欄：`references/codex-call-contract.md` 自稱封閉的列舉（各命令的 stdout token、exit-1 答案、abort 表列數、§6 項數、`R10-B5s` pattern 唯一性、§6 第 (5) 項的 meta 欄位清單與個數）必須與 `bin/codex-call` 一致（#37 round 11——同型手打枚舉缺陷在一輪契約裡復發四次；meta 欄位那一項是 #71，從 `readMeta` 的回傳值一路跟到每個字面下標，看不懂的用法報錯而不略過）。`--selftest` 把**現行**的契約與 `codex-call` 各改壞一處（腳本裡的 `mutant` 清單，每一項檢查都有），每一份都必須恰好報一條、而且是檔名開頭字母那一項；要改的那段字找不到時 selftest 失敗，更新 `mutant` 即可。另以 `fixtures/contract-enum-meta-forms.swift` 鎖住抽取結果（每種讀取寫法各一、每種「長得像但不是 meta 讀取」的寫法各一），`fixtures/contract-enum-meta-unfollowed-*.swift` 三個檔必須被拒絕。`--meta-reads [檔]` 只印抽出的欄位與行號 |
 | `lint-changelog-counts.sh` | 護欄：CHANGELOG 每個「N 個 case（`grep -c "^@test" <file>`）」／「N 條（`grep -c …`）」／「N 個（`grep -c …`）」宣稱，加上第四種「N 量詞（`python3 -c "<expr>"`）」的資料結構長度宣稱（#33 verify R30/R31 加入，LEN_CLAIM）——共四種形式，封閉列舉，不得類推第五種，N 必須等於那條命令此刻的輸出（RC13 第五度復發後機械化，#37 round 10；#33 verify R13/R14 加後兩種）。指向 sibling plugin 的 `../` 路徑在非 monorepo 佈局缺席時跳過並註明。`--selftest` 對 `fixtures/changelog-count-bad.md` 拒絕、對再次餵入的 `fixtures/changelog-count-sibling-file-missing.md`（在 `../pai-lenses` 不存在的分支下）接受——沒有獨立的 `changelog-count-sibling-absent.md` 這個檔案、對 `changelog-count-sibling-file-missing.md`（sibling 目錄在、檔不在）拒絕（該斷言只在 monorepo 佈局跑）|
 | `lint-ci-log-filter.sh` | 護欄：`.github/workflows/*.yml`／`*.yaml`（全部 workflow）每一個 `run:` step 都必須經 `../pai-lenses/scripts/neutralise.py`（**`run:` 區塊之內的 pipeline 位置**）或帶 `# LOG-FILTER:` 註解明示不過濾與理由。**R18 起是白名單解析器**：只認明確列出的結構（plain key、block 清單、block scalar），其餘一律 fail-loud——三輪的黑名單特例都被新的合法 YAML 寫法穿過（去重後 7 個根因）。`--selftest` 對 `fixtures/ci-log-filter-*.yml`（正向與負向全部）**逐一 glob**，數量寫死在門檻裡（正向、rule-red、parse-red、帶 `EXPECT-MSG`、帶 `EXPECT-EACH-STEP` 的張數都要恰好相等；改 fixture 要同步改門檻，R24 regression F9；R42 起另比對 PATH 上那支 bash 的 `compgen -b`／`-k` 是否都在正面文法的 builtin／保留字集合裡），每張 fixture 的檢查彼此獨立，所以平行跑（預設 min(核心數, 8) 個，`LINT_SELFTEST_JOBS=1` 就是原來的串行；輸出依序號彙整、訊息順序不變）；突變測試用的 `LINT_SELFTEST_FAILFAST=1`（第一張失敗就停）與 `LINT_SELFTEST_FIRST=<檔>`（一行一個 fixture 路徑，先跑；只改順序）不改任何判定，見 `opsweep.py` 的 `_selftest_env`，並依每個 fixture 的 `# EXPECT:` 斷言它是規則擋（rule-red）還是解析擋（parse-red）；帶 `# EXPECT-MSG:`（可多行）的 fixture 另斷言訊息內容——每行都要以子字串出現在輸出裡，帶它的張數同樣寫死（R37：類別對了不代表訊息對）——兩種都不是 `seen == 0` 的 vacuity 守衛擋的。**兩種模式**（#33 verify R36 第 25 列）：檢查真的 workflow 一律用 **`--strict`**（CI 與 `run.sh` 都是）——它另外要求 shell 是 bash 樣板、有管線的 step 跑在 pipefail 之下（關鍵字 `bash`、樣板自帶 `-o pipefail`，或 run 開頭的 `set` 前綴——R42 起只有這三個來源；自訂樣板如 `bash -e {0}` 沒有）、靠管線過濾的 step 只收一套**正面文法**（R42，#33 verify R41）：`set` 前綴＋一個群組 `{ …; } 2>&1 | python3 <路徑>/neutralise.py`，群組裡只收九類原語（lint 檔頭的 P1 在 R44 起逐個列舉隱藏效果與條件，不再說「惰性 builtin」：`[`／`test` 的 `-v` 與 `RANDOM`／`SRANDOM`／`OPTIND`／`HISTCMD` 的指派會對值做算術求值、`printf -v` 會指派變數、`trap` 動作是離開時才執行的程式碼——所以命令參數裡的參數展開要在雙引號裡、`test`／`[` 只收三種形狀且運算元不得有未加引號的 glob 字元、特殊變數與信任變數不收指派、`printf` 判 quote removal 之後的值），見 lint「`--strict` 宣稱的性質」一節的 P1——其餘一律擋（保守誤擋，fixture 檔頭以 `KNOWN-CLASS: 文法外` 簽名）；宣告了 `# LOG-FILTER:` 的 step 寫出管線或提到 `$GITHUB_ENV` 時也要落在同一套文法裡。要印 `::error::` 的檢查另開 `# LOG-FILTER: none` 的 step。五個 runner 通道（`$GITHUB_ENV`／`PATH`／`OUTPUT`／`STATE`／`STEP_SUMMARY`）的寫入只在 `--strict` 查；不帶旗標的預設模式是給 fixture 與產生語料的詞法量測，**假設 shell 是 bash**，非 bash 的 shell／container／Windows runner 只在 `--strict` fail-closed（R34 放行條件第 5 條的偏離，理由見 lint 檔頭）。檔名給絕對路徑：lint 先 `cd` 到 plugin 目錄，找不到檔案回 rc=2，那不是 pass。 |
 | `lint-actions-pin.sh` | 護欄：`.github/workflows/*.yml`／`*.yaml` 的**每一個** `uses:`（step 層與 job 層的 reusable workflow）必須釘在 40 字元 commit SHA、同一行緊跟 `# vX.Y.Z` 註解；每個 `actions/checkout` 的 `with:` 必須有 `persist-credentials: false`（#75；#58 做完之後這兩件事只有 workflow 裡一段註解守著）。`./…` 只接受 `./.github/workflows/<檔>.yml`（本地 action 的 `action.yml` 這條 lint 看不到，一律拒絕）；`docker://` 必須以 `@sha256:` digest 釘住。用 PyYAML 的節點樹讀（不手寫 YAML 讀取器；缺 PyYAML 時 rc=2）。`--selftest` 對 `fixtures/actions-pin-*.yml` 逐一比對：好的要通過且 `uses` 數相符，壞的要**因宣告的那條規則**而紅；每條規則至少要有一個 fixture 因它而紅。不驗 SHA 是否真的是註解寫的那一版（那要連網）；SHA 的更新由 `.github/dependabot.yml` 開 PR |
@@ -75,6 +76,58 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 `pai-build-diff.bats` 涵蓋：5 種模式（`--diff`/`--base`/`--since`/`--commits`/`--pr`）、退出碼契約（0 有 diff／3 無變更／1 錯誤）、ref/N 驗證（injection、dashed-ref、0/leading-zero、位數溢位）、untracked 安全（symlink no-follow、FIFO no-hang、換行檔名 C-quote）、empty-tree base、未知 mode 的多位元組 regression。
 
 `ensemble-workflow.test.mjs` 涵蓋 harness 的 **fail-closed 不變式**：unknown profile、空 lens 組合、core lens 被 skip（null）/ error（throw）/ devil's-advocate 缺席 → 一律 HIGH integrity（不可假 PASS）、codex 缺席 → INFO 非阻塞（#27：codex-call 回報的失敗原因——title 是標準 title 加至多一個括號限定語、且 file 為 null 或本來就是 INFO 才捕獲：強制 INFO、多筆合成一筆且各自有界、只帶標準欄位；title 以該片語開頭的其他 finding 保留自己的嚴重度／file，但 body 一樣受保護——經 `boundExternalText()` 剝字元／遮罩憑證（整段文字上的 PEM 與跨行引號值、再逐行；全數字值只有 token 計數欄位保留；#73：再遮家目錄路徑裡的使用者名稱、信箱、帳號識別的 key 與內文裡的 `org-…`／`user-…` id，一般診斷文字原樣保留）／反引號串與 sentinel 先處理再頭部優先截斷，組成「inline code 單行摘要＋一律 fence 框起來的 UNTRUSTED 引用」、整段 ≤ 3000 code point，sentinel 中和最後再做一次；對抗輸入下的線性時間；agent 本身未完成用不同 title 並區分 skip／errored，錯誤訊息 ≤ 3 行／300 code point）、mergeDedup 對 malformed severity 穩健。把「null-skip fail-open」的修正鎖死成 regression。（純 node，無框架；把 workflow script body 包成可 import 的 async 函式、注入 mock globals 實跑。）checkpoint（#103）那幾案另外把 prompt 裡組好的 python 讀檔器、紀錄命令與 args 比對程式抽出來，以暫存目錄當 `HOME` **實際執行**（需要 python3），並比對 JS 與 python 算出的雜湊。
+
+## 官方協定的每日檢查（#123）
+
+`codex-call` 直接講後端的協定，所以官方 client 會送的欄位、會處理的事件，它都要能送、能處理。`codex-protocol-conformance.py` 檢查這件事，`.github/workflows/codex-protocol.yml` 每天跑一次。
+
+**比什麼**：四份清單，做集合比對。官方有、`codex-call` 沒有的是差異；只在 `codex-call` 有的是允許的。
+
+| 清單 | 官方來源（`openai/codex`） | `codex-call` |
+|------|------|------|
+| `request:` 請求欄位（巢狀寫成 `text.format.schema`） | `codex-api/src/common.rs` 的 `ResponsesApiRequest` | `buildRequestBody` |
+| `event:` SSE 事件（官方只寫一行 log 的不算處理） | `codex-api/src/sse/responses.rs` | `processEvent` |
+| `refresh:` token 更新：ChatGPT 登入會送的欄位，與內容格式（`application/json` 之類） | `login/src/oauth/client.rs`；格式與傳 `None` 的欄位看呼叫端 `login/src/auth/manager.rs` | `refreshIfNeeded` |
+| `tier:` service tier 的線路值 | `protocol/src/config_types.rs` | `wireServiceTier` |
+| `ws-request:`、`ws-event:` 只出現在 WebSocket 那條路的欄位與事件 | `common.rs` 的 `ResponseCreateWsRequest`、`codex-api/src/endpoint/responses_websocket.rs` | 同上 |
+
+官方對 OpenAI 預設走 WebSocket，`codex-call` 走 HTTP SSE，所以 `ws-` 的項目多半不適用；仍然列出來由人判斷，因為那是官方實際使用的那條路。它們另有前綴：記成不適用之後，同一個名稱若也出現在 HTTP 那條路，會以 `request:`／`event:` 再報一次。
+
+第二個基準 `openai/codex-plugin-cc` 講的是本機 `codex app-server` 的 JSON-RPC，名稱不同，所以先用程式裡的 `APP_SERVER` 對照表翻成上面的名稱；對照表沒有的名稱以 `app-server:` 開頭列為差異。
+
+**不比的**：HTTP header（官方散在多個檔案裡組）、token 更新的 URL、欄位的值、`input` 裡每一項的內部欄位、WebSocket 的握手與 `response.interrupt` 這則控制訊息，以及官方在上表以外的檔案裡處理的事件。
+
+**手動跑**（需要網路；官方檔案每個版本只下載一次，放在 `~/.cache/codex-protocol`）：
+
+```bash
+python3 test/codex-protocol-conformance.py check; echo "exit $?"   # 0 沒有差異、3 有差異、1 沒有比成
+```
+
+**每日的流程**：
+
+1. 查兩個官方 repo 最新的正式版 tag。官方檔案每個版本只下載一次，放在 Actions cache；「上次比過哪個版本」就是它的 key，不寫進 repo，cache 沒了只會多下載一次。
+2. 比對，每天都做（讀的是下載好的檔案，不到一秒）。官方改了寫法或搬了檔案，抽取程式看不懂時，job 變紅，訊息寫出是哪個檔、哪一行；修好之前每天都會紅。看不懂的寫法一律停下、不略過：它可能就是新的欄位或事件。
+3. 開著的報告裡還沒有的差異，開成一張 IDD 格式的 issue，列出每一項的官方位置與 `codex-call` 位置；都已經有了就什麼都不寫。開完立刻鎖定：只有能寫這個 repo 的人可以留言。
+4. 在新開的 issue 上跑 `/idd-all --pr --review`，停在 verified。**這一步預設不跑**，見下面的設定。鎖定之前就有人留言的那一張也不跑。
+
+**一項差異有兩種結束方式**：在 `codex-call` 補上；或不適用（例如 `codex-call` 不送工具），在 `codex-protocol-accepted.json` 加一筆 `"<差異>": "<理由>"`。只關 issue 而兩樣都不做，隔天會再開一張。
+
+**維護者要做的設定**：
+
+- 步驟 1 到 3 不需要設定，用的是 workflow 自帶的 `GITHUB_TOKEN`。
+- 步驟 4 要三樣，缺一不可：
+  1. secret `CODEX_PROTOCOL_GITHUB_TOKEN`：能寫這個 repo 的**一個人的** fine-grained personal access token，範圍只選這個 repo，權限 Contents、Issues、Pull requests 都是 Read and write，期限設短。不能用 GitHub App 或 workflow 自帶的 token：IDD 以 `gh api user` 認出自己寫的 Diagnosis 與 PR，那兩種 token 沒有這個身分，會停在開 PR 之前。Diagnosis、PR 與 commit 的推送都會以這個人的名義出現。
+  2. secret `ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN` 其中一個。
+  3. repository variable `CODEX_PROTOCOL_IDD_ALL` 設成 `true`。
+
+  打開就表示接受 job 會安裝 Spectra 的指令（npm 套件 `@kaochenlong/spxa`）與它的授權。沒打開時，在開出來的 issue 上手動執行 `/idd-all #N --review`。
+- 步驟 4 的風險：這個 session 有寫入權限與 API 憑證，也能讀這個公開 repo 上別人寫的文字。鎖定只擋住它要處理的那一張 issue 的留言，擋不住它在過程中讀到的其他 issue 與 PR。打開之前替 `main` 設 branch protection（要求審核，也不讓這個 token 的帳號略過）；它推的其他 branch 不受保護。
+- 步驟 4 跑在 macOS runner 上，因為 `codex-call` 只能在 macOS 執行，它的 bats 在別的系統上全部略過。runner 上沒有 Codex 的登入，所以 verify 沒有跨模型那一席；PR 的 `test.yml` 照常跑。
+- 公開 repo 連續 60 天沒有活動時，GitHub 會停用排程的 workflow，要到 Actions 頁面重新啟用。
+
+**結果到 codex-pro**：走 codex-pro 既有的 re-vendor 流程，這裡不推送。本機的 Codex CLI 與這項檢查無關（比的是原始碼），不需要為它升級。
+
+**429 與 401**：兩條路（ChatGPT 登入、API key）都在 `codex-call-auth.bats` 模擬。真實發生過的 429（方案的週用量用完）記在 #27：`usage_limit_reached` 在 `error.type`，沒有 `code`，另有 `plan_type`、`resets_at`、`resets_in_seconds`；ChatGPT 登入那一案用的就是這個形狀。401 還沒有真實案例，#25 記的那一次是用無效 token 探測的；發生時把回應內容去掉帳號資訊，加成一個案例。
 
 ## 跑法
 

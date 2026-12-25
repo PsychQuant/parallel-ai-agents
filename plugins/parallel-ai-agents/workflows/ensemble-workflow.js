@@ -68,6 +68,12 @@
  *                                                     non-string THROWS before any dispatch. Skills resolve it with
  *                                                     references/codex-governance.md (#23). Not read when the leg is off.
  *   codexEffort  : string                            — reasoning effort for the codex leg; same rule as codexModel
+ *                                                     stats.codexModel / stats.codexEffort (#43) = the two values handed
+ *                                                     to codex-call; stats.codexVia = 'codex-call', the program that
+ *                                                     makes the call (codex-pro only governs the values). Reported like
+ *                                                     stats.codexServiceTier: also when the seat is skipped or fails;
+ *                                                     null when codex is off or when nothing was dispatched
+ *                                                     (unknown profile, no lens); not measured from the backend.
  *   codexServiceTier: string | null                  — codex-call --service-tier for the codex leg (#122). Absent / null / '' →
  *                                                     'fast' (the pre-#122 value). codex-call maps fast|priority → priority and
  *                                                     flex → flex, and passes any other name through unchanged (e.g. ultrafast),
@@ -1839,10 +1845,20 @@ function codexStartCommand(A, call, bundler) {
   return codexTempFileCommand(call, A)
 }
 
+// What the codex seat hands codex-call. One function, so stats (#43) reports exactly what the command carries.
+function codexSettings(A) {
+  return {
+    model: A.codexModel, // #22 / #49: from the caller only; presence checked before dispatch
+    effort: A.codexEffort,
+    serviceTier: A.codexServiceTier || 'fast', // #122; shape checked before dispatch
+  }
+}
+
 function codexPrompt(profile, A, ck) {
   const wrapper = A.codexCallPath || 'codex-call'
   const instr = A.codexInstructions || profile.codexInstructions || '你是嚴謹的審閱者，用繁體中文輸出，逐點標注嚴重性。'
   const maxTime = Number(A.codexMaxTime) || profile.codexMaxTime || 600 // academic papers need longer (input length + heavier reasoning)
+  const { model, effort, serviceTier } = codexSettings(A)
   // #37 redesign: background execution lives INSIDE bin/codex-call (--detach / --poll).
   // The bash helper that used to sit between this engine and the wrapper is gone — three
   // verify rounds on PR #47 showed every bash-side supervision mechanism brought its own
@@ -1876,9 +1892,9 @@ function codexPrompt(profile, A, ck) {
   }
   const codexCall = [
     shQuote(wrapper), '--detach',
-    '--model', shQuote(A.codexModel), // #22 / #49: from the caller only; presence checked before dispatch
-    '--effort', shQuote(A.codexEffort),
-    '--service-tier', shQuote(A.codexServiceTier || 'fast'), // #122; shape checked before dispatch
+    '--model', shQuote(model),
+    '--effort', shQuote(effort),
+    '--service-tier', shQuote(serviceTier),
     '--max-time', shQuote(String(maxTime)),
     '--instructions', shQuote(instr),
   ].join(' ')
@@ -2082,7 +2098,7 @@ if (!profile) {
   return {
     findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. Fix args.profile and start a new run.` }],
     verdict: 'FINDINGS',
-    stats: { profile: A.profile || null, agents: 0, codexServiceTier: null, retriedSeats: [], dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, checkpoint: ckStats(null) },
+    stats: { profile: A.profile || null, agents: 0, codexServiceTier: null, codexModel: null, codexEffort: null, codexVia: null, retriedSeats: [], dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, checkpoint: ckStats(null) },
   }
 }
 
@@ -2152,7 +2168,7 @@ if (assembled.length === 0) {
     verdict: 'FINDINGS',
     // Carry provenance even here — it is exactly what tells the caller WHY the set is empty
     // (everything disabled? every layer ignored as an unmarked clash?).
-    stats: { profile: A.profile || null, agents: 0, codexServiceTier: null, retriedSeats: [], dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, lensProvenance, checkpoint: ckStats(null) },
+    stats: { profile: A.profile || null, agents: 0, codexServiceTier: null, codexModel: null, codexEffort: null, codexVia: null, retriedSeats: [], dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, lensProvenance, checkpoint: ckStats(null) },
   }
 }
 
@@ -2450,9 +2466,13 @@ if (!scratchResult.cleaned) {
 
 const merged = mergeDedup([...round1.flatMap((r) => r.findings), ...da.findings, ...integrity, ...processNotes])
 const verdict = merged.some((f) => f.severity !== 'INFO') ? 'FINDINGS' : 'PASS'
+const codexSent = codexOn ? codexSettings(A) : { model: null, effort: null, serviceTier: null }
 const stats = {
   profile: A.profile,
-  codexServiceTier: codexOn ? A.codexServiceTier || 'fast' : null, // #122: the value handed to the codex seat (also when it is skipped or fails); null = codex off
+  codexServiceTier: codexSent.serviceTier, // #122: the value handed to the codex seat (also when it is skipped or fails); null = codex off
+  codexModel: codexSent.model, // #43, same semantics as codexServiceTier
+  codexEffort: codexSent.effort,
+  codexVia: codexOn ? 'codex-call' : null, // #43: the program that makes the call
   agents: reviewThunks.length + (codexOn ? 1 : 0) + 1,
   replicas,
   reviewers: round1.map((r) => ({ lens: r.lens, ok: r.ok, count: (r.findings || []).length })),

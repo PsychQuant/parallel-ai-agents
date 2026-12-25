@@ -482,9 +482,16 @@ finished_run() {
 # ── 非 200 的訊息 ──────────────────────────────────────────────────────────────
 
 @test "http error, chatgpt route: the message is what it was before #112" {
-  run httperr 429 '{"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}'
+  run httperr 429 '{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1785902966,"resets_in_seconds":470169}}'
   [ "$status" -eq 0 ]
-  [ "$output" = 'HTTP 429: {"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}' ]
+  [ "$output" = 'HTTP 429: {"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1785902966,"resets_in_seconds":470169}}' ]
+}
+
+# #123：兩種要分得出來的失敗——429（用量用完）與 401（登入失效）——在兩條路上都要模擬到
+@test "http error, chatgpt route 401: the status and the backend's own wording reach the caller" {
+  run httperr 401 '{"error":{"code":"token_expired","type":"invalid_request_error","message":"sign in again"}}'
+  [ "$status" -eq 0 ]
+  [ "$output" = 'HTTP 401: {"error":{"code":"token_expired","type":"invalid_request_error","message":"sign in again"}}' ]
 }
 
 @test "http error, api-key 401: says the key was rejected and does not mention codex login" {
