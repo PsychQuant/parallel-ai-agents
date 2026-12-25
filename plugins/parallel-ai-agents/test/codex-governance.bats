@@ -42,11 +42,40 @@ profile() {
   [ "$output" = $'CODEX_MODEL=global-model\nCODEX_EFFORT=project-effort' ]
 }
 
-@test "#49 codex-pro 缺席：非零、stdout 空、stderr 有一步安裝指令" {
+@test "#49 codex-pro 缺席：非零、stdout 空、stderr 有兩步安裝指令（先加 marketplace），也說得出怎麼不用 Codex" {
   run --separate-stderr resolve
   [ "$status" -ne 0 ]
   [ -z "$output" ]
-  [[ "$stderr" == *"claude plugin install codex-pro@codex-pro"* ]]
+  # 只裝不加 marketplace 會失敗，所以兩步都要有，順序也要對
+  [[ "$stderr" == *"claude plugin marketplace add PsychQuant/codex-pro"*"claude plugin install codex-pro@codex-pro"* ]]
+  [[ "$stderr" == *"--no-codex"* ]]
+}
+
+# 預設就開 Codex 的 skill（args 範本寫死 "codexEnabled": true，argument-hint 沒有 --codex）：
+# 沒有 codex-pro 的使用者要有辦法跑，兩條路徑都要寫怎麼關
+@test "#49 預設就開 Codex 的 skill 都有 --no-codex：argument-hint、Backend A、Backend B 各寫一次" {
+  local f hint a b n=0
+  for f in "$PLUGIN"/skills/*/SKILL.md; do
+    hint="$(grep -m1 '^argument-hint:' "$f")"
+    grep -q '"codexEnabled": true' "$f" || continue
+    grep -qE -- '\[--codex\]' <<<"$hint" && continue
+    n=$((n + 1))
+    echo "檢查 $f"
+    [[ "$hint" == *"[--no-codex"[\]\ ]* ]]
+    a="$(awk '/^#### Backend A/ {f=1; next} /^#### Backend B/ {exit} f' "$f")"
+    b="$(awk '/^#### Backend B/ {f=1; next} f && /^### Phase / {exit} f' "$f")"
+    [[ "$a" == *'`--no-codex`'*'"codexEnabled": false'* ]]
+    [[ "$b" == *'`--no-codex`'* ]]
+  done
+  [ "$n" -ge 2 ]
+}
+
+@test "#49 README 寫出用到 Codex 的前置需求：codex-pro 的兩步安裝、Codex 登入，以及 --no-codex" {
+  local r="$PLUGIN/../../README.md"
+  grep -qE '^ *\/plugin marketplace add PsychQuant\/codex-pro$' "$r"
+  grep -qE '^ *\/plugin install codex-pro@codex-pro$' "$r"
+  grep -qF 'codex login' "$r"
+  grep -qF -- '`--no-codex`' "$r"
 }
 
 @test "#49 codex-pro 沒有預設值而 profile 也沒給：非零、stdout 空、stderr 點名缺的那一個與寫在哪裡" {

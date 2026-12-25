@@ -5,7 +5,7 @@ description: |
   4 Claude teammates（architecture, correctness, security, devils-advocate）+ Codex 獨立審一遍，最後合成比較表。
   可審：檔案/目錄現狀、uncommitted diff（--diff）、分支比較（--base <ref>）、最近 N 個 commit（--commits N）、--since <ref>、PR（--pr N）。
   Use when: 程式碼、技術文件、設計文件發布前需要嚴格審閱；或 commit / PR 前審變更。
-argument-hint: "[FILE_OR_DIR | --diff | --base <ref> | --commits <N> | --since <ref> | --pr <N>] [--focus '...'] [--replicas N] [--codex-repo[=DIR]] e.g. 'src/auth/', '--diff', '--base main', '--pr 123'"
+argument-hint: "[FILE_OR_DIR | --diff | --base <ref> | --commits <N> | --since <ref> | --pr <N>] [--focus '...'] [--replicas N] [--no-codex | --codex-repo[=DIR]] e.g. 'src/auth/', '--diff', '--base main', '--pr 123'"
 allowed-tools:
   - Read
   - Write
@@ -77,7 +77,7 @@ allowed-tools:
 >   `*.pem`、`*.key`、`*.jks`、`*.tfstate`、`credentials`、`id_rsa*`、`*_history`、`.vault-token`、`.ssh/`／`.aws/`／`.docker/`／
 >   `.codex/`／`.azure/`／`.config/gh/`／`.config/gcloud/` 底下…，以及這些檔的備份名如 `server.key.bak`、`.netrc~`；root 本身就是這種目錄也算）。檔名以 JSON 字串呈現，
 >   控制字元、U+2028、bidi 與零寬字元一律 `\uXXXX` 跳脫。
->   **檔名 denylist 不是祕密偵測**：寫死在原始碼裡的金鑰照樣會送給外部模型——含祕密的目錄請先清理，或不要開 `--codex`。
+>   **檔名 denylist 不是祕密偵測**：寫死在原始碼裡的金鑰照樣會送給外部模型——含祕密的目錄請先清理，或加 `--no-codex`。
 > - **順序與上限**：原始碼 → 測試 → 設定 → 文件（SKILL.md／references 在前、CHANGELOG 在後）→ fixture／lockfile
 >   （engine 把 `profile` 以 `--profile` 傳給 bundler；academic／lecture／minutes 改為文件 → `.bib`／`.sty` → 原始碼）；
 >   整份 bundle 512 KiB（含 manifest）、單檔 64 KiB、檔案數 2000。預算用完的那個檔截斷收錄，之後的檔不送（低層不補位）。
@@ -101,6 +101,7 @@ allowed-tools:
 ```
   --focus '...'    審閱重點（可選）
   --replicas N     每個 lens 複製 N 份（可選，預設 1；harness 封頂 MAX_AGENTS=16）
+  --no-codex       不派 Codex（可選，預設會派）；沒有 codex-pro 或沒有登入 Codex 時用它。不能和 --codex-repo 一起給
   --codex-repo[=DIR]  讓 Codex 自己讀 repo（可選，預設關；#125）。沒給 DIR 讀目前的工作目錄（整個 git 工作樹）
 ```
 
@@ -178,7 +179,7 @@ esac
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。
-2. **解析 codex 治理**（#23，codexEnabled=true 必經）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex（diff 模式先刪 `$DIFF_FILE`）。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
+2. **解析 codex 治理**（#23，codexEnabled=true 必經；`--no-codex` 時跳過這一步）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex（diff 模式先刪 `$DIFF_FILE`）。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
 3. 解析 wrapper 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/bin/codex-call`（**用絕對路徑**，不賭 workflow agent shell 的 PATH —— install-time PATH 注入是 version-pinned、可能 stale/不存在）。
 4. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" code` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"code"`，不可改成 `"custom"`** —— 理由（`profile.title` 無 args 覆寫路徑）在該文件。
 5. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
@@ -202,6 +203,7 @@ esac
    }
    ```
 
+   - **`--no-codex`**：改傳 `"codexEnabled": false`，省略 `codexCallPath`、`codexModel`、`codexEffort`。只有使用者給了這個旗標才這樣傳，不自己決定。報告照 [`references/codex-governance.md`](../../references/codex-governance.md) 印「Codex：沒有派」那一行。
    - **`checkpointRun`（路徑模式）**：審閱開始時決定一次，記在這次審閱的工作筆記；以 `resumeFromRunId` 接回時照原 args 傳同一個值。對同一個路徑重新審就換一個新值，否則會接著上一次中斷的席次做。
    - **path 模式傳 `file`、diff 模式傳 `diffFile`（擇一，不要兩個都傳）**。harness 的 `code` lens 用 file-read tool 讀 `diffFile` 並當 diff 審；Codex 以 `--prompt-file` 收到一份「`contextBlock`＋`diffFile` 的原始位元組」的暫存檔，沒有 context 時直接收 `diffFile` 的 path（#37、#108）；`--replicas` 帶入時覆蓋預設 1。
    - **`file` 可以是目錄**（#45）：Codex leg 一律經 `pai-codex-bundle`（預設取 `codexCallPath` 同目錄；可用 `codexBundlePath` 覆蓋）——沒有 context 時檔案以原 path 直通，有的話 context 與檔案的原始位元組併成一個暫存檔（#108）；目錄組成有上限的 bundle。不需要也不應該自己先把目錄內容讀出來或串成暫存檔。
@@ -220,7 +222,7 @@ esac
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 >
-> **派發之前先解析 codex 治理（#23、#49）**：同 Backend A 第 2 步。失敗就停，4 個 teammate 也不派；成功就把印出的兩個字面值填進 2b 的 `<CODEX_MODEL>`、`<CODEX_EFFORT>`。
+> **派發之前先解析 codex 治理（#23、#49）**：同 Backend A 第 2 步。失敗就停，4 個 teammate 也不派；成功就把印出的兩個字面值填進 2b 的 `<CODEX_MODEL>`、`<CODEX_EFFORT>`。`--no-codex` 時不解析，也不跑 2b，只派 4 個 teammate，報告印「Codex：沒有派」那一行。
 
 > **diff 模式時**（不只換路徑字串）：① 把下方 prompt 的 `審閱範圍：{FILE_OR_DIR}` 換成 `審閱範圍（diff）：$DIFF_FILE`；② **在每個 reviewer prompt 開頭加一句框架引導**：「以下是一份 diff，只審變更行、評估**變更的影響面與回歸風險**；需要時自行 Read 周邊原始碼補 context」——否則 teammate 會用『審整棵原始碼樹』的 mental model 看 diff（如 architecture 的『檔案組織/死碼』對著一份 diff 語意走樣）；③ TeamCreate 的 `description` 不要塞 temp 檔路徑，用「diff review」之類描述。devil's-advocate 走 SendMessage 不受影響。
 
@@ -680,6 +682,7 @@ node "$CODEX_SCRIPT" result $JOB_ID
 /ensemble-code-review --base main            # 本分支相對 main 的變更
 /ensemble-code-review --commits 3            # 最近 3 個 commit
 /ensemble-code-review --pr 123 --focus 安全性 # 審 PR #123、聚焦安全
+/ensemble-code-review src/auth/ --no-codex   # 只用 Claude 審，不需要 codex-pro
 ```
 
 ## 鐵律

@@ -4,7 +4,7 @@ pai 自家 skills 的 codex leg（cross-model lens）**深度整合 codex-pro �
 
 ## 何時解析
 
-**僅當該次呼叫 `codexEnabled: true`**（或 skill 的 `--codex` flag 生效）。codexEnabled=false 的路徑不查 codex-pro、無此依賴。
+**僅當該次呼叫 `codexEnabled: true`**：`ensemble-code-review` 與 `ensemble-academic-review` 預設就開，`--no-codex` 關掉；其他 skill 預設不開，`--codex` 才開。codexEnabled=false 的路徑不查 codex-pro、無此依賴。
 
 ## 解析流程
 
@@ -17,8 +17,11 @@ CP_DEFAULTS="${CP_DIR}references/defaults.json"
 # Gate（fail-fast — codexEnabled 表示使用者要跨模型驗證，靜默跑錯 model 比失敗糟）：
 if [ ! -f "$CP_DEFAULTS" ] || [ "$(printf '%s\n%s\n' "$MIN_CODEX_PRO" "$CP_VER" | sort -V | head -1)" != "$MIN_CODEX_PRO" ]; then
   echo "✗ codex governance unavailable（codex-pro 缺席 / $CP_VER < $MIN_CODEX_PRO / defaults.json 缺檔）" >&2
-  echo "  Install (one step): claude plugin install codex-pro@codex-pro" >&2
-  echo "  （或改跑 codexEnabled=false — Claude-only ensemble 不需此依賴）" >&2
+  echo "  安裝要兩步（先加 marketplace，再裝）：" >&2
+  echo "    claude plugin marketplace add PsychQuant/codex-pro" >&2
+  echo "    claude plugin install codex-pro@codex-pro" >&2
+  echo "  已經裝了但太舊：claude plugin update codex-pro@codex-pro" >&2
+  echo "  或不用 Codex：code-review、academic-review 加 --no-codex，其他 skill 拿掉 --codex（codexEnabled=false，不需要 codex-pro）" >&2
   exit 1
 fi
 
@@ -74,7 +77,7 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 
 - 四個值都照抄 Workflow 回傳的 `stats`，不要自己填模型名。它們是交給 `stats.codexVia` 那支程式的值，不是後端回報的。
 - 最後一段看 `stats.codexMode`（#125）：`prompt` 寫「只看得到送去的內容」，`repo` 寫「自己讀 repo」（讀了哪個 commit 在 INFO `codex: read the repository itself`）。
-- 四個值是 `null`（沒開 codex，或沒有派任何席次就結束）時不印這一行。
+- 四個值是 `null`（沒開 codex，或沒有派任何席次就結束）時不印這一行。使用者以 `--no-codex` 關掉時，改印一行 `Codex：沒有派（--no-codex），這次沒有跨模型盲驗`。
 - codex 席次沒有完成（findings 有 `cross-model pass incomplete`、`cross-model pass skipped` 或 `cross-model agent did not complete`）時照印，行尾加「；這一席沒有完成」。
 - Backend B 沒有 `stats`：填實際傳給 codex-call 的 `--model`、`--effort`、`--service-tier`，最後一段寫「只看得到送去的內容」。
 
@@ -84,7 +87,7 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 
 - 把它的 stderr 原樣告訴使用者，不派發任何 agent（Backend B 的 Claude teammates 也不派）。
 - 不自己挑一個模型，也不自己改成 `codexEnabled: false`。使用者要的是含 Codex 的審閱；少了這一席要由使用者決定，不能默默少跑。
-- 使用者決定不要 Codex 時，才以 `codexEnabled: false` 重新開始，報告寫明這次沒有跨模型盲驗。
+- 使用者決定不要 Codex 時（`ensemble-code-review`、`ensemble-academic-review` 加 `--no-codex`，其他 skill 拿掉 `--codex`），才以 `codexEnabled: false` 重新開始，報告寫明這次沒有跨模型盲驗。
 
 ## 沒有內建預設（#49）
 

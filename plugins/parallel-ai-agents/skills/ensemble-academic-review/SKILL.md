@@ -5,7 +5,7 @@ description: |
   用 che-zotero-mcp 驗證文獻真實性（抓幻覺文獻）、用 R/Python 重跑 ground-truth 抓幻覺數字，用 perspective-writer 審查寫作風格。
   三種模式：independent（獨立單輪）、hybrid（DA 看前輪的單輪）、mix N（交替 N 輪）。
   Use when: 碩博論文、期刊投稿、學術報告、計量／實證作業需要嚴格審閱。
-argument-hint: "FILE [--mode independent|hybrid|mix] [--rounds N] [--prior summary.md] [--focus 'topic'] [--no-numeric|--no-references]"
+argument-hint: "FILE [--mode independent|hybrid|mix] [--rounds N] [--prior summary.md] [--focus 'topic'] [--no-numeric|--no-references] [--no-codex]"
 allowed-tools:
   - Read
   - Write
@@ -102,7 +102,7 @@ mix 4 thesis.md
 ## 審閱架構
 
 ```
-/ensemble-academic-review FILE [--mode independent|hybrid|mix] [--rounds N] [--no-numeric|--no-references] [--auto-iterate [--max-rounds N] [--converge-on VERDICT]]
+/ensemble-academic-review FILE [--mode independent|hybrid|mix] [--rounds N] [--no-numeric|--no-references] [--no-codex | --auto-iterate [--max-rounds N] [--converge-on VERDICT]]
 │
 ├── Claude Team（最多 5 teammates）
 │   ├── methodology — 研究設計、統計方法（永遠獨立）
@@ -130,6 +130,8 @@ Arguments:
   --focus — 審閱重點（可選）
   --no-numeric — 關閉 number-verifier（純理論論文、無實證計算）
   --no-references — 關閉 reference-verifier（純技術筆記、無學術引用）
+  --no-codex — 不派 Codex（預設會派）；沒有 codex-pro 或沒有登入 Codex 時用它。不能與 --auto-iterate 同時給：
+               收斂與否由 Codex 判定，沒有它就停不下來，同時給就請使用者擇一
   --auto-iterate — v2.3.0+,啟動自治 round → fix → round 收斂迴圈(見下方 § auto-iterate 模式)
   --max-rounds N — `--auto-iterate` 的上限,default 12,clamp [1, 30]
   --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`,
@@ -195,7 +197,7 @@ TaskCreate: "Final: merge all rounds"
 
 每一輪這樣呼叫：
 
-1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約）。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
+1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約；`--no-codex` 時不解析）。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
 2. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" academic` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"academic"`，不可改成 `"custom"`**。多輪模式**每一輪都重新蒐集**（使用者可能在輪次之間改了 `~/.claude/pai-lenses/`）。
 3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
 
@@ -217,6 +219,7 @@ TaskCreate: "Final: merge all rounds"
    }
    ```
 
+   - **`--no-codex`**：改傳 `"codexEnabled": false`，省略 `codexCallPath`、`codexModel`、`codexEffort`。只有使用者給了這個旗標才這樣傳，不自己決定。報告照 [`references/codex-governance.md`](../../references/codex-governance.md) 印「Codex：沒有派」那一行。
    - **`checkpointRun`（#103）**：`<審閱識別碼>-round-{N}`。審閱識別碼在這一次審閱開始時決定一次（例如開始時的臺北時間 `YYYYMMDD-HHMM`），記在這次審閱的工作筆記裡，之後每一輪與接回都沿用（session 中斷而筆記不在時，從 checkpoint 目錄的 `args.json` 讀回 `checkpointRun`，找法見協定的呼叫端契約）；對同一份稿子重新開一次獨立審閱時換一個新的。輪次部分每一輪不同（`round-1`、`round-2`…）：mix 的第 1 輪與第 3 輪 args 完全相同，不分開的話，第 1 輪中斷在一半的席次會把部分結果交給第 3 輪。審閱識別碼則讓上一次審閱中斷在一半的席次，不會被新的審閱接著做。單輪模式照樣給 `<審閱識別碼>-round-1`；接回中斷的那一輪時沿用同一個值。
 
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
@@ -233,11 +236,11 @@ TaskCreate: "Final: merge all rounds"
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 >
-> **派發之前先解析 codex 治理（#23、#49）**：同 Backend A 第 1 步。失敗就停，teammate 也不派；成功就把印出的兩個字面值填進 2b 的 `<CODEX_MODEL>`、`<CODEX_EFFORT>`。
+> **派發之前先解析 codex 治理（#23、#49）**：同 Backend A 第 1 步。失敗就停，teammate 也不派；成功就把印出的兩個字面值填進 2b 的 `<CODEX_MODEL>`、`<CODEX_EFFORT>`。`--no-codex` 時不解析，也不跑 2b，報告印「Codex：沒有派」那一行。
 
 **CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
-**啟用的 reviewer 數依設定變動**：預設 5（含 number+reference verifier），加 `--no-numeric` 變 4，再加 `--no-references` 變 3。Codex 永遠跑。一個 message 內 = (啟用 reviewer 數) Agent + 1 Bash。
+**啟用的 reviewer 數依設定變動**：預設 5（含 number+reference verifier），加 `--no-numeric` 變 4，再加 `--no-references` 變 3。Codex 除非 `--no-codex` 都跑。一個 message 內 = (啟用 reviewer 數) Agent + 1 Bash（Codex）。
 
 **CRITICAL: Teammates 必須用 `subagent_type: "general-purpose"`。不可用 `Explore`。**
 
@@ -957,7 +960,7 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 
 ### mix 模式專屬
 
-- **每一輪都是完整的 Phase 1-4**。不可偷工減料、跳過 Codex、或減少 reviewer。
+- **每一輪都是完整的 Phase 1-4**。不可偷工減料、跳過 Codex（使用者給了 `--no-codex` 時除外）、或減少 reviewer。
 - **用 TaskCreate/TaskUpdate 追蹤每輪進度**。讓使用者看到即時狀態。
 - **每輪結果獨立寫入 `review-round-{N}.md`**。不可覆蓋前輪。
 - **最終合併必須包含「收斂判斷」**:新發現數是否遞減。如果最後一輪仍有大量新發現,建議使用者再跑一輪。
