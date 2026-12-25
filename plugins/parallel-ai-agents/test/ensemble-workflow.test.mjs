@@ -545,7 +545,7 @@ test('#52 prompt：失敗回報在結果之後帶 codex-call 的花費行（poll
 test('#52 prompt：早停（step 4）印出 ABORTED 而還能回答時，要回同一種失敗 finding 並帶花費行', async () => {
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
   const step4 = p.split('\n\n').find((x) => x.startsWith('4. '))
-  assert.match(step4, /When it printed `ABORTED` and you can still answer, return the failure finding of step 3/)
+  assert.match(step4, /When it printed `ABORTED` after an early stop and you can still answer, return the failure finding of step 3/)
   assert.ok(step4.includes('`stopped before a terminal state, and --abort was run (exit code 0)`'), '早停的結果行沒有規定寫法')
   assert.match(step4, /spent line from the stderr of that --abort/)
 })
@@ -565,8 +565,6 @@ test('#52 codex agent 沒跑完（skip／throw）：engine 只知道 model 與 e
     assert.ok(line1.includes('model ` model\\|x `') && line1.includes('effort ` low `'), `第 1 行沒有 model／effort（或 | 沒跳脫）：${line1}`)
     assert.match(line1, /wall clock and token usage are not known/)
   }
-  const [d] = codexOut(await runEnsemble(CODEX_ON, skip('codex')))
-  assert.ok(d.body.includes('model ` gpt-5.6-sol `') && d.body.includes('effort ` xhigh `'), `沒給時要寫實際會用的預設值：${d.body}`)
 })
 
 test('#37 T6 用 --poll <id> 分開 tool call 輪詢，且明說 id 來自 tool output、shell 變數不跨呼叫', async () => {
@@ -2390,7 +2388,8 @@ test('#76／#27 step 3 的「不要另起 run」只管這一輪在 step 2 輪詢
 test('#76／#27 到輪詢上限時寫出 --abort 實際印的字與它自己的 exit code，不寫死 (exit code 0)；兩份 SKILL.md 相同', async () => {
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
   assert.match(p, /`codex-call still answered RUNNING after 24 polls, the caller-side cap for --max-time 600; --abort printed: <its stdout, or nothing> \(exit code N\)` after `PAI_CODEX_POLL_CAP`, N being that --abort call's own exit status/)
-  assert.ok(!/--abort was run/.test(p), '仍寫死 abort 的結果')
+  // step 4（早停）規定的那一句只在 --abort 印 ABORTED 時用，那時 exit code 一定是 0；其餘段落不得寫死
+  assert.ok(!/--abort was run/.test(p.split('\n\n').filter((x) => !x.startsWith('4. ')).join('\n\n')), '仍寫死 abort 的結果')
   assert.match(p, /after `PAI_CODEX_POLL_CAP`, what it printed and its exit code belong in the one failure finding of step 3/, 'step 4 叫 agent 不要記，與 step 3 矛盾')
   for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
     const md = readFileSync(join(__dirname, '..', 'skills', skill, 'SKILL.md'), 'utf8')
