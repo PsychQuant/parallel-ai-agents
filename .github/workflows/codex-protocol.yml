@@ -10,6 +10,8 @@ on:
 permissions:
   contents: read
 
+# 每個 action 釘在 commit SHA：tag 可以被重新指到別的 commit，而這裡的 job 拿著能寫 repo 的 token 與 Claude 的憑證。
+# 升級時連行尾的版本一起改。checkout 一律不把 token 留在 .git/config。
 jobs:
   conformance:
     runs-on: ubuntu-latest
@@ -24,18 +26,20 @@ jobs:
       run:
         working-directory: plugins/parallel-ai-agents
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Latest official releases
         id: latest
-        run: python3 test/codex-protocol-conformance.py latest | tee -a "$GITHUB_OUTPUT"
-        shell: bash   # 有 pipefail：預設的 shell 沒有，latest 失敗會被 tee 蓋掉
+        # LOG-FILTER: none — stdout 只進 $GITHUB_OUTPUT；失敗訊息是比對程式自己組的
+        run: python3 test/codex-protocol-conformance.py latest >> "$GITHUB_OUTPUT"
 
       # 官方檔案一個版本只下載一次。key 裡的版本就是「上次比過哪個版本」的紀錄；加上比對程式的雜湊，是因為
       # 要讀哪些檔案寫在它裡面。比對本身不連網路、一秒內結束，所以每天都比：官方沒出新版時，codex-call 改過、
       # 或一張報告關掉了而差異還在，也會看到。
       - name: Official files, one download per version
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .codex-protocol
           key: codex-protocol-${{ steps.latest.outputs.codex }}-${{ steps.latest.outputs.plugin }}-${{ hashFiles('plugins/parallel-ai-agents/test/codex-protocol-conformance.py') }}
@@ -47,6 +51,7 @@ jobs:
         env:
           CODEX: ${{ steps.latest.outputs.codex }}
           PLUGIN: ${{ steps.latest.outputs.plugin }}
+        # LOG-FILTER: none — 報告進檔案與 step summary，不印在 log；比對程式只讓單純的識別字進報告
         run: |
           rc=0
           python3 test/codex-protocol-conformance.py check \
@@ -60,6 +65,7 @@ jobs:
         if: steps.compare.outputs.rc == '3'
         env:
           GH_TOKEN: ${{ github.token }}
+        # LOG-FILTER: none — stdout 只有 issue 的號碼，進 $GITHUB_OUTPUT
         run: python3 test/codex-protocol-conformance.py open-issue "$RUNNER_TEMP/report.md" >> "$GITHUB_OUTPUT"
 
   # 在新開的 issue 上跑 /idd-all。一律帶 --review：停在 verified，merge 與發版由維護者做。
@@ -74,36 +80,39 @@ jobs:
     permissions:
       contents: read   # 寫入一律用下面的 CODEX_PROTOCOL_GITHUB_TOKEN
     steps:
-      # 安裝排在 checkout 之前：checkout 會把 token 寫進 .git/config，別人的安裝程式不必看得到它
-      - uses: actions/setup-python@v5
+      # 安裝的幾步都拿不到憑證：token 與 Claude 的憑證只交給最後一步
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
       # IDD 的兩個前提，缺了它會在中途停下：貼文檢查用的 Markdown parser（版本要與 IDD 釘的完全相同，所以直接讀
       # 它的檔）、Spectra 的指令（unattended 的 run 不會自己裝）。其餘是跑這個 repo 的測試要的。
       - name: What IDD and the tests need
+        # LOG-FILTER: none — 套件管理程式的安裝紀錄，這一步沒有憑證
         run: |
           python3 -m pip install -r https://raw.githubusercontent.com/PsychQuant/issue-driven-development/main/plugins/issue-driven-dev/scripts/requirements-egress.txt
           npm install -g @kaochenlong/spxa@latest
           brew install bats-core bash shellcheck
 
-      - uses: actions/checkout@v4
+      # 推送用的 token 由下面的 claude-code-action 自己設在 git 上，checkout 不必有它
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-          token: ${{ secrets.CODEX_PROTOCOL_GITHUB_TOKEN }}
+          persist-credentials: false
 
       # 沒有 ci 設定時，IDD 的 unattended run 在實作之前就停下。這裡交給 PR 上的 test.yml 決定。
       - name: IDD settings of this clone
+        # LOG-FILTER: none — 只寫檔，不輸出
         run: |
           mkdir -p .claude/.idd
           jq -n '{github_repo: env.GITHUB_REPOSITORY, github_owner: env.GITHUB_REPOSITORY_OWNER, ci: {mode: "remote"}}' > .claude/.idd/local.json
           echo '.claude/.idd/' >> .git/info/exclude
 
-      - uses: anthropics/claude-code-action@v1
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           # 要是一個人的 token：IDD 以 `gh api user` 認出自己寫的 Diagnosis 與 PR，GitHub App 的 token 沒有這個身分，
           # 會停在開 PR 之前
@@ -115,7 +124,9 @@ jobs:
             https://github.com/PsychQuant/parallel-ai-agents.git
             https://github.com/PsychQuant/codex-pro.git
             https://github.com/PsychQuant/issue-driven-development.git
+          # ralph-loop：沒有它，IDD 會把 `--pr` 的 run 降成 direct-commit，commit 留在 runner 上，沒有 PR
           plugins: |
             issue-driven-dev@issue-driven-development
+            ralph-loop@claude-plugins-official
           # 引號不能拿掉：沒有引號時 YAML 把 ` #` 之後當成註解，只剩 `/idd-all`——那會跑每一張 open issue，也沒有 --review
           prompt: "/issue-driven-dev:idd-all #${{ needs.conformance.outputs.issue }} --pr --review"

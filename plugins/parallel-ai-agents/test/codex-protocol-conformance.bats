@@ -468,11 +468,13 @@ open_issue() {
 @test "workflow: the idd-all job has what an unattended IDD run stops without, and runs where codex-call can" {
   job="$(sed -n '/^  idd-all:/,$p' ../../../.github/workflows/codex-protocol.yml)"
   grep -qE '^ *runs-on: macos-latest$' <<<"$job"
-  # 貼文檢查的 parser、Spectra 的指令、CI 的設定
+  # 貼文檢查的 parser、Spectra 的指令、CI 的設定、verify 迴圈的 ralph-loop
   grep -qE 'pip install -r https://\S+/scripts/requirements-egress\.txt$' <<<"$job"
   grep -qF 'npm install -g @kaochenlong/spxa' <<<"$job"
   grep -qF 'ci: {mode: "remote"}' <<<"$job"
-  # 一個人的 token：checkout（git push）與 action（gh）都用它；workflow 自帶的 token 不給寫入權限
-  [ "$(grep -cE '^ *(token|github_token): \$\{\{ secrets\.CODEX_PROTOCOL_GITHUB_TOKEN \}\}$' <<<"$job")" -eq 2 ]
+  grep -qE '^ *ralph-loop@claude-plugins-official$' <<<"$job"
+  # 一個人的 token 只交給 action（git push 與 gh 都由它設定）；workflow 自帶的 token 不給寫入權限
+  [ "$(grep -c 'secrets\.CODEX_PROTOCOL_GITHUB_TOKEN' <<<"$job")" -eq 1 ]
+  grep -qE '^ *github_token: \$\{\{ secrets\.CODEX_PROTOCOL_GITHUB_TOKEN \}\}$' <<<"$job"
   [ "$(grep -c ': write' <<<"$job")" -eq 0 ]
 }

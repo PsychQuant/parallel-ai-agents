@@ -106,7 +106,7 @@ python3 test/codex-protocol-conformance.py check; echo "exit $?"   # 0 沒有差
 
 **結果到 codex-pro**：走 codex-pro 既有的 re-vendor 流程，這裡不推送。本機的 Codex CLI 與這項檢查無關（比的是原始碼），不需要為它升級。
 
-**429 與 401**：兩條路（ChatGPT 登入、API key）都在 `codex-call-auth.bats` 模擬。真實發生過的：429 `usage_limit_reached`（方案的週用量用完，見 #112），案例用的就是這個 `code`。401 還沒有真實案例；發生時把回應內容去掉帳號資訊，加成一個案例。
+**429 與 401**：兩條路（ChatGPT 登入、API key）都在 `codex-call-auth.bats` 模擬。真實發生過的 429（方案的週用量用完）記在 #27：`usage_limit_reached` 在 `error.type`，沒有 `code`，另有 `plan_type`、`resets_at`、`resets_in_seconds`；ChatGPT 登入那一案用的就是這個形狀。401 還沒有真實案例，#25 記的那一次是用無效 token 探測的；發生時把回應內容去掉帳號資訊，加成一個案例。
 
 ## 跑法
 
