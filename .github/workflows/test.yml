@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# 同一個 PR 推新版本時，取消舊版本還在排隊或執行的測試，把 macOS 名額讓出來。
+# 推到 main 與手動執行以 run_id 分組，每次都不同，不會互相取消。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   shellcheck-bats:
     runs-on: ubuntu-latest
