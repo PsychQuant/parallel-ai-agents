@@ -207,12 +207,12 @@ if [ "${1:-}" = "--selftest" ]; then
   if [ -n "${LINT_SELFTEST_FAILFAST:-}" ] && [ "${fail}" -ne 0 ]; then exit 1; fi
   # R24 regression F9：門檻寫成 `>=` 而實際值更高時，那個差額**沒有網**——刪掉一個 fixture 仍然綠。
   # 三個門檻一律改成**等於實測值**：要加 fixture 就同步改這裡，讓「少了一個」立刻紅。
-  if [ "${n_pass}" -ne 294 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 294（改動 fixture 請同步改這個數字）" >&2
+  if [ "${n_pass}" -ne 295 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 295（改動 fixture 請同步改這個數字）" >&2
     fail=1
   fi
-  if [ "${n_rule}" -ne 519 ]; then
-    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 519" >&2
+  if [ "${n_rule}" -ne 523 ]; then
+    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 523" >&2
     fail=1
   fi
   if [ "${fail}" -ne 0 ]; then exit 1; fi
@@ -220,12 +220,12 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: parse-red 是 ${n_parse} 個，預期恰好 160（先前這一類完全沒有下限）" >&2
     exit 1
   fi
-  if [ "${n_msg}" -ne 125 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 125" >&2
+  if [ "${n_msg}" -ne 129 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 129" >&2
     exit 1
   fi
-  if [ "${n_each}" -ne 41 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 41" >&2
+  if [ "${n_each}" -ne 43 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 43" >&2
     exit 1
   fi
   echo "lint-ci-log-filter selftest ok: ${n_pass} 正向通過、${n_rule} 條規則紅、${n_parse} 條解析紅、${n_msg} 張訊息斷言（來源逐一比對相符）、${n_each} 張逐步斷言；${cg}"
@@ -2622,7 +2622,8 @@ def runner_exprs(s):
 
 # 純字面常數（引號字串、數字、true／false／null）：不帶任何 context，值是作者寫死的。它與下面的 GH_SAFE_EXPRS 是不受 R40 運算式規則管的**全部**；
 # 其餘每一個運算式——`github.*`、`env.*`、`steps.*`、`inputs.*`、`matrix.*`、函式呼叫、索引——都當成可能帶 PR 文字。
-GH_LITERAL_RE = re.compile(r"\s*(?:'(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false|null)\s*")
+# 數字只收 runner 會原樣印回來的整數（#83）：runner 先解析成數字再以 `G15` 印出，`07` 變成 `7`、`1.0` 變成 `1`，原樣代入就和 bash 看到的不同。
+GH_LITERAL_RE = re.compile(r"\s*(?:'(?:[^']|'')*'|0|-?[1-9][0-9]{0,14}|true|false|null)\s*")
 
 
 # GitHub 產生、PR 作者控制不了的純量欄位（R40，#33 verify R39 第 12 列）。**封閉列舉，只有這八個**，點號寫法、大小寫不分（Actions 的
@@ -2818,8 +2819,8 @@ FL_SPECIAL_PREFIXES = ("BASH_", "COMP_", "LC_", "READLINE_")
 # `PYTHON*`／`NODE_*`／`LD_*`／`DYLD_*` 改直譯器與載入器。
 FL_ENV_DENY_PREFIXES = ("GITHUB_", "RUNNER_", "BASH", "PYTHON", "NODE_", "LD_", "DYLD_", "COMP_", "LC_", "READLINE_", "GIT_")
 # R46（#33 verify R45 security 第 4 列）：`GIT_*`（`GIT_SSH_COMMAND`、`GIT_EXTERNAL_DIFF`、`GIT_ASKPASS` 讓 git 執行命令）已進前綴；glibc 的 `LOCPATH`、`GCONV_PATH`、`NLSPATH`
-# 讓動態載入的 locale／字元集模組被換掉——整個名字比對，不是前綴。
-FL_ENV_DENY_KEYS = frozenset(("LOCPATH", "GCONV_PATH", "NLSPATH"))
+# 讓動態載入的 locale／字元集模組被換掉——整個名字比對，不是前綴。`GLIBC_TUNABLES`（#90 的驗證找到）：值不合法時 glibc 2.39 的 ld.so 把它原樣印在每一個行程的 stderr，不經過濾器。
+FL_ENV_DENY_KEYS = frozenset(("LOCPATH", "GCONV_PATH", "NLSPATH", "GLIBC_TUNABLES"))
 # 兩個入口（`env:`、寫進 `$GITHUB_ENV`）共用的理由（#90：判定與訊息都只有一份）。
 FL_ENV_DENY_WHY = ("拒絕集合裡的鍵有三種：bash 啟動時就讀它們（可以在 run 之前執行別的程式碼、開 xtrace、關掉 pipefail）；動態連結器、python3、node、git 照它們載入或執行別的東西；"
                    "文法信任這些變數是 runner 給的值。`env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵是同一份拒絕集合")
@@ -2915,6 +2916,9 @@ def _fl_word(s, i):
                     m = FL_VAR_RE.match(s, j)
                     if not m:
                         raise FlatReject("雙引號裡的 `%s`——文法只收 `$NAME`、`${NAME}`、`${NAME:-字面}`、`$?`" % s[j:j + 3])
+                    # bash 在認變數名之前先拿掉反斜線換行：`"$PR⏎_TITLE"`（⏎ 前有反斜線）是 `$PR_TITLE`，這裡卻會切成 `$PR` 加字面 `_TITLE`（#83）。`${NAME}` 裡的續行 FL_VAR_RE 本來就不收。
+                    if m.group(1) and re.match(r"(?:\\\n)+[A-Za-z0-9_]", s[m.end():]):
+                        raise FlatReject("雙引號裡 `$%s` 緊接反斜線換行、下一行又以名字的字元開頭——bash 先拿掉續行再認變數名，那是另一個變數；要的是 `$%s` 就寫成 `${%s}`，不然別在名字中間斷行" % (m.group(1), m.group(1), m.group(1)))
                     parts.append(("V", m.group(1) or m.group(2) or "?", m.group(3)))
                     j = m.end()
                     continue
@@ -3482,7 +3486,7 @@ def flat_trigger(text):
             continue
         rest.append(text[i])
         i += 1
-    return "|" in "".join(rest) or FL_GH_RE.search(text) is not None
+    return "|" in "".join(rest) or FL_GH_RE.search(text.replace("\\\n", "")) is not None   # 先拿掉續行（#83）：bash 認變數名之前就拿掉它
 
 
 def flat_substitute(text, allow_newline=False):

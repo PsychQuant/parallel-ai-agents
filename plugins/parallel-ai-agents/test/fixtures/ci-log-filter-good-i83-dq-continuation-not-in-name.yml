@@ -1,0 +1,43 @@
+# #83：續行沒有落在變數名中間的寫法照收——名字後面接空白或收尾的引號、`${NAME}` 已經收尾、`\\` 是一個反斜線（換行因此不是續行）。
+# LINT-ARGS: --strict
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: continuation, then a space
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            tmp=$(mktemp -d)
+            echo "dir $tmp\
+           next to $PR_TITLE\
+          "
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: continuation after a braced name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            tmp=$(mktemp -d)
+            echo "${tmp}\
+          _x"
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: an escaped backslash ends the name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            tmp=$(mktemp -d)
+            echo "$tmp\\
+          _x"
+          } 2>&1 | python3 scripts/neutralise.py

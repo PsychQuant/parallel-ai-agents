@@ -1,0 +1,19 @@
+# #83 的比對找到的：宣告不過濾的 step 提到 `$GITHUB_ENV` 就要落在文法裡，但那個比對只看字面——變數名在中間用反斜線換行，bash 拿掉續行之後照樣寫進 `$GITHUB_ENV`，
+# 之後的 step 讀得到 PR 標題。現在先拿掉續行再比。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-MSG: 緊接反斜線換行
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: continuation inside GITHUB_ENV, declared step
+        shell: bash
+        # LOG-FILTER: none — writes the title for a later step
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "X=$PR_TITLE" >> "$GITHUB_\
+          ENV"

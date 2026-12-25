@@ -1,0 +1,58 @@
+# #83 的比對找到的：雙引號裡 `$NAME` 緊接反斜線換行、下一行又以名字的字元開頭時，bash 先拿掉續行再認變數名（`"$PR⏎_TITLE"` 是 `$PR_TITLE`），
+# lint 的斷詞停在 `$PR`，把後半段當字面——`trap` 動作只收 `$(mktemp)` 的變數那條、寫進 `$GITHUB_ENV` 的值那條因此都放行，PR 標題被當程式碼執行或寫進後續步驟的環境。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+# EXPECT-MSG: 緊接反斜線換行
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: continuation inside a name, trap action
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            PR=$(mktemp -d)
+            trap "rm -rf $PR\
+          _TITLE" EXIT
+            echo hi
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: continuation inside a name, tee target
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            echo "$PR_TITLE" | tee -a "$GITHUB_\
+          ENV"
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: continuation inside a name, value written to GITHUB_ENV
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HOME_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            echo "X=$HOME\
+          _TITLE" >> "$GITHUB_ENV"
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: two continuations inside a name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            PR=$(mktemp -d)
+            trap "rm -rf $PR\
+          \
+          _TITLE" EXIT
+            echo hi
+          } 2>&1 | python3 scripts/neutralise.py
