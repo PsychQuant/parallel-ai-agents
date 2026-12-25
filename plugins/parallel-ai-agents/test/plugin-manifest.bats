@@ -19,7 +19,8 @@ market_desc() {
   [ "$status" -eq 0 ]
   [ -n "$output" ]
   echo "$output"
-  run grep -E '(^|[^0-9.])v?[0-9]+\.[0-9]+\.[0-9]+' <<<"$output"
+  # 兩段（2.26）與三段（2.26.0）都算；這一欄也不寫模型版本（例如 GPT-5.5），同樣會過期
+  run grep -E '[0-9]+\.[0-9]+' <<<"$output"
   [ "$status" -eq 1 ]
 }
 
@@ -36,4 +37,13 @@ market_desc() {
   [ "$status" -eq 0 ]
   echo "length=$output"
   [ "$output" -le 400 ]
+}
+
+@test "plugin.json 與 marketplace.json 的 version 相同（#86）" {
+  local p m
+  p="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "$PLUGIN_JSON")"
+  m="$(python3 -I -c 'import json, sys; print(next(p for p in json.load(open(sys.argv[1], encoding="utf-8"))["plugins"] if p["name"] == "parallel-ai-agents")["version"])' "$MARKET_JSON")"
+  echo "plugin.json=$p marketplace.json=$m"
+  [ -n "$p" ]
+  [ "$p" = "$m" ]
 }
