@@ -508,8 +508,8 @@ func logReplySummary(usage: [String: Any]?, served: Any?, requestedTier: String,
 func recordServedTier(_ served: String, in dir: String) {
     let path = dir + "/meta.json"
     do {
-        guard var m = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any]
-        else { log("worker: meta.json is not an object — served service tier not recorded"); return }
+        guard let d = readRunFile(path), var m = try JSONSerialization.jsonObject(with: d) as? [String: Any]
+        else { log("worker: meta.json cannot be read — served service tier not recorded"); return }
         m["service_tier_served"] = served
         try JSONSerialization.data(withJSONObject: m).write(to: URL(fileURLWithPath: path), options: .atomic)
     } catch { log("worker: could not record the served service tier: \(error.localizedDescription)") }
@@ -1097,7 +1097,7 @@ func selftestSignIn() throws -> (bearer: String, accountId: String) {
 func streamCodex(prompt: String, outputFile: String, model: String, effort: String,
                  serviceTier: String, maxTime: Int, instructions: String,
                  images: [[String: Any]] = [], jsonSchema: String? = nil,
-                 authMode: String, runDir: String? = nil) throws {
+                 authMode: String, runDir: String?) throws {
     let body = try serializeRequestBody(
         buildRequestBody(auth: authMode, prompt: prompt, model: model, effort: effort, serviceTier: serviceTier,
                          instructions: instructions, images: images, jsonSchema: jsonSchema),
@@ -1144,14 +1144,14 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
 
 // #52: a stream that failed after its usage had arrived was still paid for, so the cost is reported
 // before the error. Without usage nothing is printed: that is what a failed stream always did.
-func logFailedReplyCost(_ c: StreamCollector, serviceTier: String, runDir: String? = nil) {
+func logFailedReplyCost(_ c: StreamCollector, serviceTier: String, runDir: String?) {
     guard c.usage != nil else { return }
     logReplySummary(usage: c.usage, served: c.servedTier, requestedTier: serviceTier, runDir: runDir)
 }
 
 // What happens after the stream ends, shared by a live call and `--_selftest-stream` (#92).
 func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool,
-                    serviceTier: String, runDir: String? = nil) throws {
+                    serviceTier: String, runDir: String?) throws {
     // #112, #111: printed first, so a reply that is refused below still reports what it cost.
     logReplySummary(usage: collector.usage, served: collector.servedTier, requestedTier: serviceTier, runDir: runDir)
     // #93: a refusal or a truncated response is not a reply, in either mode. #92: a --json-schema caller
@@ -1261,8 +1261,20 @@ func scriptRealPath() -> String {
     return url.path
 }
 
+/// A file of a run directory, whole; nil unless it is a regular file (a symlink is followed). Opening a FIFO
+/// for reading waits for a writer: one planted as meta.json held every later `--detach` in its 24 h GC, and
+/// `--poll`, `--abort` and the worker on that run.
+func readRunFile(_ path: String) -> Data? {
+    let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    var st = stat()
+    guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+    return try? file.readToEnd() ?? Data()
+}
+
 func readMeta(_ dir: String) -> [String: Any]? {
-    guard let d = FileManager.default.contents(atPath: dir + "/meta.json"),
+    guard let d = readRunFile(dir + "/meta.json"),
           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
     return j
 }
@@ -1504,7 +1516,7 @@ func markReported(_ done: String, line: String) -> ReportMark {
 struct Terminal { let line: String; let code: Int32; let isDone: Bool }
 
 func terminalFromStatus(_ done: String, meta: [String: Any]?) -> Terminal {
-    let status = (try? String(contentsOfFile: done + "/status", encoding: .utf8))?
+    let status = readRunFile(done + "/status").flatMap { String(data: $0, encoding: .utf8) }?
         .trimmingCharacters(in: .whitespacesAndNewlines)
     if status == "0", let out = meta?["output"] as? String,
        let size = (try? FileManager.default.attributesOfItem(atPath: out))?[.size] as? Int, size > 0 {
@@ -1740,7 +1752,7 @@ func runWorker(id: String) -> Never {
         do { try writeText("SELFTEST\n", to: output) } catch { finish("1 cannot write output") }
         finish("0")
     }
-    guard let prompt = try? String(contentsOfFile: dir + "/prompt.txt", encoding: .utf8)
+    guard let prompt = readRunFile(dir + "/prompt.txt").flatMap({ String(data: $0, encoding: .utf8) })
     else { finish("1 prompt missing") }
     do {
         try streamCodex(prompt: prompt, outputFile: output,
@@ -1864,7 +1876,7 @@ func doAbort(id: String) -> Never {
         if unterminated { die("run \(id): could not confirm the worker stopped after SIGTERM/SIGKILL AND the run could not be claimed — \(why); left at \(resolved)") }
         // Round 9 A1: say which half of the post-condition holds. The worker is stopped (that is
         // what --abort is for and it is done); the run is not cleaned, and it is still on disk.
-        die("run \(id): the worker was terminated (nothing more will be spent) but the run could not be claimed for cleanup — \(why); left at \(resolved) for the 24 h GC, `--force-reap` or manual removal")
+        die("run \(id): the worker was terminated (nothing more will be spent) but the run could not be claimed for cleanup — \(why); left at \(resolved). Remove it with `--force-reap \(id)` or by hand: the 24 h GC leaves a run whose claim file it cannot trust")
     }
     // Under the claim now. Round 11 R11-3 (L-R10-16): the probe HERE is the truth, not the
     // remembered one — `unterminated ||` short-circuited it, so a worker that stopped between the
@@ -2488,6 +2500,7 @@ if a.selftestEnd != nil && a.selftestStream == nil { die("--_selftest-end requir
 if a.selftestStatus != nil && a.selftestStream == nil { die("--_selftest-status requires --_selftest-stream") }
 if a.selftestSleep != nil && !a.detach { die("--_selftest-sleep requires --detach") }
 // R3-L9: the test-only grace override must not be reachable from a production detach.
+if a.selftestFail && a.selftestSleep == nil { die("--_selftest-fail requires --_selftest-sleep") }   // it would be ignored, and the call sent
 if a.selftestGrace != nil && a.selftestSleep == nil { die("--_selftest-grace requires --_selftest-sleep") }
 if let g = a.selftestGcAge {
     guard a.selftestSleep != nil else { die("--_selftest-gc-age requires --_selftest-sleep") }
@@ -2655,10 +2668,10 @@ if let capture = a.selftestStream {
     let collector = replay(cuts)
     noteWhatWasSent(collector)
     if let err = collector.streamError {
-        logFailedReplyCost(collector, serviceTier: a.serviceTier)
+        logFailedReplyCost(collector, serviceTier: a.serviceTier, runDir: nil)
         die(err.localizedDescription)
     }
-    do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil, serviceTier: a.serviceTier) }
+    do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil, serviceTier: a.serviceTier, runDir: nil) }
     catch { die(error.localizedDescription) }
     exit(0)
 }
@@ -2666,7 +2679,7 @@ if let capture = a.selftestStream {
 do {
     try streamCodex(prompt: prompt, outputFile: output, model: model, effort: effort,
                     serviceTier: a.serviceTier, maxTime: a.maxTime, instructions: a.instructions,
-                    images: imageInputs, jsonSchema: jsonSchema, authMode: a.auth)
+                    images: imageInputs, jsonSchema: jsonSchema, authMode: a.auth, runDir: nil)
 } catch {
     die(error.localizedDescription)
 }
