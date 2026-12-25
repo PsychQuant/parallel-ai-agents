@@ -2,7 +2,7 @@
 
 Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 
-目前只裝一個 plugin：`parallel-ai-agents`。把任務平行派發給多個 AI agent（Claude teammates + Codex），各自**獨立執行**後交叉比對，找出共識與盲點。
+主要的 plugin 是 `parallel-ai-agents`（另有選裝的 `pai-lenses`，見下）。把任務平行派發給多個 AI agent（Claude teammates + Codex），各自**獨立執行**後交叉比對，找出共識與盲點。
 
 ## 安裝
 
@@ -40,6 +40,16 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 | `/ensemble-compose` | 自由組合：跨 profile 挑既有 lens、或自訂 reviewer 角色（`--include` / `--lens` / `--lens-file`），再大量 fan-out |
 | `/ensemble-eval` | **dev 工具**：對埋好缺陷的 fixture 論文跑 K 次真 ensemble，量偵測率（可選 `--apply-fix` 驗證修稿）；手動跑、不進 CI |
 
+### 選裝：`pai-lenses`
+
+額外的審閱角度，以 CSV 提供。裝了之後，code、academic、lecture 三個審閱 skill 與 `/ensemble-compose --base <profile>` 會自動疊上：
+
+```bash
+/plugin install pai-lenses@parallel-ai-agents
+```
+
+自己的審閱角度放 `~/.claude/pai-lenses/<profile>.csv`，格式見 [`references/lens-layers.md`](plugins/parallel-ai-agents/references/lens-layers.md)。
+
 ## 為什麼
 
 單一 AI 審閱有盲點且會自我說服。讓**兩個模型家族**（Claude + Codex）互相看不到對方結果地獨立審一遍，再交叉比對，共識的部分可信度高、分歧的部分正是該人工複查的地方。Codex 走 `bin/codex-call`（Swift script，直接 HTTP）而非 `codex exec` subprocess，解決 hang 問題並避開 Python 版本飄移。
@@ -51,7 +61,7 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 ├── .claude-plugin/
 │   └── marketplace.json        # marketplace manifest
 ├── plugins/
-│   └── parallel-ai-agents/     # 唯一的 plugin
+│   └── parallel-ai-agents/     # 這個 repo 裡唯一的 plugin（pai-lenses 在自己的 repo）
 │       ├── .claude-plugin/
 │       │   └── plugin.json
 │       ├── bin/

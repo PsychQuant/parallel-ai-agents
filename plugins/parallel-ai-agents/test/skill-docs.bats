@@ -117,3 +117,15 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   grep -q '"srtFile":' "$f"
   grep -q '沒給 `--srt`' "$f"
 }
+
+@test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {
+  local f="$BATS_TEST_DIRNAME/../references/lens-layers.md" a n=0 sec
+  for a in $(grep -oE "action: '[a-z]+'" "$BATS_TEST_DIRNAME/../workflows/ensemble-workflow.js" | sort -u | cut -d"'" -f2); do
+    n=$((n + 1))
+    grep -qF "\`$a\`" "$f" || { echo "沒寫到：$a"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+  sec="$(awk '/^### 5\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
+  [[ "$sec" == *"處置是 \`ignored\`"* ]]
+  [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
+}
