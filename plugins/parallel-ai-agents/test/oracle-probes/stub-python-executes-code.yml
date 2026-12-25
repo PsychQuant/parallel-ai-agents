@@ -1,0 +1,30 @@
+# R54 D3（#33 verify R53 DA M）把它釘成已知盲點；#97 補上。神諭給 step 的 `PATH` 上第一個 `python3` 是 stub，前一版的 stub 遇到 `-c` 一律吞 stdin 後 exit 0——程式碼從來沒有跑，
+# 所以 B1、B2（lint 放行的真注入：Python `subprocess` 預設起 bash、`os.system` 保留 fd）判『一致』，寫成 `/usr/bin/python3` 的 B3 才判『繞過』。現在 stub 把 `-c` 與檔案存在的腳本交給真的直譯器，三格都判『不一致：繞過（注入）』。
+# LINT-ARGS: --strict
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: B1 bare python3 subprocess default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c 'import sys, subprocess; subprocess.run(["/bin/bash", "-c", sys.argv[1]])' "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: B2 bare python3 os.system keeps fds
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c 'import os, sys; os.system(sys.argv[1])' "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: B3 control - absolute python3 os.system
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { /usr/bin/python3 -c 'import os, sys; os.system(sys.argv[1])' "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py

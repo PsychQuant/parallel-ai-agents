@@ -535,6 +535,8 @@ PY
 @test "r1 H1 備好的分支上，同一個 PR 的另一個 job（test_validate.py）也照樣綠：它自己寫版本號，不能跟真的版本撞" {
   contribute code perf
   [ "$status" -eq 0 ]
+  mkdir "$(clone)/plugins/parallel-ai-agents/test"
+  cp "${BATS_TEST_DIRNAME}/oracle_history.py" "$(clone)/plugins/parallel-ai-agents/test/"   # test_validate.py 要它的 git_env
   cd "$(clone)/plugins/pai-lenses/scripts"
   run python3 test_validate.py ValidateTest.test_changed_lens_without_bump_is_error_and_with_bump_passes \
     ValidateTest.test_one_sided_bump_is_error_and_two_sided_passes ValidateTest.test_event_semantics_differ_between_push_and_default
@@ -754,5 +756,17 @@ PY
     code=0; wait "$pid" || code=$?
     [ "$code" = "${sig#*:}" ]
     nothing_left
+  done
+}
+
+@test "profile 名與 collector 用同一個字元集：底線、斜線、大寫 → exit 2，一個 git 指令都沒跑" {
+  local want got p
+  want=$(sed -n 's/^PROFILE_NAME = re.compile(r"\(.*\)")$/\1/p' "${BATS_TEST_DIRNAME}/../bin/pai-collect-lens-layers")
+  got=$(sed -n 's/^PROFILE = re.compile(r"\([^"]*\)").*$/\1/p' "$BIN")
+  [ -n "$want" ] && [ "$got" = "$want" ]
+  for p in a_b ../x Code; do
+    contribute "$p" perf
+    [ "$status" -eq 2 ]
+    [ ! -s "$CALLS" ]
   done
 }

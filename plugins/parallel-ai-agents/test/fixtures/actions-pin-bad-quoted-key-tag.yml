@@ -1,0 +1,9 @@
+# key 寫成雙引號加跳脫（`"\x75ses"` 解碼後就是 `uses`）：逐行找 `uses:` 的掃描看不到它，解析器看得到。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - "\x75ses": actions/setup-node@v4

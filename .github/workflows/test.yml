@@ -19,7 +19,17 @@ jobs:
       run:
         working-directory: plugins/parallel-ai-agents
     steps:
-      - uses: actions/checkout@v4
+      # checkout 釘在完整 commit SHA（tag 可被重新指向，會安靜換掉 checkout 的程式碼），並關掉
+      # persist-credentials（預設 true 會把 GITHUB_TOKEN 寫進 .git/config，之後跑 PR 程式碼的 step 都讀得到）（#58）。
+      # 這兩件事不靠這段註解維持：test/lint-actions-pin.sh 對**每一份** workflow 的**每一個** `uses:` 機械檢查（#75）——
+      # 遠端 action 必須是 `@<40 字元 commit SHA> # vX.Y.Z`，`actions/checkout` 的 `with:` 必須有 `persist-credentials: false`。
+      # 新增 job 時不必記得這段話，寫錯了下面的 workflow lints step 會紅。
+      # 目前每個 job 在 checkout 之後都沒有要用 token 的 git 操作（沒有 fetch / push）；哪天真的有 job 需要 token，
+      # 要改的是那條 lint 的規則（連同理由），不是悄悄拿掉這一行。
+      # 換版由 .github/dependabot.yml 開 pull request（github-actions 生態，每週），SHA 與 `# vX.Y.Z` 會一起改；手動換版時也要兩個一起改。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # ── step log 的 PR 可控文字怎麼處理，由 test/lint-ci-log-filter.sh --strict 對**每一個** run step 機械檢查（#33 verify R15）：
       #    經 ../pai-lenses/scripts/neutralise.py（validate.py LineSanitiser 那一份實作），或 `# LOG-FILTER:` 明示不過濾與理由。
@@ -37,6 +47,7 @@ jobs:
       #    都不模擬，見 lint 的已知限制），env 也不得帶 SHELLOPTS／BASHOPTS／BASH_ENV／ENV／BASH_XTRACEFD，`PYTHON*` 的值不得是運算式或非字面；
       #    run 裡不得直接寫非字面的 `${{ … }}`（字面常數與 GitHub 產生的編號／SHA 除外，改經 `env:`）；neutralise.py 必須是
       #    管線的最後一段（R39、R40）。五個 runner 通道的寫入只由 --strict 的文法管（R42 起預設模式不查）。
+      #    --strict 另外：env 的鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合、只看鍵名（#90）；宣告了 `# LOG-FILTER:` 的 step 也不得寫非字面的 `${{ … }}`（#81）。
       #    要印 `::error::` 的檢查另開一個 `# LOG-FILTER: none` 的 step（放進群組會被中和）。
       #    R14 把這件事寫成散文列舉，R15 四個 lens 各自找到列舉外的 step（shellcheck、lint-*、整個 macOS job）。
       #    過濾器擋的是 `::`/`##[` 偽造 annotation 與跨 step 的 `::add-mask::`；真正的邊界是 `on: pull_request`
@@ -46,14 +57,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y bats
         # shellcheck 已預裝在 ubuntu-latest runner
 
-      - name: shellcheck
-        # 寫死清單的形式本身是問題（下一個新增的 script 預設不會被檢查）—— 追蹤於 #30。
-        # 這份清單與 test/run.sh 的 shellcheck 行是**兩份**寫死規格；#33 verify R11 抓到兩邊互相
-        # 都不是對方的超集（這裡漏了兩支 lint、run.sh 漏了 pai-list-profiles）。改一邊請一併改另一邊。
+      # #30：受檢清單由 test/shellcheck-all.sh **列舉**（repo 級 `git ls-files` + shebang／副檔名），不再手寫——
+      # 先前這裡與 test/run.sh 各有一份寫死清單，新增的 script 預設不被檢查（#33 verify R11 抓到兩份互不為超集）。
+      # 現在兩處呼叫同一支；受檢與被排除的檔（附理由）都逐行印出；列舉為空、副檔名／shebang 任一規則零命中、
+      # 或找不到它自己 → 紅；來源指令（git ls-files）失敗 → 紅。規則與排除見該檔檔頭。selftest 同時涵蓋 python 模式。
+      - name: shellcheck (enumerated) — selftest, then every tracked shell script
         shell: bash
         run: |
           set -o pipefail
-          { shellcheck bin/pai-build-diff bin/pai-parse-verdict bin/pai-iter-commit bin/pai-list-profiles references/regen-builtin-lenses.sh test/run.sh test/assert-tap-complete.sh test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh test/lint-ci-log-filter.sh; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
+          { bash test/shellcheck-all.sh --selftest && bash test/shellcheck-all.sh; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
       # Round 6 RC11 (#37): a bare `!` assertion is a no-op under bats' errexit — it recurred four
       # times as a prose rule, so it is a machine rule now, and the guard proves it can fail first.
@@ -63,12 +75,23 @@ jobs:
           set -o pipefail
           { bash test/assert-tap-complete.sh --selftest && bash test/lint-bats.sh --selftest && bash test/lint-bats.sh; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
-      # #33 verify R15: the step-level "which steps echo PR text" list is a lint, not prose (see top of job).
-      - name: lint-ci-log-filter — selftest, then this workflow
+      # 兩條「lint 這份 workflow 自己」的檢查，各自 selftest 在前、再看真的 workflow：
+      # · lint-ci-log-filter（#33 verify R15）: the step-level "which steps echo PR text" list is a lint, not prose (see top of job).
+      # · lint-actions-pin（#75）：「每個 action 釘 SHA、每個 checkout 關 persist-credentials」先前只有 job 開頭那段註解守著——
+      #   上一條只看 `run:` step，第四個 job 寫 `actions/checkout@v4` 時 CI 是綠的。它用 PyYAML 讀節點樹（理由見它的檔頭），
+      #   缺 PyYAML 時是 rc=2 不是通過；pip 那一行與下面 oracle step 是同一個做法。
+      # 一條命令一行、不用 `&&` 串 selftest 與本體（與 oracle step 同形）：群組裡 `A && B` 的 A 失敗不觸發 errexit。
+      - name: workflow lints (ci-log-filter, actions-pin) — selftests, then the real workflows
         shell: bash
         run: |
           set -o pipefail
-          { bash test/lint-ci-log-filter.sh --selftest && bash test/lint-ci-log-filter.sh --strict; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
+          {
+            bash test/lint-ci-log-filter.sh --selftest
+            bash test/lint-ci-log-filter.sh --strict
+            python3 -c 'import yaml' || python3 -m pip install --quiet pyyaml
+            bash test/lint-actions-pin.sh --selftest
+            bash test/lint-actions-pin.sh
+          } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
       # #33 verify R28 DA / R29：selftest 只證「lint 判定 = 作者宣告」。神諭把 runner（bash + stub python3）拉進來，
       # 對每個 fixture 的每個 run step 問「管線到底有沒有建立」——lint 與 runner 對同一個 step 說不同的話就紅。
@@ -132,11 +155,15 @@ jobs:
 
       # 中和只有**一份**實作（validate.py 的 LineSanitiser，neutralise.py 只是把 stdin 接上去）——R13 用 sed 另寫一份，
       # 第一天就與它分岔（`[[:space:]]` 比 .NET IsWhiteSpace 小、`^` 只認 \n；R14 L-4 / S2）。
-      - name: py_compile
+      # #30 verify R1 row 5：先前是寫死的兩支（bin/pai-parse-lens-csv、bin/pai-collect-lens-layers；#34 延後到 #30）。
+      # 現在與 shellcheck 共用同一個列舉（`--python`：*.py 或 python shebang，同樣的 fixture／symlink 排除），
+      # 以 `python3 -I -X pycache_prefix=<暫存>` 跑：-I 不讓受檢 repo 的根目錄進 sys.path（repo 裡的 py_compile.py
+      # 遮蔽不了標準庫；#30 verify R2 row 7），bytecode 寫進暫存目錄，不在工作樹留 __pycache__。
+      - name: py_compile (enumerated) — every tracked python script
         shell: bash
         run: |
           set -o pipefail
-          { python3 -m py_compile bin/pai-parse-lens-csv bin/pai-collect-lens-layers bin/pai-contribute-lenses; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
+          { bash test/shellcheck-all.sh --python; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
       # builtin-lenses.csv is generated from the harness PROFILES. It drives nothing at runtime
       # (#29 keeps the built-in baseline inside the harness), so a stale catalog is a DOCS defect,
@@ -212,7 +239,10 @@ jobs:
       run:
         working-directory: plugins/parallel-ai-agents
     steps:
-      - uses: actions/checkout@v4
+      # 釘 SHA + 不留 token，理由見第一個 job（#58）。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # `bash` is load-bearing (round 6 RC7, #37): bats runs under `/usr/bin/env bash`, and on the
       # macOS runner that resolved to the system bash 3.2, which cannot encode non-ASCII test
@@ -221,6 +251,7 @@ jobs:
       # went red each time (the vacuous-green guards below did their job); nobody read it.
       # ── step log 處理由 test/lint-ci-log-filter.sh 對每一個 run step 機械檢查（見第一個 job 的說明；#33 verify R15）。
       - name: Install bats + a bash that can run it
+        id: install-bats
         # LOG-FILTER: none — installs tooling only; prints no PR-controlled text
         run: brew install bats-core bash
 
@@ -302,8 +333,32 @@ jobs:
           # generic "Process completed with exit code 1" would surface.
           rc=0
           bats --formatter tap test/codex-call-*.bats | tee "$TAP" || rc=$?
-          # #33 verify R16 DA-6: one implementation of the TAP guard (test/assert-tap-complete.sh), three call sites.
+          # #33 verify R16 DA-6: one implementation of the TAP guard (test/assert-tap-complete.sh), four call sites.
           bash test/assert-tap-complete.sh "$TAP" "codex-call bats (macOS)"
+          exit "$rc"
+
+      # #45 verify R1: the Codex-leg bundler silently dropped valid multi-byte files on macOS (BSD iconv
+      # returns rc=1 when writing to /dev/null) and the suite only ran on ubuntu. Run it here too, with
+      # the SUT under the SYSTEM bash 3.2 (PAI_TEST_BASH) — brew's bash 5 is first on PATH for bats
+      # itself, so without this the 3.2 compatibility of bin/pai-codex-bundle would never be exercised.
+      # Skips are allowed (e.g. no /dev/full on macOS); failures, a short run, or missing anchor cases are not.
+      # #45 verify round 2 #12: this step comes AFTER the codex-call step and runs even when an earlier
+      # step failed (but not when bats itself failed to install), so a bundler failure never hides the
+      # codex-call results and vice versa.
+      - name: bats (pai-codex-bundle under /bin/bash 3.2 + BSD userland)
+        if: ${{ !cancelled() && steps.install-bats.outcome == 'success' }}
+        shell: bash
+        env:
+          PAI_TEST_BASH: /bin/bash
+        run: |
+          # LOG-FILTER: none — runs PR-authored tests; their stdout is the PR's by construction
+          set -o pipefail
+          /bin/bash --version
+          TAP="${RUNNER_TEMP:-/tmp}/pai-codex-bundle.tap"
+          rc=0
+          bats --formatter tap test/pai-codex-bundle.bats | tee "$TAP" || rc=$?
+          # 錨點之外的案例可以 skip；同一份 TAP 守衛，第四個呼叫點。
+          bash test/assert-tap-complete.sh "$TAP" "pai-codex-bundle.bats (macOS)" 'R1 數 KB 的合法多位元組檔' 'R1 不依賴 iconv' 'R2 git 追蹤 src/x' 'R5 讀不到的子目錄' 'round2 #1 手工造的 git index' 'round2 #4a git 子程序有逾時' 'round3 #1 git 失敗（index 損壞）' 'round3 #7 tracked 模式' 'round3 #8 find 模式逐層走訪'
           exit "$rc"
 
   manifests-and-lens-pack:
@@ -318,15 +373,19 @@ jobs:
     # 落在 plugins/pai-lenses/.github/ —— GitHub 只執行 repo root 的 .github/workflows/，
     # 所以它形同失效。改掛成本 repo 的獨立 job。
     # 隱含相依（#33 verify R11）：validate.py → bash bin/pai-list-profiles → `node` 求值主 plugin
-    # 的 PROFILES。ubuntu-latest 內建 node，所以沒有 setup-node；缺了會 fail-loud
-    # （「無法取得 PROFILES 清單」），不會靜默。換 runner image 時要記得這一條。
+    # 的 PROFILES —— profile 名稱閘門求值工作目錄那份一次，層 ① bump 閘門（#42，`--json`）再對
+    # HEAD 與 base 的 git 物件各求值一次。ubuntu-latest 內建 node，所以沒有 setup-node；缺了兩道都
+    # fail-loud（「無法取得 PROFILES 清單」／「無法求值 … 那一版的 PROFILES」），不會靜默。換 runner image 時要記得這一條。
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: plugins/pai-lenses
     steps:
-      - uses: actions/checkout@v4
+      # 釘 SHA + 不留 token，理由見第一個 job（#58）。這個 job 也不需要 token：fetch-depth: 0 在 checkout
+      # 當下就把歷史抓齊，之後 validate.py 只對本地物件庫做 diff / show / merge-base，不 fetch。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           # fetch-depth: 0 是必要的 —— 預設 shallow clone 只有一個 commit，base SHA
           # 不在本地歷史裡，bump 檢查就跑不了。（validate.py 現在對此**報錯**而非略過，
           # 所以缺了不會安靜消失；但報錯也不等於檢查過 —— 還是要把歷史抓齊。）
@@ -340,9 +399,9 @@ jobs:
       # 初版的 20 個閘門 mutation 有 18 個存活，而當時三處文件都寫著「都做過 mutation」）。
       # mutation_check.py 手動跑、不進 CI（一輪 = 靶數 × 全套測試；實測數字看 CHANGELOG 最新的 verify 條目與 mutation_check.py 收尾自己印的）——
       # 這裡刻意不寫靶數，寫了就會過期，而過期的數字正是本 PR 一路在修的東西。
-      # #33 verify R9 M20：py_compile 的寫死清單只涵蓋主 plugin 的兩支，本 pack 新增的
-      # 三支 Python 只有 validate.py / test_validate.py 因為被執行而間接驗過語法，
-      # mutation_check.py **在任何地方都沒被語法檢查**。用 glob 而非清單。
+      # #33 verify R9 M20：當時主 plugin job 的 py_compile 是寫死的兩支，本 pack 的 scripts/*.py 沒被語法檢查，
+      # 所以這裡用 glob。#30 之後主 plugin job 的 `shellcheck-all.sh --python` 是 repo 級列舉、也涵蓋這些檔；
+      # 這一步保留，讓本 job 自足（不依賴另一個 job 的列舉）。
       # ── step log 處理由 test/lint-ci-log-filter.sh 對每一個 run step 機械檢查（#33 verify R15）：py_compile、
       #   test_validate.py、mutation_check.py 經 scripts/neutralise.py；validate.py 自帶 LineSanitiser（in-process）。
       # R13 DA-4 之後這裡曾用一行 sed 做中和——第二份實作，第一天就分岔（`[[:space:]]` 比 .NET IsWhiteSpace 小、
@@ -371,8 +430,9 @@ jobs:
 
       # 檢查的內容不寫進 workflow 而放在 scripts/validate.py：`run: |` 區塊裡的
       # heredoc 一旦把內容放在第 0 欄就會跳出 YAML block scalar，workflow 靜默停止解析。
-      - name: validate manifests + lens pack (每個 plugin 的版本／entry 雙向同步、改 lens 必 bump、profile 名稱、CSV 形狀與撞名)
-        # --base 讓 validate 能判斷「改了 lenses/*.csv 卻沒 bump 版本」——
+      - name: validate manifests + lens pack (每個 plugin 的版本／entry 雙向同步、改 lens 必 bump（層 ① PROFILES 與層 ② CSV）、profile 名稱、CSV 形狀與撞名)
+        # --base 讓 validate 能判斷「改了 lens 卻沒 bump 版本」—— 兩道閘門共用這一個 base：
+        # 層 ② 的 lenses/*.csv → pack 版本，層 ① 的 PROFILES（求值後比較）→ 主 plugin 版本（#42）。
         # 只驗「兩處一致」守不住這個（#33 verify R2 H5/H10）。
         # base SHA 走 env 而非直接內插進 run（workflow-injection 的標準防護形狀）。
         # push 事件沒有 pull_request.base.sha —— 先前那條路會讓 validate 不帶 --base，

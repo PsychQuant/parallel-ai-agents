@@ -58,10 +58,10 @@ R25 之前的「0 存活」對 lint 與 neutralise **結構上沒說任何事**�
 R18 抽樣三個粗靶，三個都藏著細顆粒缺口；R19 拆了三處，R20 的 DA 又在 `errors="replace"` 找到第四處
 （11 個呼叫點 1 個靶）。R21 把它改成**機械不變式**而不是再手寫 9 個靶——見
 `test_every_decoding_call_site_survives_undecodable_bytes`。看到「0 存活」請先問：有沒有哪個靶蓋住了兩個實作？
-`EXPECTED_SURVIVE` 3 個：`_find_pack_at` git 分支的兩個守衛依構造不可達（R12 logic L3 / DA-6，保留為防禦）、
+`EXPECTED_SURVIVE` 的 validate 那一組有 2 個：`_find_pack_at` git 分支的 `old_pack != pack_rel` 依構造不可達（R12 logic L3 / DA-6，保留為防禦）、
 「換回 splitlines()」（LineSanitiser 對每一段獨立判定，過度切段只會過度消毒）。R27 到 R35 另有 lint 的 `<<<` here-string 分支
 （理由是「關掉後落到 `<<` 分支而 delim 為空」）——R37 全輪 mutation 殺掉它：拿掉這個分支後，`<<<<<EOF` 後面的 `<<` 會被登記成 heredoc、對齊錯位，那個論證是錯的。
-**注意這三個是 `mutation_check.py` 的具名靶集合**；`test/opsweep.py`（作者無關的運算子掃描）另有自己的
+**注意這是 `mutation_check.py` 的具名靶集合**；`test/opsweep.py`（作者無關的運算子掃描）另有自己的
 `EXPECTED_SURVIVE`（R40：48 條；R39：46 條；R33 時是 7 條——R32 DA-2 把 `fold_block` 的四條全部撤掉，理由本身就是那個 bug），兩者是不同的集合、不同的判準，不要混著數。R31 起 opsweep 那一組的
 「依構造等價」由 `--verify-expected` 在產生語料（R40：預設組 624＋`--strict` 組 88＝712 檔；R39 時 709 檔、R31 時 468 檔）上逐檔跑出來，不是散文。規則明寫在 mutation_check.py：每一條
 進來的靶都要能回答「關掉它，哪一行輸出會變」（R13 把「pack_name 讀取的 containment」列為預期存活，理由是假的——
@@ -90,14 +90,21 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 PACK = HERE.parent                      # plugins/pai-lenses
 REPO = PACK.parent.parent               # monorepo root
+# git 的環境用神諭那一份（拿掉 repo-local 的 `GIT_*`），名單不在這裡再寫一次。附加在 sys.path 的最後，不遮住別的模組。
+sys.path.append(str(REPO / "plugins" / "parallel-ai-agents" / "test"))
+from oracle_history import git_env  # noqa: E402
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    """在 `cwd` 跑 git。環境用 `git_env()`：呼叫者（linked worktree 的 hook、`rebase --exec`）匯出的 `GIT_DIR` 不能把這裡的
+    `init`／`config`／`commit` 導到他的 repo 上（#33 verify R71 第 1 列）。"""
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=git_env())
 
 
 class Fixture:
     """一份真實 repo 的可寫複本 —— 閘門讀的是檔案系統與 git，mock 不了。"""
+
+    VERSIONS = {"parallel-ai-agents": "2.0.0", "pai-lenses": "0.1.0"}
 
     def __init__(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="pai-validate-"))
@@ -117,11 +124,12 @@ class Fixture:
             shutil.copytree(
                 plugin_dir, self.repo / "plugins" / plugin_dir.name, symlinks=True,
                 ignore=shutil.ignore_patterns(*skip))
-        # 測試自己把版本寫成 0.3.0 代表「已 bump」，起點就不能是真的版本：貢獻一條 lens 就會走到 0.3.0，
-        # 那個 PR 的 CI（以及合併之後的 main）會因此變紅（#39 verify R1）。
-        self.edit_json("plugins/pai-lenses/.claude-plugin/plugin.json",
-                       lambda d: d.__setitem__("version", "0.2.0"))
-        self.set_entry("pai-lenses", version="0.2.0")
+        # 版本固定成已知值：測試裡的「bump 到 0.3.0／2.99.0」才不會在真的發到那一版時全部變紅
+        #（貢獻者照 README 加一條 lens、bump 版本，CI 卻紅在一支與 lens 無關的測試檔）。
+        for name, version in self.VERSIONS.items():
+            self.edit_json(f"plugins/{name}/.claude-plugin/plugin.json",
+                           lambda d, v=version: d.__setitem__("version", v))
+            self.set_entry(name, version=version)
         git(self.repo, "init", "-q", ".")
         git(self.repo, "config", "user.email", "t@t")
         git(self.repo, "config", "user.name", "t")
@@ -153,7 +161,7 @@ class Fixture:
         r = subprocess.run(
             [sys.executable, str(self.repo / script), *args],
             cwd=self.repo, capture_output=True, text=True,
-            env={**os.environ, "GITHUB_ACTIONS": "true" if ci else "", **(env or {})})
+            env={**git_env(), "GITHUB_ACTIONS": "true" if ci else "", **(env or {})})
         out = r.stdout + r.stderr
         if not allow_internal and self.INTERNAL in out:
             raise AssertionError(
@@ -718,20 +726,52 @@ class ValidateTest(unittest.TestCase):
         out = self.assertRed(contains="相對路徑")
         self.assertNotIn("沒有指向它的 entry", out)
 
-    # ---- 遠端 source（R6 M9：白名單讓第三方 plugin 把 CI 弄紅）----
-    def test_remote_sources_are_skipped_not_errors(self):
-        for src in ("https://example.com/x", "ssh://git@github.com/o/r",
-                    "github:o/r", "file:///tmp/x"):
+    # ---- source 的寫法：與 Claude Code 自己的 schema 一致 ----
+    def test_source_claude_code_rejects_is_error(self):
+        """字串 source 只收 './' 開頭，物件沒有 local／path 這兩種（`claude plugin validate` 2.1.358 實測）。先前少了 './'
+        的相對路徑印「版本一致 ✓」、`github:o/r` 靜默略過 —— 兩種都是 CI 全綠、使用者裝不到。"""
+        for src in ("plugins/pai-lenses", "github:o/r", "https://example.com/x", "ssh://git@github.com/o/r", "owner/repo", ""):
             with self.subTest(source=src):
                 fx = Fixture(); self.addCleanup(fx.cleanup)
-                fx.add_entry("third-party", src)
+                fx.set_entry("pai-lenses", source=src)
                 rc, out = fx.run()
-                self.assertEqual(rc, 0, f"{src} 不該讓 CI 變紅：\n{out}")
+                self.assertEqual(rc, 1, out); self.assertIn("必須以 './' 開頭", out)
+        for src in ({"source": "local", "path": "./plugins/pai-lenses"}, {"path": "./plugins/pai-lenses"}, {"source": "path"}, {}):
+            with self.subTest(source=src):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.set_entry("pai-lenses", source=src)
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn("沒有這種來源", out)
 
-    def test_ambiguous_source_warns_instead_of_silently_skipping(self):
-        self.fx.add_entry("third-party", "owner/repo")
-        out = self.assertGreen(msg="判不出來不該擋")
-        self.assertIn("判不出", out)
+    def test_repo_root_source_is_compared_not_skipped(self):
+        """`./`（plugin 就在 repo 根）是合法寫法，先前 rel 為空字串而靜默略過。"""
+        self.fx.add_entry("root-plugin", "./")
+        self.assertRed(contains="該處沒有 .claude-plugin/plugin.json")
+
+    def test_unresolvable_source_does_not_stop_the_reverse_check(self):
+        """含 NUL 或過長的字串 source 先前讓整道閘門中途拋例外：後面的 entry 與「有目錄沒 entry」都不檢查。"""
+        for src, want in (("./plugins/a\x00b", "含 NUL"), ("./plugins/" + "a" * 5000, "無法解析")):
+            with self.subTest(want=want):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.drop_entry("pai-lenses"); fx.add_entry("evil", src)
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn(want, out)
+                self.assertIn("沒有指向它的 entry", out, "反向檢查要照跑")
+
+    def test_missing_required_manifest_fields_are_errors(self):
+        """plugin.json 缺 name、marketplace.json 頂層缺 name／owner：Claude Code 都拒絕，先前全綠還印「版本一致 ✓」。"""
+        for name in Fixture.VERSIONS:
+            with self.subTest(plugin=name):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.edit_json(f"plugins/{name}/.claude-plugin/plugin.json", lambda d: d.pop("name"))
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn("plugin.json 沒有 name", out)
+        for key in ("name", "owner"):
+            with self.subTest(top=key):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.edit_json(".claude-plugin/marketplace.json", lambda d: d.pop(key))
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn(f"頂層沒有 {key}", out)
 
     # ---- CSV 形狀 ----
     def test_short_row_is_allowed_but_missing_focus_is_not(self):
@@ -850,6 +890,32 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(rc, 0, f"純改名不該要求 bump：\n{out}")
         self.assertIn("純目錄改名", out)
 
+    def test_file_moved_in_from_another_plugin_is_not_a_pack_rename(self):
+        """git 把「從別的 plugin 搬一個檔進 pack」也報成 rename，先前那個來源目錄就被當成 pack 的舊位置：
+        (a) 從另一個 pack 搬來的 lens 不要求 bump；(b) 同一個 PR 新增 pack 並從主 plugin 搬檔時，拿主 plugin 的版本來比。"""
+        with self.subTest("a"):
+            other = self.fx.repo / "plugins/other-pack"
+            (other / ".claude-plugin").mkdir(parents=True); (other / "lenses").mkdir()
+            (other / ".claude-plugin/plugin.json").write_text('{"name":"other-pack","version":"9.9.9"}\n', encoding="utf-8")
+            (other / "lenses/academic.csv").write_text('key,focus\nmoved,"別的 pack 的 lens"\n', encoding="utf-8")
+            self.fx.add_entry("other-pack", "./plugins/other-pack")
+            base = self.fx.commit("base")
+            git(self.fx.repo, "mv", "plugins/other-pack/lenses/academic.csv", "plugins/pai-lenses/lenses/academic.csv")
+            self.fx.commit("把別的 pack 的 lens 搬進來，沒 bump")
+            out = self.assertRed(("--base", base, "--event", "push"), contains="版本沒有增加")
+            self.assertNotIn("純目錄改名", out)
+        with self.subTest("b"):
+            fx = Fixture(); self.addCleanup(fx.cleanup)
+            note = fx.repo / "plugins/parallel-ai-agents/NOTES-move.md"
+            note.write_text("一份會被搬走的筆記，內容夠長讓 git 認得出是同一個檔\n" * 3, encoding="utf-8")
+            hold = fx.dir / "pack"; shutil.move(str(fx.repo / "plugins/pai-lenses"), str(hold))
+            base = fx.commit("base：還沒有 pack")
+            shutil.move(str(hold), str(fx.repo / "plugins/pai-lenses"))
+            git(fx.repo, "mv", "plugins/parallel-ai-agents/NOTES-move.md", "plugins/pai-lenses/NOTES-move.md")
+            fx.commit("新增 pack，並從主 plugin 搬一個檔")
+            rc, out = fx.run("--base", base, "--event", "push")
+            self.assertEqual(rc, 0, out); self.assertIn("本次在新增整個 pack", out)
+
     def test_missing_base_ref_is_error_not_silent_skip(self):
         self.assertRed(("--base", "0" * 40, "--event", "push"), contains="不在本地歷史內")
 
@@ -873,6 +939,237 @@ class ValidateTest(unittest.TestCase):
         """本機執行不該被擋 —— 但那是**因為它是本機**，不是因為沒人在看。"""
         out = self.assertGreen(msg="本機無 base", ci=False)
         self.assertIn("本機執行", out)
+
+    def test_fixture_ignores_the_callers_git_environment(self):
+        """#33 verify R71 第 1 列：git 在 linked worktree 的 hook 與 `rebase --exec` 裡會匯出 `GIT_DIR`；`git()` 與 `Fixture.run` 先前沿用
+        呼叫者的環境，於是 `git init`／`config`／`commit` 全落在呼叫者的 repo 上（`core.bare` 變 true、多出 `[user]` 與 commit），測試本身全綠。
+        在那種環境裡跑一次 `Fixture`、commit 與 validate.py：被指到的 repo 一個位元組都不能變，而且 commit 真的落在 fixture 自己的 repo——
+        沒有後一半，「什麼都沒做」也會讓前一半成立。`Fixture.run` 那一半：validate.py 要在 fixture 的 repo 裡找得到 base，環境漏過去時它會去問別人的 repo。"""
+        import unittest.mock
+        with tempfile.TemporaryDirectory(prefix="pai-validate-caller-") as td:
+            caller = pathlib.Path(td)
+            git(caller, "init", "-q", ".")
+            (caller / "c.txt").write_text("caller\n", encoding="utf-8")
+            git(caller, "add", "c.txt")
+            git(caller, "-c", "user.name=c", "-c", "user.email=c@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "caller")
+
+            def snapshot():
+                return {str(p.relative_to(caller)): p.read_bytes() if p.is_file() else None for p in caller.rglob("*")}
+            before = snapshot()
+            self.assertIn(".git/HEAD", before)
+            with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller),
+                                                       "GIT_INDEX_FILE": str(caller / ".git" / "index")}):
+                fx = Fixture()
+                self.addCleanup(fx.cleanup)
+                base = fx.commit("base")
+                (fx.repo / "README.md").write_text("第二個 commit\n", encoding="utf-8")
+                fx.commit("second")
+                rc, out = fx.run("--base", base, "--event", "push")
+            after = snapshot()
+            self.assertEqual(sorted(k for k in before.keys() | after.keys() if before.get(k, "") != after.get(k, "")), [],
+                             "GIT_DIR 指到的 repo 被改動了")
+        self.assertRegex(base, r"\A[0-9a-f]{40}\Z", "fixture 自己的 repo 沒有 commit")
+        self.assertEqual(git(fx.repo, "rev-list", "--count", "HEAD").stdout.strip(), "2", "commit 沒有落在 fixture 自己的 repo")
+        self.assertEqual(rc, 0, f"validate.py 要在 fixture 的 repo 裡找得到 base：\n{out}")
+
+    # ---- 層 ① 的 bump 閘門（#42）：改 PROFILES 不 bump 主 plugin，先前 CI 全綠 ----
+    HARNESS = "plugins/parallel-ai-agents/workflows/ensemble-workflow.js"
+    MAIN_PJ = "plugins/parallel-ai-agents/.claude-plugin/plugin.json"
+
+    def edit_harness(self, old, new, fx=None):
+        fx = fx or self.fx
+        p = fx.repo / self.HARNESS
+        src = p.read_text(encoding="utf-8")
+        self.assertEqual(src.count(old), 1, f"fixture 的錨點必須恰好一處：{old!r}")
+        p.write_text(src.replace(old, new), encoding="utf-8")
+
+    def bump_main(self, version="2.99.0"):
+        self.fx.edit_json(self.MAIN_PJ, lambda d: d.__setitem__("version", version))
+        self.fx.set_entry("parallel-ai-agents", version=version)
+
+    def test_builtin_lens_change_without_main_bump_is_error_and_with_bump_passes(self):
+        """#42 的本體：層 ① 的 focus 改一個字、不 bump 主 plugin → 紅；bump 之後 → 綠。
+        兩種事件語意（push 的 exact-tree、PR 的 merge-base）都要紅——兩道 bump 閘門共用同一個 cmp_base。
+
+        #42 verify R7：pull_request 那一側先前用線性歷史（base 就是 merge-base），把 cmp_base 接成 base 本身也照紅——
+        那個 subTest 分不出兩種語意。現在它的 base 是**分岔的 main tip**，而 main 上已經有**同一個** focus 修改
+        （cherry-pick 的形狀）：exact-tree 看兩側相同 → 綠；merge-base 看「這個分支引入了什麼」→ 紅。
+        兩個方向都斷言，語意接反了才會被抓到。"""
+        base = self.fx.commit("base")
+        self.edit_harness("這句話還站得住嗎", "這句話還站得住嗎？")
+        pr_tip = self.fx.commit("改層 ① 的 focus，沒 bump")
+        git(self.fx.repo, "checkout", "-q", base)
+        git(self.fx.repo, "checkout", "-qb", "mainline")
+        self.edit_harness("這句話還站得住嗎", "這句話還站得住嗎？")
+        (self.fx.repo / "README.md").write_text("main 也往前走了\n", encoding="utf-8")
+        main_tip = self.fx.commit("main：同一個 focus 修改（cherry-pick）＋無關改動")
+        git(self.fx.repo, "checkout", "-q", pr_tip)
+        for event, cmp in (("push", base), ("pull_request", main_tip)):
+            with self.subTest(event=event):
+                out = self.assertRed(("--base", cmp, "--event", event), contains="層 ① 的 PROFILES 改了")
+                self.assertIn("parallel-ai-agents 的版本沒有增加", out)
+                self.assertIn("minutes: ~lens fidelity", out, "訊息要指出是哪條 lens")
+                self.assertNotIn("lenses/ 改了", out, "層 ② 沒動，不得冒名")
+        with self.subTest(event="push（對分岔的 main tip：證明上面的 pull_request 紅是 merge-base 造成的）"):
+            out = self.assertGreen(("--base", main_tip, "--event", "push"), msg="exact-tree：兩側 PROFILES 相同")
+            self.assertIn("求值後的 PROFILES 與 base 相同", out)
+        self.bump_main()
+        self.fx.commit("bump 主 plugin")
+        out = self.assertGreen(("--base", base, "--event", "push"), msg="改層 ① 且已 bump")
+        self.assertIn(f"主 plugin 已 bump：{Fixture.VERSIONS['parallel-ai-agents']} → 2.99.0", out)
+
+    def test_builtin_gate_compares_canonical_text_not_python_values(self):
+        """#42 verify R2：判定先前比 json.loads 後的 Python 值，而 Python 的 `False == 0`——`codexDefault: false` → `0`
+        （JS 端是不同型別、`!!` 之外的讀法會分岔）被判「相同」、印「無需 bump ✓」。差異摘要也要指得出是哪個欄位。"""
+        base = self.fx.commit("base")
+        self.edit_harness("  minutes: {\n    title: '會議記錄',\n    codexDefault: false,",
+                          "  minutes: {\n    title: '會議記錄',\n    codexDefault: 0,")
+        self.fx.commit("codexDefault false → 0")
+        out = self.assertRed(("--base", base, "--event", "push"), contains="層 ① 的 PROFILES 改了")
+        self.assertIn("minutes.codexDefault", out)
+        self.assertNotIn("主 plugin 無需 bump", out)
+
+    def test_lister_harness_contract_change_is_red_even_with_bump_and_says_split_it(self):
+        """#42 verify R3（已知限制，釘住而不是修掉）：base 側也用 HEAD 的 lister 求值。同一個 PR 把 Orchestration
+        分隔線改名、lister 跟著改 → base 的 harness 抽不出 PROFILES → **bump 了也紅**。訊息必須說出唯一的出路：拆兩步。"""
+        base = self.fx.commit("base")
+        self.edit_harness("// ── Orchestration ──", "// ── Orchestration v2 ──")
+        lister = self.fx.repo / "plugins/parallel-ai-agents/bin/pai-list-profiles"
+        src = lister.read_text(encoding="utf-8")
+        self.assertEqual(src.count("/^\\/\\/ ── Orchestration ──/"), 1)
+        lister.write_text(src.replace("/^\\/\\/ ── Orchestration ──/", "/^\\/\\/ ── Orchestration v2 ──/"),
+                          encoding="utf-8")
+        self.bump_main()
+        self.fx.commit("lister↔harness 契約一起改（已 bump）")
+        out = self.assertRed(("--base", base, "--event", "push"), contains="base 那一版")
+        self.assertIn("拆成兩個 PR／兩步", out)
+
+    def test_builtin_gate_warns_that_an_uncommitted_lister_is_what_evaluates(self):
+        """#42 verify R7：harness／plugin.json 取自 git 物件（未 commit 的改動看不見）；lister 相反——取自工作目錄，
+        未 commit 的改動**會被用上**。先前 git status 只看前兩者，改到一半的 lister 決定了判定卻一句話都沒有。"""
+        base = self.fx.commit("base")
+        lister = self.fx.repo / "plugins/parallel-ai-agents/bin/pai-list-profiles"
+        lister.write_text(lister.read_text(encoding="utf-8") + "# 未 commit 的 lister 改動\n", encoding="utf-8")
+        out = self.assertGreen(("--base", base, "--event", "push"), msg="只有 lister 未 commit")
+        self.assertIn("pai-list-profiles 有未 commit 的修改", out)
+        self.assertNotIn("層 ① 的 bump 檢查**只涵蓋已 commit 的內容**", out,
+                         "lister 的未 commit 改動**有**被用上——說成「只涵蓋已 commit」是反話")
+
+    def test_builtin_profile_level_field_and_new_lens_both_count(self):
+        """什麼算「lens 改了」：profile 級欄位（CSV 描述不了、只能在層 ① 改）與新增 lens 都算。"""
+        base = self.fx.commit("base")
+        self.edit_harness("codexMaxTime: 900", "codexMaxTime: 901")
+        self.edit_harness("const PROFILES = {\n  minutes: {\n    title: '會議記錄',\n    codexDefault: false,\n    lenses: [\n",
+                          "const PROFILES = {\n  minutes: {\n    title: '會議記錄',\n    codexDefault: false,\n    lenses: [\n"
+                          "      { key: 'brand-new', focus: '新 lens' },\n")
+        self.fx.commit("profile 級欄位 + 新 lens")
+        out = self.assertRed(("--base", base, "--event", "push"), contains="層 ① 的 PROFILES 改了")
+        self.assertIn("academic.codexMaxTime", out)
+        self.assertIn("minutes: +lens brand-new", out)
+
+    def test_harness_change_outside_profiles_does_not_demand_a_bump(self):
+        """路徑判準會把 harness 的每一個改動都當成 lens 改動——假陽性的下場是有人把閘門拿掉（#42 本文）。
+        Orchestration 之後的改動、PROFILES 內的純排版（註解）都不算：比的是求值後的值。"""
+        base = self.fx.commit("base")
+        self.edit_harness("const PROFILES = {\n", "const PROFILES = {\n  // 只是一行註解，值不變\n")
+        p = self.fx.repo / self.HARNESS
+        p.write_text(p.read_text(encoding="utf-8") + "\n// orchestration 之後的改動\n", encoding="utf-8")
+        self.fx.commit("harness 改了但 PROFILES 的值沒變")
+        out = self.assertGreen(("--base", base, "--event", "push"), msg="非 lens 的 harness 改動")
+        self.assertIn("求值後的 PROFILES 與 base 相同", out)
+
+    def test_symlinked_harness_cannot_hide_a_profiles_change(self):
+        """第一版有「harness 的 blob 兩側相同就跳過」的捷徑——harness 在 git 裡是 repo 內 symlink 時，blob 是連結文字，
+        指向的檔改了 PROFILES 而 blob 不變，捷徑印「無需 bump ✓」。check_csvs 在這個形狀下是綠的（lister 經 symlink
+        讀得到、目標在 repo 內），所以只有這道閘門會叫。現在兩側一律求值：對非惡意的 symlink，連結文字求值會失敗
+        → fail-loud（刻意寫成合法 JS 的連結文字不在防範內——威脅模型見 check_builtin_bumped 的註解，#42 verify R5）。"""
+        h = self.fx.repo / self.HARNESS
+        real = h.with_name("ensemble-workflow.real.js")
+        h.rename(real)
+        h.symlink_to(real.name)
+        base = self.fx.commit("harness 變成 repo 內 symlink")
+        src = real.read_text(encoding="utf-8")
+        real.write_text(src.replace("這句話還站得住嗎", "這句話還站得住嗎？", 1), encoding="utf-8")
+        self.fx.commit("改 symlink 指向的檔裡的 PROFILES")
+        out = self.assertRed(("--base", base, "--event", "push"), contains="無法求值")
+        self.assertNotIn("主 plugin 無需 bump", out)
+
+    def test_builtin_gate_reads_committed_history_and_surfaces_uncommitted_edits(self):
+        """R6 H2 的同一條規則：兩側都取 git 物件；未 commit 的 PROFILES 改動要講出來，不是安靜的「無變更 ✓」。"""
+        base = self.fx.commit("base")
+        self.edit_harness("這句話還站得住嗎", "這句話還站得住嗎？")
+        out = self.assertGreen(("--base", base, "--event", "push"), msg="未 commit 的層 ① 改動")
+        self.assertIn("層 ① 的 bump 檢查**只涵蓋已 commit 的內容**", out)
+        self.assertIn(self.HARNESS, out)
+
+    def test_builtin_gate_fails_loud_when_base_profiles_cannot_be_evaluated(self):
+        """base 那一版求值失敗 ≠ 無需 bump。HEAD 側正常（check_csvs 綠），只有 base 壞——只有這道守衛會說。"""
+        self.edit_harness("codexMaxTime: 900", "codexMaxTime: 900 +")
+        base = self.fx.commit("base 的 PROFILES 是壞的")
+        self.edit_harness("codexMaxTime: 900 +", "codexMaxTime: 900")
+        self.fx.commit("修好")
+        out = self.assertRed(("--base", base, "--event", "push"), contains="無法求值 base 那一版的 PROFILES")
+        self.assertNotIn("主 plugin 無需 bump", out)
+        self.assertIn("拆成兩個 PR／兩步", out, "base 側求值失敗要點出 lister↔harness 契約那條出路（#42 verify R3）")
+
+    def test_builtin_gate_fails_loud_when_evaluation_yields_no_profiles(self):
+        """lister rc=0 但輸出空物件（`PROFILES = {}`）＝抽取壞了，不是「兩側相同」。"""
+        base = self.fx.commit("base")
+        self.edit_harness("const PROFILES = {\n", "const PROFILES = {}\nconst _UNUSED = {\n")
+        self.fx.commit("PROFILES 變成空物件")
+        self.assertRed(("--base", base, "--event", "push"), contains="沒有輸出非空的 JSON 物件")
+
+    def test_builtin_gate_fails_loud_when_harness_missing_at_base(self):
+        """base 上讀不到 harness（被搬過、或 base 太舊）≠ 無需 bump。"""
+        p = self.fx.repo / self.HARNESS
+        keep = p.read_text(encoding="utf-8")
+        p.unlink()
+        base = self.fx.commit("base 沒有 harness")
+        p.write_text(keep, encoding="utf-8")
+        self.fx.commit("harness 回來")
+        self.assertRed(("--base", base, "--event", "push"), contains=f"base 上讀不到 {self.HARNESS}")
+
+    def test_builtin_gate_names_the_lister_when_it_cannot_run(self):
+        """lister 不在 → 說對原因（層 ① 閘門沒有跑），不是下游 bash rc=127 的「無法求值」。"""
+        base = self.fx.commit("base")
+        self.edit_harness("這句話還站得住嗎", "這句話還站得住嗎？")
+        self.fx.commit("改層 ①")
+        (self.fx.repo / "plugins/parallel-ai-agents/bin/pai-list-profiles").unlink()
+        self.fx.commit("lister 不見了")
+        out = self.assertRed(("--base", base, "--event", "push"),
+                             contains="層 ① 的 bump 閘門沒有跑（無法判斷 PROFILES 有沒有變）")
+        self.assertNotIn("無法求值", out)
+
+    def test_builtin_gate_fails_loud_when_main_manifest_missing_at_base(self):
+        base_pj = self.fx.repo / self.MAIN_PJ
+        keep = base_pj.read_text(encoding="utf-8")
+        base_pj.unlink()
+        base = self.fx.commit("base 沒有主 plugin.json")
+        base_pj.write_text(keep, encoding="utf-8")
+        self.edit_harness("這句話還站得住嗎", "這句話還站得住嗎？")
+        self.fx.commit("改層 ①")
+        out = self.assertRed(("--base", base, "--event", "push"), contains="無法比較版本")
+        self.assertIn(f"base 上沒有 {self.MAIN_PJ}", out)
+
+    def test_resolve_cmp_base_crash_names_both_bump_gates(self):
+        """R14 L-3a 的同一條：閘門之間的相依也要具名。resolve_cmp_base 拋例外時，兩道 bump 閘門都要被點名「沒有跑」，
+        不能與「已回報、不跑」的 None 混在一起而安靜。在行程內 monkeypatch（不走 Fixture.run 的內部錯誤攔截）。"""
+        import io, contextlib
+        sys.path.insert(0, str(HERE)); import validate as V
+        def boom(*_a, **_k):
+            raise RuntimeError("boom")
+        buf, plain = io.StringIO(), io.StringIO()
+        orig = sys.argv, V.resolve_cmp_base, V.RAW_OUT
+        try:
+            sys.argv = ["validate.py"]; V.resolve_cmp_base = boom; V.RAW_OUT = buf
+            with contextlib.redirect_stdout(plain):
+                rc = V.main()
+        finally:
+            sys.argv, V.resolve_cmp_base, V.RAW_OUT = orig
+        out = buf.getvalue() + plain.getvalue()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("閘門 resolve_cmp_base 未跑完", out)
+        self.assertIn("check_bumped 與 check_builtin_bumped 沒有跑", out)
 
     # ---- 壞掉的 manifest 不可吃掉已累積的 annotation（R6 M5）----
     def test_broken_plugin_json_still_prints_accumulated_errors(self):
@@ -935,6 +1232,22 @@ class ValidateTest(unittest.TestCase):
         """pack README 明列的頭號陷阱：focus 的逗號沒 quote → 欄位錯位、focus 被截斷。"""
         self.fx.write_lenses('key,focus,needsSrt,override\nperf,檢查 a, b, c,,\n')
         self.assertRed(contains="欄位數多於 header")
+
+    def test_missing_closing_quote_is_error_not_a_swallowed_lens(self):
+        """少一個右引號時，csv 預設把後面幾列整段當成這一欄的內容：beta 不見了，alpha 的 focus 黏著 beta 的文字，印「2 條 lens ✓」。"""
+        self.fx.write_lenses('key,focus\nalpha,"look for A, and B\nbeta,"look for C"\ngamma,"look for D"\n')
+        self.assertRed(contains="解析失敗")
+
+    def test_lens_key_reserved_by_the_harness_is_error(self):
+        """harness 用 'codex' 認 Codex 席次：lens 叫這個名字時，全部 lens 失敗也可能判 PASS。兩邊的清單要相同。"""
+        sys.path.insert(0, str(HERE)); import validate as V
+        js = (REPO / self.HARNESS).read_text(encoding="utf-8")
+        m = re.search(r"const RESERVED_LENS_KEYS = \[([^\]]*)\]", js)
+        self.assertEqual(tuple(re.findall(r"'([^']+)'", m.group(1))), V.RESERVED_LENS_KEYS)
+        for key in V.RESERVED_LENS_KEYS:
+            with self.subTest(key=key):
+                self.fx.write_lenses(f'key,focus,needsSrt,override\n{key},"look for A, and B",,true\n')
+                self.assertRed(contains="席次名")
 
     def test_wholesale_copied_catalog_header_is_error(self):
         """整份複製 builtin-lenses.csv：key 欄拿到 profile 名、focus 欄拿到 key，每列看起來仍合法。"""
@@ -1155,6 +1468,16 @@ class ValidateTest(unittest.TestCase):
         self.assertLess(v.version_tuple("1.0.0-rc.1"), v.version_tuple("1.0.0"))
         self.assertLess(v.version_tuple("1.0.0-beta.2"), v.version_tuple("1.0.0-beta.11"))
         self.assertLess(v.version_tuple("1.0.0-alpha"), v.version_tuple("1.0.0-alpha.1"))
+
+    def test_semver_rejects_non_ascii_digits(self):
+        """#56 verify R1：`\\d` 對 str 是 Unicode 數字 —— `9９.0.0`（全形 ９）先前會 fullmatch、
+        `int()` 收成 99，一個非 semver 字串就這樣過了閘門而且排得比 `10.0.0` 還高。semver 只收 ASCII。"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("v", str(PACK / "scripts/validate.py"))
+        v = importlib.util.module_from_spec(spec); spec.loader.exec_module(v)
+        for bad in ("9９.0.0", "１.0.0", "1.٣.0", "1.0.٣", "1.0.0-rc.９", "1.0.0-٣", "1.0.0-rc.1+٣"):
+            self.assertIsNone(v.version_tuple(bad), f"{bad!r} 含非 ASCII 數字，不該被當成合法 semver")
+        self.assertIsNotNone(v.version_tuple("99.0.0"))
 
     def test_check_bumped_json_sites_also_guard_type(self):
         """#33 verify R10 H2/M11：R9 把三個 JSON 讀取點改走 `load_obj`，漏了 `check_bumped`
@@ -2574,6 +2897,556 @@ class ValidateTest(unittest.TestCase):
             self.assertTrue(any(l.startswith(fact) for l in lines), "執行環境的指紋要有一行以 %s 開頭" % fact)
         self.assertIn(" proc=", next(l for l in lines if l.startswith("platform=")))
 
+    def test_mutation_cache_stores_a_readable_fingerprint_and_load_cache_validates_it(self):
+        """#91 建議 1：快取檔只存雜湊，環境指紋變了之後沒有東西可以比（一次重開機之後連驗證過的快取也只命中 0／6，變的是哪一項沒有釘出來）。
+        存檔時另記一份人看得懂的指紋：`sha256`（指紋全文的雜湊）與 `items`（逐行，本機路徑遮掉）。三件事要成立：
+        (1) 鍵的算法與意義沒有變——鍵仍是 `target_key` 的那個雜湊，`version` 仍是 1，`load_cache(path)` 仍只回結果；
+        (2) `load_cache` 逐項檢查這個欄位，形狀不對就當成沒有記，結果照樣讀進來（快取檔進了版控、欄位又會被印出來）；
+        (3) 沒有這個欄位的檔（提交在 repo 裡的那一份就是）照樣讀得進來。"""
+        import hashlib
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        self.assertEqual(M.target_key("lint", pathlib.Path("x.sh"), "src", "digest", "tools"),
+                         hashlib.sha256("lint\0src\0digest\0tools".encode("utf-8")).hexdigest(), "鍵的算法不得改變：既有快取的鍵要維持原來的意義")
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td); (td / "t.py").write_text("x = 1\n")
+            M, run, cache = self._mutation_harness(td, [("靶一", "x = 1", "x = 'MUT'")], 'grep -q MUT "%s" && exit 1\nexit 0\n' % (td / "t.py"))
+            rc, out = run(); self.assertEqual(rc, 0, out)
+            doc = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(doc), ["fingerprint", "results", "version"]); self.assertEqual(doc["version"], 1)
+            tools = M.tool_versions()
+            key = M.target_key("validate", td / "t.py", "x = 'MUT'\n", M.inputs_digest([(td, ["chk.sh"])], exclude={cache.resolve()}), tools)
+            self.assertEqual(list(doc["results"]), [key], "結果的鍵仍然只由 target_key 決定，與指紋欄位無關")
+            fp = doc["fingerprint"]
+            self.assertEqual(fp["sha256"], hashlib.sha256(tools.encode("utf-8", "surrogatepass")).hexdigest())
+            self.assertEqual(fp["items"], [M._mask_local_paths(l) for l in tools.split("\n")], "逐行記下，本機路徑遮掉（這個環境的指紋沒有不可列印的字元）")
+            self.assertTrue(any(l.startswith("bash ") and ": " in l for l in fp["items"]) and any(l.startswith("python3=") for l in fp["items"]), fp["items"])
+            self.assertEqual(M.load_cache(cache), doc["results"], "`load_cache(path)` 的回傳不變：只有結果")
+            self.assertEqual(M.load_cache(cache, with_fingerprint=True), (doc["results"], fp, None))
+            good = {"sha256": "a" * 64, "items": ["bash /bin/bash: GNU bash, version 5", "TMPDIR="]}
+            res = {"k": ["killed", ""]}
+            c = td / "c.json"
+
+            def load(fingerprint, **top):
+                c.write_text(json.dumps(dict({"version": 1, "results": res, "fingerprint": fingerprint}, **top), ensure_ascii=False), encoding="utf-8")
+                return M.load_cache(c, with_fingerprint=True)
+            self.assertEqual(load(good), (res, good, None))
+            for what, bad in (("不是物件", ["x"]), ("少一個鍵", {"sha256": "a" * 64}), ("多一個鍵", dict(good, extra=1)),
+                              ("sha256 不是十六進位", dict(good, sha256="z" * 64)), ("sha256 長度不對", dict(good, sha256="a" * 63)), ("sha256 不是字串", dict(good, sha256=7)),
+                              ("items 不是清單", dict(good, items="bash")), ("items 是空的", dict(good, items=[])), ("items 太多行", dict(good, items=["x"] * (M.FP_MAX_ITEMS + 1))),
+                              ("有一行不是字串", dict(good, items=["ok", 3])), ("有一行太長", dict(good, items=["x" * (M.FP_MAX_LEN + 1)])),
+                              ("有一行帶終端機控制序列", dict(good, items=["TMPDIR=\x1b[2J"])), ("有一行帶換行", dict(good, items=["a\n::error::b"])),
+                              ("有一行帶雙向控制字元", dict(good, items=["a‮b"]))):
+                got = load(bad)
+                self.assertEqual(got[:2], (res, None), "%s：指紋當成沒有記，結果照樣讀進來" % what)
+                self.assertTrue(got[2], "%s：要說出不合規格的原因" % what)
+            c.write_text(json.dumps({"version": 1, "results": res})); self.assertEqual(M.load_cache(c, with_fingerprint=True), (res, None, None), "沒有指紋欄位的舊檔")
+            for junk in ("[]", '"x"', '{"version": 1, "results": []}', "not json"):
+                c.write_text(junk); self.assertEqual(M.load_cache(c, with_fingerprint=True), ({}, None, None), "壞掉的檔不丟例外：%r" % junk)
+        # 提交在 repo 裡的那一份：讀得進來、指紋欄位（有的話）合規格。現在這一份是 #91 之前量的，沒有指紋；下一次量測寫入後就有。
+        res, fp, problem = M.load_cache(M.CACHE, with_fingerprint=True)
+        self.assertTrue(res, "提交的快取檔讀不到任何結果"); self.assertIsNone(problem, "提交的快取檔的指紋欄位不合規格：%s" % problem)
+
+    def test_mutation_cache_fingerprint_record_masks_local_paths_and_is_always_writable(self):
+        """#91：記下來的指紋進公開的 repo，不得帶每個使用者不同的路徑（`test_committed_mutation_cache_has_no_per_user_paths` 擋的那兩種）；
+        環境變數的值可以含控制字元或解不開的位元組（代理字元）——寫檔不得失敗（那是整輪量測的最後一步），讀回來也要過 `load_cache` 的檢查。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        keep = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = "/x/some-user"
+            tools = "\n".join(["3.99 (main)", "python3=/x/some-user/.pyenv/shims/python3 Python 3.99", "TMPDIR=/var/folders/ab/cdefgh_123/T/",
+                               "ORACLE_LINT=/a\tb\x1b[31m\udcff", "TEMP=" + "y" * 1000])
+            rec = M.fingerprint_record(tools)
+        finally:
+            if keep is None: os.environ.pop("HOME", None)
+            else: os.environ["HOME"] = keep
+        self.assertEqual(rec["items"][:4], ["3.99 (main)", "python3=~/.pyenv/shims/python3 Python 3.99", "TMPDIR=<TMPDIR>/", "ORACLE_LINT=/a\\tb\\x1b[31m\\udcff"])
+        self.assertEqual(len(rec["items"][4]), M.FP_MAX_LEN); self.assertTrue(rec["items"][4].endswith("…（截斷）"))
+        self.assertIsNone(M._fingerprint_problem(rec))
+        many = M.fingerprint_record("\n".join("V%d=1" % i for i in range(M.FP_MAX_ITEMS + 5)))
+        self.assertEqual(len(many["items"]), M.FP_MAX_ITEMS); self.assertEqual(many["items"][-1], "…（另有 6 項沒有記）"); self.assertIsNone(M._fingerprint_problem(many))
+        with tempfile.TemporaryDirectory() as td:
+            c = pathlib.Path(td) / "c.json"
+            M.save_cache(c, {"k": ["killed", ""]}, rec)
+            self.assertEqual(M.load_cache(c, with_fingerprint=True), ({"k": ["killed", ""]}, rec, None), "自己寫的指紋，自己的檢查要收")
+            M.save_cache(c, {"k": ["killed", ""]})
+            self.assertEqual(json.loads(c.read_text()), {"version": 1, "results": {"k": ["killed", ""]}}, "沒給指紋時檔案的形狀與以前相同")
+
+    def test_mutation_cache_fingerprint_diff_names_the_items(self):
+        """#91：兩份指紋差在哪幾項——同一項排在一起（bash 以路徑為身分、`名稱=值` 以名稱為身分），只在一邊出現的項目也列出來；
+        遮掉本機路徑之後逐行相同、雜湊卻不同時，要說差異在被遮掉的部分，並列出被遮過的行。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        a = ["3.13.5 (main)", "bash /opt/homebrew/bin/bash: GNU bash，版本 5.3.15(1)-release (aarch64-apple-darwin25.4.0)", "bash /bin/bash: GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)",
+             "bash /opt/homebrew/bin/bash: GNU bash，版本 5.3.15(1)-release (aarch64-apple-darwin25.4.0)", "python3=/usr/local/bin/python3 Python 3.13.5", "yaml 6.0.2", "sandbox-exec=usable", "ORACLE_OLD=1", "TMPDIR=<TMPDIR>/"]
+        en = "bash /opt/homebrew/bin/bash: GNU bash, version 5.3.15(1)-release (aarch64-apple-darwin25.4.0)"
+        b = ["3.13.6 (main)", en, a[2], en, a[4], "no-yaml", a[6], "ORACLE_NEW=1", "TMPDIR="]
+        self.assertEqual(M.fingerprint_diff(a, a), [])
+        self.assertEqual(M.fingerprint_diff(a, b), [
+            ("python（跑本工具的那一支）", ["3.13.5 (main)"], ["3.13.6 (main)"]),
+            ("bash /opt/homebrew/bin/bash", [a[1], a[1]], [en, en]),          # #118 的那一次：候選清單裡的與 PATH 上的是同一支，兩行
+            ("yaml", ["yaml 6.0.2"], ["no-yaml"]),
+            ("ORACLE_NEW", [], ["ORACLE_NEW=1"]),
+            ("TMPDIR", ["TMPDIR=<TMPDIR>/"], ["TMPDIR="]),
+            ("ORACLE_OLD", ["ORACLE_OLD=1"], []),
+        ])
+        rec = lambda items, sha: {"sha256": sha * 64, "items": items}
+        state, lines = M.fingerprint_report(rec(a, "a"), None, rec(b, "b"), "\n".join(b), True)
+        self.assertEqual(state, "differs"); text = "\n".join(lines)
+        self.assertIn("差在 6 項", lines[0])
+        self.assertIn("  - 快取檔：" + a[1] + "\n  - 快取檔：" + a[1] + "\n    現在　：" + en + "\n    現在　：" + en, text)
+        self.assertIn("  - 快取檔：（沒有這一項）\n    現在　：ORACLE_NEW=1", text); self.assertIn("  - 快取檔：ORACLE_OLD=1\n    現在　：（沒有這一項）", text)
+        self.assertEqual(M.fingerprint_report(rec(a, "a"), None, rec(a, "a"), "\n".join(a), True)[0], "same")
+        self.assertEqual(M.fingerprint_report(None, None, rec(a, "a"), "\n".join(a), True)[0], "missing")
+        self.assertEqual(M.fingerprint_report(None, None, rec(a, "a"), "\n".join(a), False), ("none", []), "快取檔是空的或不存在：沒有東西可比，不印")
+        state, lines = M.fingerprint_report(None, "形狀不對", rec(a, "a"), "\n".join(a), True)
+        self.assertEqual(state, "invalid"); self.assertIn("形狀不對", lines[0])
+        # 差異整個落在被遮掉的部分：兩個人的家目錄不同，遮過之後都是 `~`
+        keep = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = "/x/alice"; t1 = "3.99\npython3=/x/alice/bin/python3 Python 3.99"; r1 = M.fingerprint_record(t1)
+            os.environ["HOME"] = "/x/bob"; t2 = "3.99\npython3=/x/bob/bin/python3 Python 3.99"; r2 = M.fingerprint_record(t2)
+            state, lines = M.fingerprint_report(r1, None, r2, t2, True)
+        finally:
+            if keep is None: os.environ.pop("HOME", None)
+            else: os.environ["HOME"] = keep
+        self.assertEqual(r1["items"], r2["items"]); self.assertNotEqual(r1["sha256"], r2["sha256"])
+        self.assertEqual(state, "differs"); self.assertIn("逐行比對看不出", lines[0])
+        self.assertIn("    python3=~/bin/python3 Python 3.99", lines, "被遮過的行要列出來，那是差異可能在的地方")
+
+    def test_mutation_cache_run_says_which_fingerprint_item_changed(self):
+        """#91、#118：環境指紋變了，整個快取都對不上，輸出只有「沿用 0 靶、重跑 N 靶」，看不出原因。現在一輪開頭（前置檢查之前）就印出快取檔記的與現在的
+        差在哪一項，收尾在摘要旁邊再印一次；指紋相同時說相同；快取檔沒有記指紋（#91 之前寫的檔）時說沒有記，照樣沿用、不失敗、不為了補欄位改寫檔案。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td); (td / "t.py").write_text("x = 1\n")
+            M, run, cache = self._mutation_harness(td, [("靶一", "x = 1", "x = 'MUT'")], 'grep -q MUT "%s" && exit 1\nexit 0\n' % (td / "t.py"))
+            keep = os.environ.get("ORACLE_LINT")
+            try:
+                os.environ["ORACLE_LINT"] = "/a/lint.sh"
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertNotIn("環境指紋", out, "快取檔還不存在：沒有東西可比，不印")
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("沿用 1 靶", out); self.assertIn("快取檔記的環境指紋與現在的環境相同", out)
+                os.environ["ORACLE_LINT"] = "/b/lint.sh"
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("沿用 0 靶、重跑 1 靶", out)
+                block = "差在 1 項（鍵裡含指紋全文，所以快取檔裡的每一筆都對不上）：\n  - 快取檔：ORACLE_LINT=/a/lint.sh\n    現在　：ORACLE_LINT=/b/lint.sh\n"
+                self.assertEqual(out.count(block), 2, "差異要印兩次：開頭與收尾（輸出：%s）" % out)
+                self.assertLess(out.index(block), out.index("前置："), "第一次要在前置檢查之前——鍵全部對不上時，後面是分鐘量級的前置檢查與整輪重跑")
+                self.assertGreater(out.rindex(block), out.index("快取：沿用 0 靶"), "第二次在摘要之後")
+                self.assertEqual(json.loads(cache.read_text())["fingerprint"]["items"].count("ORACLE_LINT=/b/lint.sh"), 1, "重跑之後記的是這一輪的指紋")
+                # #91 之前寫的檔：沒有指紋欄位
+                doc = json.loads(cache.read_text()); del doc["fingerprint"]
+                legacy = json.dumps(doc, ensure_ascii=False, indent=0, sort_keys=True) + "\n"; cache.write_text(legacy, encoding="utf-8")
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("快取檔沒有記環境指紋", out); self.assertIn("沿用 1 靶、重跑 0 靶", out, "沒有指紋欄位不影響沿用：沿用只看鍵")
+                self.assertEqual(cache.read_text(encoding="utf-8"), legacy, "全部沿用的一輪不寫快取檔——不為了補指紋欄位改寫它")
+                os.environ["ORACLE_LINT"] = "/c/lint.sh"
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertEqual(out.count("快取檔沒有記環境指紋"), 2); self.assertIn("沿用 0 靶、重跑 1 靶", out)
+                self.assertIn("ORACLE_LINT=/c/lint.sh", json.loads(cache.read_text())["fingerprint"]["items"], "有寫入的一輪把指紋記下")
+                # 指紋欄位被改壞：說出來，結果照樣沿用
+                doc = json.loads(cache.read_text()); doc["fingerprint"]["items"].append("x\x1b[2J"); cache.write_text(json.dumps(doc), encoding="utf-8")
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("環境指紋欄位不合規格", out); self.assertIn("沿用 1 靶", out); self.assertNotIn("\x1b", out, "不合規格的內容不得印出來")
+            finally:
+                if keep is None: os.environ.pop("ORACLE_LINT", None)
+                else: os.environ["ORACLE_LINT"] = keep
+
+    def test_mutation_explain_cache_only_computes_keys(self):
+        """#91（做法出自 #118 的收尾）：要知道「會不會沿用」，以前只能實際跑——先等每個守備單位的基準驗證，鍵對不上時工具接著整輪重跑。
+        `--explain-cache` 只算鍵：印現在的環境指紋、它與快取檔記的差在哪一項、每個守備單位有幾個靶的鍵在快取檔裡；
+        不跑前置檢查、不跑任何靶、不寫快取檔（連不存在的快取檔也不建）。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td); (td / "t.py").write_text("x = 1\ny = 2\n"); log = td / "calls.log"; log.write_text("")
+            M, run, cache = self._mutation_harness(td, [("靶一", "x = 1", "x = 'MUT'"), ("靶二", "y = 2", "y = 'MUT'")],
+                                                   'echo run >> "%s"\ngrep -q MUT "%s" && exit 1\nexit 0\n' % (log, td / "t.py"))
+            keep = os.environ.get("ORACLE_LINT")
+            try:
+                os.environ["ORACLE_LINT"] = "/a/lint.sh"
+                rc, out = run("--explain-cache"); self.assertEqual(rc, 0, out)
+                self.assertFalse(cache.exists(), "--explain-cache 不建快取檔"); self.assertEqual(log.read_text(), "", "--explain-cache 不跑任何驗證指令")
+                self.assertRegex(out, r"validate\s+2 / 0\n"); self.assertIn("  ORACLE_LINT=/a/lint.sh\n", out, "要印出現在的指紋全文")
+                run("--only", "0"); n = len(log.read_text().split()); before = cache.read_bytes()
+                rc, out = run("--explain-cache"); self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r"validate\s+2 / 1\n"); self.assertRegex(out, r"合計\s+2 / 1\n"); self.assertIn("與現在的環境相同", out)
+                self.assertNotIn("前置：", out); self.assertNotIn("殺掉", out)
+                rc, out = run("--explain-cache", "--only", "1"); self.assertRegex(out, r"validate\s+1 / 0\n", "--only 給了就只算那些靶")
+                os.environ["ORACLE_LINT"] = "/b/lint.sh"
+                rc, out = run("--explain-cache"); self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r"validate\s+2 / 0\n")
+                self.assertIn("  - 快取檔：ORACLE_LINT=/a/lint.sh\n    現在　：ORACLE_LINT=/b/lint.sh\n", out)
+                self.assertEqual(len(log.read_text().split()), n, "--explain-cache 不跑前置檢查、不跑靶"); self.assertEqual(cache.read_bytes(), before, "--explain-cache 不寫快取檔")
+            finally:
+                if keep is None: os.environ.pop("ORACLE_LINT", None)
+                else: os.environ["ORACLE_LINT"] = keep
+
+    # ── #109：缺平台工具而跳過的項目 ──────────────────────────────────────────────────────────
+    _SKIP_89 = "↷ 第 89 項 注入傳輸矩陣：跳過（沒有 /bin/dash，或它在這裡跑不起來）"
+    _SKIP_98 = "↷ 第 98 項 哨兵只經 fd 的 dash 路徑：跳過（沒有 /bin/dash，或它在這裡跑不起來）"
+
+    def test_mutation_precheck_reports_items_skipped_for_a_missing_tool(self):
+        """#109：`oracle_selfcheck.py` 缺平台工具時把那一項印成「跳過」、rc 仍是 0，基準驗證是綠的——`mutation_check` 先前完全看不到這件事。
+        `precheck_suites` 收到 `skipped` dict 時要把每個守備單位被跳過的項目填進去；讀的是**完整** stdout（跳過的那幾行在輸出中段，後面還有幾千字），
+        不是回傳給呼叫者的 2000 字尾巴。同一條指令的兩個守備單位都要列到；沒有跳過的不出現；回傳值（紅的清單）不變。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            log = td / "calls.log"
+            skip = td / "skip.sh"
+            skip.write_text('#!/bin/sh\necho x >> "%s"\necho "✓ 第一項：rc=0"\necho "%s"\necho "%s"\ni=0; while [ $i -lt 120 ]; do echo "✓ 後面的項目 $i：rc=1（期待 1）、一段夠長的說明文字出現"; i=$((i+1)); done\n'
+                            'echo "（2 項因為缺少平台工具而跳過——不算通過；\\`REQUIRES\\` 列出哪些）"\nexit 0\n' % (log, self._SKIP_89, self._SKIP_98))
+            skip.chmod(0o755)
+            plain = td / "plain.sh"; plain.write_text('#!/bin/sh\necho "↷ 歷史重抽：跳過（這裡不是 git 工作樹）"\necho "一行提到 跳過（沒有 的說明，但不是那個格式"\nexit 0\n'); plain.chmod(0o755)
+            f = td / "a.py"; f.write_text("a\n")
+            suites = {"oracle-inverted": (f, lambda: [str(skip)], td), "同一條指令": (f, lambda: [str(skip)], td), "validate": (f, lambda: [str(plain)], td)}
+            skipped = {}
+            self.assertEqual(M.precheck_suites(suites, skipped), [], "跳過不是紅：回傳的失敗清單不變")
+            want = [(89, "注入傳輸矩陣", "/bin/dash"), (98, "哨兵只經 fd 的 dash 路徑", "/bin/dash")]
+            self.assertEqual(skipped, {"oracle-inverted": want, "同一條指令": want},
+                             "被跳過的項目要逐個守備單位列出（項次、說明、缺的工具）；別種『↷』行（例如歷史重抽）與沒有跳過的守備單位不算")
+            self.assertEqual(log.read_text().split(), ["x"], "同指令仍然只跑一次")
+            self.assertEqual(M.precheck_suites(suites), [], "不給 skipped 時照舊（既有呼叫者）")
+            self.assertEqual(M.skipped_items("沒有跳過的輸出\n✓ 一項\n"), [])
+            self.assertEqual(M.skip_notice({}), [], "沒有跳過就沒有告示")
+            notice = "\n".join(M.skip_notice({"oracle-inverted": want}, {"validate"}, {"oracle-inverted": 3}))
+            for piece in ("守備單位 `oracle-inverted`（這一輪沒有選到它的靶）：第 89、98 項被跳過，缺 /bin/dash", "第 98 項（缺 /bin/dash）：哨兵只經 fd 的 dash 路徑",
+                          "跳過不算通過", "不能**與有這些工具的平台的結果互相比較", "不寫進快取檔", "`oracle-inverted` 3 筆"):
+                self.assertIn(piece, notice)
+
+    def _two_suite_harness(self, td):
+        """#109 的樁：兩個守備單位各一個靶。`oracle-inverted` 的驗證指令在 `td/no-dash` 存在時印兩行「跳過」（rc 不變）；那個旗標檔不在任何鍵裡，
+        與真實情況相同（指紋沒有記 `/bin/dash` 在不在）。"""
+        import contextlib, io
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        (td / "t.py").write_text("x = 1\n"); (td / "u.py").write_text("y = 1\n")
+        chk = td / "chk.sh"; chk.write_text('#!/bin/sh\ngrep -q MUT "%s" && exit 1\nexit 0\n' % (td / "t.py")); chk.chmod(0o755)
+        chk2 = td / "chk2.sh"
+        chk2.write_text('#!/bin/sh\nif [ -f "%s" ]; then echo "%s"; echo "%s"; fi\ngrep -q MUT "%s" && { echo "✗ 第 3 項"; exit 1; }\nexit 0\n' % (td / "no-dash", self._SKIP_89, self._SKIP_98, td / "u.py"))
+        chk2.chmod(0o755)
+        suites = {"validate": (td / "t.py", lambda: [str(chk)], td), "oracle-inverted": (td / "u.py", lambda: [str(chk2)], td)}
+        muts = [("靶一", "x = 1", "x = 'MUT'"), ("靶二", "y = 1", "y = 'MUT'", "oracle-inverted")]
+        cache = td / "cache.json"
+        def run(*extra):
+            keep = (M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv)
+            buf = io.StringIO()
+            try:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS = suites, muts, {"validate": [(td, ["chk.sh"])], "oracle-inverted": [(td, ["chk2.sh"])]}
+                sys.argv = ["mutation_check.py", "--cache", str(cache), *extra]
+                with contextlib.redirect_stdout(buf):
+                    rc = M.main()
+            finally:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv = keep
+            return rc, buf.getvalue()
+        return M, run, cache
+
+    def test_mutation_run_names_skipped_items_and_keeps_their_results_out_of_the_cache(self):
+        """#109：守備單位的基準驗證有項目因為缺平台工具被跳過時，一輪量測要（一）在輸出裡點名是哪個守備單位的第幾項、缺哪個工具，並說明結果不能與有那個工具的平台比較——
+        前置檢查之後印一次、收尾再印一次；（二）那個守備單位這一輪新量到的結果**不寫進快取檔**（別的守備單位照常寫）。鍵相同的既有條目照常沿用，檔案不因此被改寫。"""
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            M, run, cache = self._two_suite_harness(td)
+            (td / "no-dash").write_text("")
+            rc, out = run()
+            self.assertEqual(rc, 0, out); self.assertIn("殺掉 2", out)
+            head = "守備單位 `oracle-inverted`：第 89、98 項被跳過，缺 /bin/dash"
+            self.assertEqual(out.count(head), 2, "告示要印兩次：前置檢查之後、收尾摘要旁（輸出：%s）" % out)
+            self.assertLess(out.index(head), out.index("殺掉 靶一") if "殺掉 靶一" in out else out.index("靶一"), "第一次要在跑靶之前")
+            self.assertGreater(out.rindex(head), out.index("快取：沿用"), "第二次要在收尾摘要之後")
+            for piece in ("跳過不算通過", "不能**與有這些工具的平台的結果互相比較", "不寫進快取檔", "沒有寫進快取檔的結果：`oracle-inverted` 1 筆"):
+                self.assertIn(piece, out)
+            self.assertNotIn("`validate`", out.split("⚠ 缺少平台工具", 1)[1].split("\n  這些守備單位", 1)[0], "沒有跳過的守備單位不點名")
+            stored = json.loads(cache.read_text())["results"]
+            self.assertEqual(len(stored), 1, "只有沒被跳過的守備單位的結果進快取（%r）" % stored)
+            rc, out = run()
+            self.assertIn("快取：沿用 1 靶、重跑 1 靶", out, "被跳過的守備單位的靶沒有進快取，下一輪重跑")
+            self.assertEqual(len(json.loads(cache.read_text())["results"]), 1)
+            # --only 只選到被跳過的守備單位的靶：新結果全部沒寫，快取檔一個位元組都不動
+            before = cache.read_bytes()
+            rc, out = run("--only", "1")
+            self.assertEqual(rc, 0, out); self.assertIn("RESULT\t1\tkilled", out); self.assertEqual(out.count(head), 2)
+            self.assertEqual(cache.read_bytes(), before)
+            # --no-cache 也一樣不寫那個守備單位
+            rc, out = run("--no-cache")
+            self.assertEqual(len(json.loads(cache.read_text())["results"]), 1); self.assertEqual(out.count(head), 2)
+            # 工具有了（不再跳過）：沒有告示，兩個守備單位都進快取
+            (td / "no-dash").unlink()
+            rc, out = run()
+            self.assertEqual(rc, 0, out); self.assertNotIn("缺少平台工具", out); self.assertNotIn("被跳過", out)
+            self.assertEqual(len(json.loads(cache.read_text())["results"]), 2)
+            # 工具又沒了：鍵相同的既有條目照常沿用（讀的行為不變），告示照印，檔案不被改寫
+            (td / "no-dash").write_text("")
+            before = cache.read_bytes()
+            rc, out = run()
+            self.assertIn("快取：沿用 2 靶、重跑 0 靶", out); self.assertEqual(out.count(head), 2)
+            self.assertNotIn("沒有寫進快取檔的結果", out, "這一輪沒有新結果被擋下，不印那一行")
+            self.assertEqual(cache.read_bytes(), before)
+            # 選到的靶都不屬於被跳過的守備單位：仍然點名，並標明這一輪沒有選到它的靶
+            rc, out = run("--only", "0")
+            self.assertIn("守備單位 `oracle-inverted`（這一輪沒有選到它的靶）：第 89、98 項被跳過", out)
+
+    def test_mutation_skip_line_matches_what_oracle_selfcheck_prints(self):
+        """#109：`mutation_check.SKIP_RE` 讀的是 `oracle_selfcheck.py` 的 `main()` 印的那一行，兩邊各寫一份字樣，這條把它們接起來。
+        這台機器有 `/bin/dash`，所以不拿掉 dash，而是把 `REQUIRES` 裡 dash 的需求指到一個不存在的路徑（真的 `tool_usable`、真的 `main()` 迴圈），
+        神諭本身以樁取代（`run_check` 被呼叫就記下是哪些探針）：三張 dash 探針所屬的項目恰好被跳過、沒有被執行，而且 `SKIP_RE` 讀回的項次與工具正確。
+        同時釘住 `REQUIRES` 列著那三張探針——拿掉任一張，那一項在沒有 dash 的平台上會判紅而不是跳過。"""
+        import json
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        driver = r"""
+import json, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import oracle_selfcheck as S
+dash = sorted(n for n, t in S.REQUIRES.items() if t == "/bin/dash")
+S.REQUIRES = {n: ("/nonexistent-for-test/dash" if t == "/bin/dash" else "/nonexistent-for-test/other") for n, t in S.REQUIRES.items()}
+ran = []
+def fake_run_check(extra, files, mut):
+    ran.extend(pathlib.Path(f).name for f in files)
+    return None, "測試樁：不跑神諭"
+S.run_check = fake_run_check
+for name in ("matcher_problems", "sentinel_manifest_problems_real", "xrun_probe_problems_real", "payload_history_problems_real", "target_fulfillment_problems_real"):
+    setattr(S, name, lambda: [])
+S.doc_count_mismatch = lambda: None
+sys.argv = ["oracle_selfcheck.py"]
+rc = S.main()
+items = {n: [i for i, c in enumerate(S.CHECKS, 1) if any(pathlib.Path(f).name == n for f in c[2])] for n in dash}
+print("JSON " + json.dumps({"rc": rc, "dash": dash, "items": items, "ran": sorted(set(ran)), "total": len(S.CHECKS)}))
+"""
+        r = subprocess.run([sys.executable, "-c", driver, str(M.SELFCHECK.parent)], capture_output=True, text=True, timeout=300)
+        self.assertTrue(r.stdout.strip(), r.stderr)
+        info = json.loads(r.stdout.strip().splitlines()[-1].split("JSON ", 1)[1])
+        self.assertEqual(info["dash"], ["injection-5b5a46d-wins.yml", "injection-sentinel-dash-fd-only.yml", "injection-transport-matrix.yml"],
+                         "REQUIRES 要列著這三張以絕對路徑呼叫 /bin/dash 的探針")
+        dash_items = sorted(i for v in info["items"].values() for i in v)
+        self.assertEqual(dash_items, [89, 98, 100], "三張 dash 探針各屬於一項（項次改了的話，REQUIRES 旁的註解與 CHANGELOG 的項次也要改）")
+        got = M.skipped_items(r.stdout)
+        self.assertEqual([(n, t) for n, _w, t in got if t == "/nonexistent-for-test/dash"], [(n, "/nonexistent-for-test/dash") for n in dash_items],
+                         "SKIP_RE 要從 oracle_selfcheck 真正印出的行讀回項次與缺的工具（輸出：%s）" % r.stdout[-1500:])
+        self.assertTrue(all(what for _n, what, _t in got), "每一項的說明都讀得到")
+        self.assertEqual(sorted(set(info["ran"]) & set(info["dash"])), [], "被跳過的項目不能被執行")
+        self.assertIn("（%d 項因為缺少平台工具而跳過" % len(got), r.stdout, "SKIP_RE 讀到的項數與 oracle_selfcheck 自己數的相同")
+        self.assertEqual(info["rc"], 1, "其餘項目由樁回報失敗，rc=1（證明迴圈真的跑過沒被跳過的項目）")
+        self.assertGreater(len(set(info["ran"])), 50)
+
+    # ── #119：`oracle-inverted` 的靶先跑說明點名的項目 ──
+
+    _FAKE_SELFCHECK = r"""
+import json, pathlib, sys
+td = pathlib.Path(__file__).resolve().parent
+mut = "MUT" in (td / "u.py").read_text()
+args = sys.argv[1:]
+if args == ["--list"]:
+    print(json.dumps([["grp", ["稱呼 組"], "一組檢查"], ["7", ["probe-seven"], "第七項：量超時"], ["8", [], "第八項"], ["9", ["--selftest-nine"], "第九項"]]))
+    sys.exit(0)
+before = (td / "calls.log").read_text()
+with open(td / "calls.log", "a") as f:
+    f.write(("突變 " if mut else "原樣 ") + (args[1] if args[:1] == ["--only"] else "整套") + "\n")
+rules = json.loads((td / "rules.json").read_text())
+busy = mut or "突變" in before
+def is_red(rule):
+    return {"mut": mut, "busy": busy, "once": mut and before.count("突變") == 0, "stops": busy and before.count("突變") < 2}.get(rule, False)
+if is_red(rules.get("沒跑完")):
+    print("Traceback：沒跑完"); sys.exit(1)
+red = [i for i in (args[1].split(",") if args[:1] == ["--only"] else ["grp", "7", "8", "9"]) if is_red(rules.get(i))]
+for i in red:
+    print("✗ 第 %s 項的失敗訊息" % i)
+for i in rules:
+    if rules[i] == "skip" and mut:
+        red.append(i)
+    elif rules[i] == "skip" and args == ["--only", i]:
+        print("↷ 第 %s 項 樁：跳過（沒有 /no-such-tool，或它在這裡跑不起來）" % i)
+if red:
+    print("（紅的項目 %d 個：%s）" % (len(red), "、".join(red)))
+sys.exit(1 if red else 0)
+"""
+
+    def _item_suite_harness(self, td, desc):
+        """`oracle-inverted` 守備單位的樁：一個靶（說明是 `desc`）、一支收 `--list`／`--only` 的假 selfcheck。`rules.json` 決定哪一項紅：`"mut"` 突變時紅；
+        `"busy"` 前置檢查之後不論哪一棵樹都紅（負載上來了）；`"once"` 只在突變體的第一次執行紅；`"stops"` 同 `"busy"`，但突變體跑過第二次之後就不紅了；`"skip"` 突變時紅、對照時因為缺工具被跳過（rc=0）；鍵是「沒跑完」時，那一次印不出紅的項目就結束。
+        回 `(run, calls)`：`run(rules, *旗標)` 跑一輪 `main()`（快取檔每次都是新的），`calls()` 是前置檢查之後的每一次執行（哪一棵樹、哪些項目）。"""
+        import contextlib, io, json
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        (td / "u.py").write_text("y = 1\n")
+        chk = td / "chk.py"; chk.write_text(self._FAKE_SELFCHECK, encoding="utf-8")
+        suites = {"oracle-inverted": (td / "u.py", lambda: [sys.executable, str(chk)], td)}
+        log, seq = td / "calls.log", iter(range(1000))
+        def run(rules, *extra):
+            (td / "rules.json").write_text(json.dumps(rules)); log.write_text("")
+            keep = (M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv)
+            buf = io.StringIO()
+            try:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS = suites, [(desc, "y = 1", "y = 'MUT'", "oracle-inverted")], {"oracle-inverted": [(td, ["chk.py"])]}
+                sys.argv = ["mutation_check.py", "--cache", str(td / ("cache-%d.json" % next(seq))), *extra]
+                with contextlib.redirect_stdout(buf):
+                    rc = M.main()
+            finally:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv = keep
+            self.assertEqual((td / "u.py").read_text(), "y = 1\n", "跑完之後被突變的檔要還原")
+            return rc, buf.getvalue()
+        def calls():
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines[:1], ["原樣 整套"], "第一次是前置檢查：未突變的整套")
+            return lines[1:]
+        return run, calls
+
+    def test_mutation_named_items_reads_the_killer_from_the_description(self):
+        """#119：從靶的說明讀出點名的殺手項目。三種寫法各讀得到（編號、項目的稱呼、引號裡的說明片段）；只看第一個 `→` 之後；讀不到就是空清單（照舊跑整套）。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        rows = [("fulfil", ["逐目標履行"], "逐目標履行"), ("1", ["mustfail-wrong-reason"], "must-fail 探針的理由比對"), ("7", ["audit-x"], "已觀察到外流而分類失敗、沒有類別宣告"),
+                ("44", ["--selftest-aud"], "稽核檔解析"), ("49", ["audit-x-long"], "神諭不卡住，判量不到（儀器不可信）"), ("77", [], "通道上限的網")]
+        for desc, want in (("oracle: 甲（R37 → test/oracle_selfcheck.py 第 1 項）", ["1"]),
+                           ("oracle: 乙（R51 → selfcheck 77 釘住通道名）", ["77"]),
+                           ("oracle: 乙（R51 → selfcheck 77、49）", ["49", "77"]),
+                           ("oracle: 丙（R48 → `--selftest-aud`、逐目標履行檢查）", ["fulfil", "44"]),
+                           ("oracle: 丁（R50 → audit-x，呼叫點 judge）", ["7"]),
+                           ("oracle: 戊（R39 → oracle_selfcheck「已觀察到外流而分類失敗…」）", ["7"]),
+                           ("oracle: 分類失敗退回「量不到」（R39 → oracle_selfcheck「已觀察到外流而分類失敗、沒有類別宣告」）", ["7"]),
+                           ("oracle: 項次改了、說明沒跟著改（→ selfcheck 999）", []),
+                           ("oracle: 沒有點名（R40 → 同上）", []),
+                           ("oracle: selfcheck 77 在箭頭前面", [])):
+            self.assertEqual(M.named_items(desc, rows), want, desc)
+        self.assertEqual(M.named_items("oracle: 甲（→ selfcheck 1）", []), [], "沒有項目表就沒有點名")
+
+    def test_mutation_every_oracle_inverted_target_names_an_existing_item(self):
+        """#119：每一個 `oracle-inverted` 靶的說明都點得出至少一個存在的項目，寫著「selfcheck N」的每個 N 都是現在的項次。點不出來不影響判定（會跑整套），但每一靶多花一整套的時間；
+        `CHECKS` 的項次或探針改名而說明沒跟著改時，這一條會紅。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        if not M.SELFCHECK.is_file():
+            self.skipTest("非 monorepo 佈局，沒有 oracle_selfcheck.py")
+        _f, cmd, cwd = M.SUITES["oracle-inverted"]
+        rows = M.suite_items(cmd(), cwd)
+        self.assertGreater(len(rows), 100, "--list 讀不到項目表")
+        keys = {r[0] for r in rows}
+        targets = [e[0] for e in M.MUTATIONS if M.suite_of(e) == "oracle-inverted"]
+        self.assertGreater(len(targets), 100)
+        self.assertEqual([d for d in targets if not M.named_items(d, rows)], [], "這些靶的說明沒有點名任何一個存在的項目")
+        self.assertEqual([(n, d) for d in targets for n in re.findall(r"selfcheck\s+(\d+)", d) if n not in keys], [], "說明寫的項次不存在")
+
+    def test_mutation_oracle_inverted_runs_the_named_items_first(self):
+        """#119：被殺的靶先前也要把整套跑完。點名的項目紅了就判殺，不跑整套；沒紅才跑整套，由整套決定，所以說明點錯時該殺的照樣殺、該存活的照樣存活。
+        `--no-cache`（發版前的量測）一律跑整套，證據是整套的；兩種跑法的判定相同。"""
+        with tempfile.TemporaryDirectory() as td:
+            run, calls = self._item_suite_harness(pathlib.Path(td), "神諭的靶（R51 → selfcheck 8、probe-seven）")
+            rc, out = run({"8": "mut", "9": "mut"})
+            self.assertEqual(rc, 0, out); self.assertIn("殺掉 1 / 存活 0", out)
+            self.assertNotIn("突變 整套", calls(), "點名的項目紅了就不跑整套")
+            self.assertEqual(calls()[0], "突變 7,8", "先只跑點名的項目")
+            self.assertIn("只跑了點名的 7、8", out); self.assertIn("第 8 項的失敗訊息", out); self.assertNotIn("第 9 項的失敗訊息", out)
+            rc, out = run({"9": "mut"})
+            self.assertIn("殺掉 1 / 存活 0", out, "點名的項目沒紅、整套裡別的項目紅：照樣是殺掉")
+            self.assertEqual(calls()[:2], ["突變 7,8", "突變 整套"])
+            self.assertIn("點名的 7、8 沒有殺掉它，跑了整套", out, "說明點錯了要看得出來"); self.assertIn("第 9 項的失敗訊息", out)
+            rc, out = run({})
+            self.assertIn("殺掉 0 / 存活 1", out, "整套全綠才是存活"); self.assertEqual(calls(), ["突變 7,8", "突變 整套"])
+            for rules, want in (({"8": "mut", "9": "mut"}, "殺掉 1 / 存活 0"), ({"9": "mut"}, "殺掉 1 / 存活 0"), ({}, "殺掉 0 / 存活 1")):
+                rc, out = run(rules, "--no-cache")
+                self.assertIn(want, out, "--no-cache 的判定要與先跑點名的項目時相同（%r）" % rules)
+                self.assertEqual(calls()[0], "突變 整套", "--no-cache 不先跑點名的項目")
+            self.assertNotIn("點名的", out)
+        with tempfile.TemporaryDirectory() as td:
+            run, calls = self._item_suite_harness(pathlib.Path(td), "沒有點名的靶（R40 → 同上）")
+            rc, out = run({"9": "mut"})
+            self.assertIn("殺掉 1 / 存活 0", out); self.assertEqual(calls()[0], "突變 整套", "沒有點名就照舊跑整套")
+
+    def test_mutation_kill_must_be_attributable_to_the_mutation(self):
+        """#120：selfcheck 有項目會因為環境（高負載時的步驟逾時）而紅，先前任何一項紅都記成殺掉。紅的項目要在未突變的樹上是綠的、在突變體上再跑一次仍然紅，才算殺；
+        環境造成的紅分不出來時是「靶壞」（rc=1、不進快取），重跑就綠的不算殺。旁邊有真的殺手時照樣是殺掉。證據列出全部紅的代號。"""
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            run, calls = self._item_suite_harness(td, "神諭的靶（R51 → selfcheck 8）")
+            def cached():
+                f = max(td.glob("cache-*.json"), key=lambda q: int(q.stem.split("-")[1]), default=None)
+                return list(json.loads(f.read_text())["results"].values()) if f else []
+            # 殺掉：突變體紅 → 未突變綠 → 突變體再跑仍紅；對照與重跑都只跑那一項
+            rc, out = run({"8": "mut"})
+            self.assertEqual((rc, calls()), (0, ["突變 8", "原樣 8", "突變 8"]), out)
+            self.assertIn("殺掉 1", out); self.assertIn("8 未突變時綠、突變後兩次都紅", out)
+            # 只有環境造成的紅：不是殺掉，也不說它存活
+            rc, out = run({"9": "busy"})
+            self.assertEqual((rc, calls()), (1, ["突變 8", "突變 整套", "原樣 9"]), out)
+            self.assertIn("殺掉 0 / 存活 0 / 預期存活 0 / 靶壞 1", out); self.assertIn("判不出來：9 在突變體上紅", out)
+            self.assertFalse((td / "cache-1.json").exists() and json.loads((td / "cache-1.json").read_text())["results"], "判不出來的結果不進快取")
+            # 點名的項目因環境而紅：不能直接判殺
+            rc, out = run({"8": "busy"})
+            self.assertEqual(calls(), ["突變 8", "原樣 8", "突變 整套", "原樣 8"]); self.assertIn("靶壞 1", out)
+            # 環境的紅旁邊有真的殺手：殺掉，歸因到真的那一項，全部紅的都列出來
+            for extra, head in (((), ["突變 8", "突變 整套"]), (("--no-cache",), ["突變 整套"])):
+                rc, out = run({"grp": "busy", "7": "busy", "9": "mut"}, *extra)
+                self.assertEqual((rc, calls()), (0, head + ["原樣 grp", "原樣 7", "原樣 9", "突變 9"]), out)
+                self.assertIn("殺掉 1", out); self.assertIn("紅 grp、7、9；9 未突變時綠", out); self.assertIn("第 9 項的失敗訊息", out)
+                self.assertEqual([k for k, _why in cached()], ["killed"]); self.assertIn("紅 grp、7、9；", cached()[0][1])
+            # 紅過一次、重跑就綠：每一項都在這個突變體上綠過，是存活
+            rc, out = run({"9": "once"}, "--no-cache")
+            self.assertEqual(calls(), ["突變 整套", "原樣 9", "突變 9"])
+            self.assertIn("殺掉 0 / 存活 1", out); self.assertIn("9 紅過一次，重跑就綠了", out)
+            # 負載要到對照跑完之後才下降：對照也紅，停在判不出來，不會因為那一項平常是綠的就算殺掉
+            rc, out = run({"9": "stops"}, "--no-cache")
+            self.assertIn("靶壞 1", out); self.assertEqual(calls(), ["突變 整套", "原樣 9"])
+            # 對照被跳過（`sandbox-exec` 的可用性檢查在高負載下會逾時）：rc=0 但沒有量到，不能當成對照是綠的
+            rc, out = run({"8": "skip"}, "--no-cache")
+            self.assertEqual((rc, calls()), (1, ["突變 整套", "原樣 8"]), out); self.assertIn("靶壞 1", out)
+            # 整套沒跑完、沒有列出紅的項目：以整套為單位做同一件事
+            rc, out = run({"沒跑完": "mut"}, "--no-cache")
+            self.assertEqual((rc, calls()), (0, ["突變 整套", "原樣 整套", "突變 整套"]), out); self.assertIn("殺掉 1", out)
+            rc, out = run({"沒跑完": "busy"})
+            self.assertEqual((rc, calls()), (1, ["突變 8", "突變 整套", "原樣 整套"]), "點名的項目沒跑完不是紅；整套在未突變的樹上也沒跑完是環境")
+            self.assertIn("靶壞 1", out)
+
+    def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
+        """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""
+        import contextlib, io
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        seen = []
+        def fake_run(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "RESULT\t%s\tsurvived\n" % cmd[cmd.index("--only") + 1], "")
+        keep = (M.subprocess, M.shutil)
+        try:
+            M.subprocess = type("P", (), {"run": staticmethod(fake_run)}); M.shutil = type("H", (), {"copytree": staticmethod(lambda *a, **k: None), "ignore_patterns": staticmethod(lambda *a: None), "rmtree": staticmethod(shutil.rmtree)})
+            for flag, want in ((True, False), (False, True)):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    M.run_parallel([0], 1, named_first=flag)
+                self.assertIn("--worker", seen[-1]); self.assertEqual("--no-cache" in seen[-1], want)
+        finally:
+            M.subprocess, M.shutil = keep
+
+    def test_mutation_red_line_matches_what_oracle_selfcheck_prints(self):
+        """#119：`mutation_check.RED_RE` 讀的是 `oracle_selfcheck.py` 印的「紅的項目」那一行，兩邊各寫一份字樣，這條把它們接起來：真的 `main()` 迴圈與真的 `CHECKS`，
+        只有神諭與六組檢查以樁取代。`--only` 只跑點名的；全綠時沒有那一行；認不得的代號 rc=2、什麼都不跑。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        driver = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import oracle_selfcheck as S
+reds = set(sys.argv[2].split(","))
+S.missing_tool = lambda files: None
+numbers = {id(c[2]): str(n) for n, c in enumerate(S.CHECKS, 1)}
+want = {str(n): c for n, c in enumerate(S.CHECKS, 1)}
+def fake_run_check(extra, files, mut):
+    n = numbers[id(files)]
+    print("跑 " + n)
+    return (None, "測試樁：紅") if n in reds else (want[n][3], "樁")
+S.run_check = fake_run_check
+S.text_ok = lambda w, out: True
+for key, name in (("matcher", "matcher_problems"), ("manifest", "sentinel_manifest_problems_real"), ("xrun", "xrun_probe_problems_real"), ("history", "payload_history_problems_real"), ("fulfil", "target_fulfillment_problems_real")):
+    setattr(S, name, lambda key=key: ["測試樁：紅"] if key in reds else [])
+sys.argv = ["oracle_selfcheck.py"] + sys.argv[3:]
+sys.exit(S.main())
+"""
+        def drive(reds, *args):
+            r = subprocess.run([sys.executable, "-c", driver, str(M.SELFCHECK.parent), reds, *args], capture_output=True, text=True, timeout=300)
+            return r.returncode, r.stdout, r.stdout.count("跑 ")
+        rc, out, n = drive("71,manifest,7,8,9,10,11")
+        self.assertEqual((rc, M.red_items(out)), (1, ["manifest", "7", "8", "9", "10", "11", "71"]), "紅的項目要全部列出、不截三條：%s" % out[-800:])
+        self.assertGreater(n, 100, "不給 --only 就是整套")
+        self.assertEqual((drive("")[0], M.red_items(drive("")[1])), (0, []))
+        rc, out, n = drive("71", "--only", "71,44")
+        self.assertEqual((rc, M.red_items(out), n), (1, ["71"], 2), out)
+        rc, out, n = drive("71", "--only", "44,fulfil")
+        self.assertEqual((rc, M.red_items(out), n), (0, [], 1), "沒點到的項目紅不紅不影響")
+        rc, out, n = drive("71", "--only", "71,no-such-item")
+        self.assertEqual((rc, M.red_items(out), n), (2, [], 0), "認不得的代號：rc=2，不是紅")
+        self.assertEqual(M.red_items("（紅的項目 3 個：7、8）\n"), [], "項數對不上的行不採用")
+
     def test_sandbox_exec_state_distinguishes_five_states(self):
         """R62 Codex 預審 LOW：`_sandbox_exec_state` 的五個狀態各有直接的單元測試（前一版只驗『指紋裡有一行以 `sandbox-exec=` 開頭』，狀態對不對沒人看）。
         用假的 `sandbox-exec`（一支 shell 腳本）：不存在→`absent`；跑得起來（rc=0）→`usable`；跑了但失敗（rc≠0）→`unusable`；跑得比逾時久→`timeout`；存在但不可執行（`OSError`）→`error`。
@@ -2658,6 +3531,97 @@ class ValidateTest(unittest.TestCase):
                 os.environ["PATH"] = keep
         self.assertNotEqual(a, b, "PATH 上的 bash 換了版本，key 必須不同")
         self.assertIn("sh-runs=", M.tool_versions(), "`/bin/sh` 要記實際執行時自報的身分，不是 realpath")
+
+    # 會隨訊息語系換字的假工具（#118）：照 gettext 的順序決定語言——有效語系是 `LC_ALL`、`LC_MESSAGES`、`LANG` 裡第一個非空的；
+    # 有效語系不是 C／POSIX 時 `LANGUAGE` 優先。第一行在 zh_TW 下是翻譯過的字樣。
+    _LOCALE_FAKE = ('#!/bin/sh\n'
+                    'loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"\n'
+                    'case "$loc" in C|POSIX|"") lang=C ;; *) lang="${LANGUAGE:-$loc}" ;; esac\n'
+                    'case "$lang" in zh_TW*) echo "%(zh)s" ;; *) echo "%(en)s" ;; esac\n')
+    _LOCALE_VARS = ("LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE")
+
+    def _with_locale_fakes(self, body):
+        """在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，把四個語系變數交給 `body(setloc, td)`；結束時還原環境。"""
+        keep = {k: os.environ.get(k) for k in self._LOCALE_VARS + ("PATH",)}
+        with tempfile.TemporaryDirectory() as td:
+            for name, zh, en in (("bash", "GNU bash，版本 9.9.9(1)-release (fake-pc-none)", "GNU bash, version 9.9.9(1)-release (fake-pc-none)"),
+                                 ("python3", "Python 版本 9.9.9", "Python 9.9.9")):
+                f = pathlib.Path(td) / name
+                f.write_text(self._LOCALE_FAKE % {"zh": zh, "en": en}, encoding="utf-8"); f.chmod(0o755)
+
+            def setloc(**want):
+                for k in self._LOCALE_VARS:
+                    os.environ.pop(k, None)
+                os.environ.update(want)
+            try:
+                os.environ["PATH"] = td + os.pathsep + (keep["PATH"] or "")
+                return body(setloc, td)
+            finally:
+                for k, v in keep.items():
+                    if v is None: os.environ.pop(k, None)
+                    else: os.environ[k] = v
+
+    def test_mutation_cache_fingerprint_does_not_follow_the_message_locale(self):
+        """#118：指紋記 `bash --version` 第一行的原文，有翻譯檔的 bash（Homebrew 的 5.3）這一行隨訊息語系換字——同一台機器、同一棵樹、同一組工具，
+        `LANG=zh_TW.UTF-8` 的 shell 算出的 737 個鍵沒有一個在 `LANG=en_US.UTF-8` 量出來的快取裡，預設路徑變成沒有計畫的整輪重跑。
+        語系不改變任何驗證指令的判定，鍵就不該跟著變。用會隨語系換字的假 `bash`、假 `python3`（PATH 最前面）驗：五種語系設定算出的指紋逐字相同，
+        而且記下的是沒有翻譯的那一行。先確認假工具真的會隨語系換字——不會的話，下面的「相同」什麼都沒證明。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        settings = ({"LANG": "en_US.UTF-8"}, {"LANG": "zh_TW.UTF-8"}, {"LC_ALL": "zh_TW.UTF-8"},
+                    {"LANG": "en_US.UTF-8", "LC_MESSAGES": "zh_TW.UTF-8"}, {"LANG": "en_US.UTF-8", "LANGUAGE": "zh_TW:zh"})
+
+        def body(setloc, td):
+            raw, prints = [], []
+            for want in settings:
+                setloc(**want)
+                raw.append(subprocess.run([str(pathlib.Path(td) / "bash"), "--version"], capture_output=True, text=True).stdout.strip())
+                prints.append(M.tool_versions())
+            return raw, prints
+        raw, prints = self._with_locale_fakes(body)
+        self.assertEqual([("，版本" in r) for r in raw], [False, True, True, True, True], "假 bash 要真的隨語系換字，否則這條測試是空的：%r" % raw)
+        for want, fp in zip(settings[1:], prints[1:]):
+            self.assertEqual(fp, prints[0], "只有訊息語系不同（%r），指紋必須相同" % want)
+        lines = prints[0].split("\n")
+        self.assertTrue(any(l.endswith("/bash: GNU bash, version 9.9.9(1)-release (fake-pc-none)") for l in lines), "bash 要記沒有翻譯的那一行（含平台三元組）：%r" % lines)
+        self.assertTrue(any(l.startswith("python3=") and l.endswith("/python3 Python 9.9.9") for l in lines), "PATH 上的 python3 也要在固定語系下取版本：%r" % lines)
+
+    def test_mutation_cache_fingerprint_probes_all_run_under_the_c_locale(self):
+        """#118：上一條用假工具驗 PATH 上的 bash 與 python3；以絕對路徑探測的（`BASH_CANDIDATES`、`/usr/bin/python3`、`/bin/sh`）換不成假的。
+        這一條記下 `tool_versions()` 經 `subprocess.run` 起的每一個行程拿到的環境：帶 `--version` 的每一次都要是 `LC_ALL=C`、沒有 `LANGUAGE`
+        （GNU gettext 最先看它），其餘變數照呼叫者的環境（`PATH` 決定探測到哪一支，不能被清掉）。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        calls, real = [], M.subprocess.run
+
+        def spy(cmd, *a, **kw):
+            calls.append((list(cmd), kw.get("env")))
+            return real(cmd, *a, **kw)
+
+        def body(setloc, td):
+            setloc(LANG="zh_TW.UTF-8", LC_ALL="zh_TW.UTF-8", LANGUAGE="zh_TW:zh")
+            os.environ["PAI_PROBE_ENV_MARK"] = "kept"
+            M.subprocess.run = spy
+            try:
+                M.tool_versions()
+                after = {k: os.environ.get(k) for k in self._LOCALE_VARS}
+            finally:
+                M.subprocess.run = real
+                os.environ.pop("PAI_PROBE_ENV_MARK", None)
+            return os.environ["PATH"], after
+        path, after = self._with_locale_fakes(body)
+        self.assertEqual(after, {"LANG": "zh_TW.UTF-8", "LC_ALL": "zh_TW.UTF-8", "LC_MESSAGES": None, "LANGUAGE": "zh_TW:zh"}, "不得改動呼叫者自己的環境")
+        probes = [(cmd, env) for cmd, env in calls if "--version" in cmd]
+        # 這個環境至少有：PATH 上的 bash、PATH 上的 python3（兩支假的）；真的 `/bin/bash`、`/usr/bin/python3` 存在時另外各一次
+        self.assertGreaterEqual(len(probes), 2, "沒有攔到版本探測——這條測試的前提壞了：%r" % calls)
+        for cmd, env in probes:
+            self.assertIsNotNone(env, "%r 沿用呼叫者的環境，訊息語系沒有固定" % cmd)
+            self.assertEqual(env.get("LC_ALL"), "C", "%r 的 LC_ALL 要固定成 C" % cmd)
+            self.assertNotIn("LANGUAGE", env, "%r 的環境不得帶 LANGUAGE" % cmd)
+            self.assertEqual(env.get("PATH"), path, "%r 的 PATH 要照呼叫者的環境" % cmd)
+            self.assertEqual(env.get("PAI_PROBE_ENV_MARK"), "kept", "%r 的其餘環境變數要原樣保留" % cmd)
+        # `_probe_env` 不改傳進來的那一份
+        src = {"LANG": "zh_TW.UTF-8", "LANGUAGE": "zh_TW", "PATH": "/x"}
+        self.assertEqual(M._probe_env(src), {"LANG": "zh_TW.UTF-8", "LC_ALL": "C", "PATH": "/x"})
+        self.assertEqual(src, {"LANG": "zh_TW.UTF-8", "LANGUAGE": "zh_TW", "PATH": "/x"})
 
     def test_run_sh_stops_when_either_oracle_step_fails(self):
         """R39 verify 第 6 列（我在 R39 自己引入的回歸）：`if …; then python3 test/oracle.py && python3 test/oracle_selfcheck.py`

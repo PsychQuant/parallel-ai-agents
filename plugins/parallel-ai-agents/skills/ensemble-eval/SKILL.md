@@ -45,7 +45,7 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
 ### Phase 1: 跑 K 次真 ensemble
 
 1. 解析 `FIX=${CLAUDE_PLUGIN_ROOT}/eval/fixtures/<fixture>`；`mktemp -d` 建 results 目錄。
-2. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。然後 **K 次**呼叫 `Workflow` tool（`scriptPath` = `${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js`）：
+2. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。然後 **K 次**呼叫 `Workflow` tool（`name: "parallel-ai-agents:pai-ensemble"`，不要傳 plugin 目錄裡的檔案路徑，#154）：
 
    ```json
    {
@@ -54,13 +54,35 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
      "file": "<FIX>/paper.md",
      "contextBlock": "學術論文審閱。ground-truth 計算 artifact：<FIX>/analysis/results.csv（number-verifier 逐數字比對用）。",
      "codexEnabled": false,
-     "replicas": 1
+     "replicas": 1,
+     "checkpointDir": "<results 目錄的絕對路徑>/ckpt-<i>"
    }
    ```
+
+   `--codex` 時改成 `"codexEnabled": true`，另傳 `"codexCallPath": "${CLAUDE_PLUGIN_ROOT}/bin/codex-call"` 與
+   `codexModel`、`codexEffort`：第一次 run 之前依 [`references/codex-governance.md`](../../references/codex-governance.md)
+   解析一次，K 次 run 用同一組值。解析失敗就停在這裡，照該檔「解析失敗時」辦，不派發、不自己改成不跑 Codex；
+   engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
+
+   ⚠️ **每次 run 給自己的 `checkpointDir`（#103）**。K 次 run 的 args 完全相同，不給的話會共用預設目錄
+   `~/.cache/pai-ensemble/<dirKey>/`：第 i 次中途中斷、第 i+1 次開跑時，後者的席次會接著前者的部分結果做，
+   各 run 就不再獨立，量到的偵測率失真。協定見 `references/checkpoint-protocol.md`。本 skill 不在 `contextBlock`
+   寫 `artifact sha256:` 那一行（五個審閱 skill 會寫）：fixture 是 plugin 裡固定的檔，每次 run 又有自己的
+   `checkpointDir`，中斷到接回之間 artifact 不會變。存檔開啟時 reviewer prompt 多了內嵌的命令與邊審邊記錄的
+   指示，所以 2.26.0 前後量到的偵測率不能直接比較（CHANGELOG 2.26.0）。
 
    ⚠️ **contextBlock 必須中性** —— 跟真實審閱一模一樣。**絕不提「eval」「fixture」「埋了缺陷」
    「manifest」**，否則 reviewer 會被 prime 去找碴，偵測率失真（量到的是 prompted recall 不是
    natural recall）。
+   ⚠️ **每次拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知**（專案可以用同名的 workflow
+   搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。
+   不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果；沒有回傳這個路徑時，在報告的判定旁邊寫明沒有核對。
+
+   ⚠️ **下列情形都不評分（#154）**：workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒、沒有
+   Run ID）、被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、核對 script 不符。本 skill 沒有 legacy 流程
+   可以代替：第一次遇到就停，跳過 Phase 2 與 3，不要報成偵測率 0。告訴使用者 K 次裡跑完幾次與錯誤訊息，訊息的寫法照
+   [`references/engine-dispatch.md`](../../references/engine-dispatch.md)（略去 `Available:` 清單）；有跑完的 run
+   就留著 results 目錄並印出路徑（Phase 4 不刪）。參數寫錯與接回被拒不在此列，改好再跑，處置也在那份文件。
 3. 每次 Workflow 回傳的 `{findings, verdict, stats}` **原封不動**用 Write 存 `results/run-<i>.json`。
    某 run 若 `stats.integrity > 0`（有 lens 沒跑完），照存 —— grader 會把 integrity 列在報表，
    integrity 多的 run 結果不可信，考慮補跑。

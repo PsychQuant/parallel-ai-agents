@@ -1,0 +1,18 @@
+# merge key：step 本身沒有 `uses` key，內容來自 `<<:`；合併後長什麼樣要看解析器，lint 不猜。
+# （被合併的那個 mapping 自己是釘對的，所以只有 PARSE 一條。）
+# EXPECT: red PARSE
+name: t
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - &co
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - <<: *co
+        name: merged

@@ -15,11 +15,16 @@ R37 時有兩件事它驗不到——要驗它們，未突變的神諭在 fixtur
 
 批次與編號（編號＝下面 `CHECKS` 的順序；每一項的內容在它自己的說明欄，這裡不再複述一份會過期的描述——R43 第 21 列：
 前一版的 docstring 逐批列舉、數字加起來少一項，而且寫著「二十六項」「三十項」卻沒有一個地方真的數過）：
-  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117。
-共 117 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
+  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122。
+共 122 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
 
 用法：test/oracle_selfcheck.py      rc=0：每一項都照預期；rc=1：至少一項沒有（或上面的數字與 `CHECKS` 不符）。
+      test/oracle_selfcheck.py --only 101,fulfil  只跑點名的項目（編號，或 `check_groups()` 的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`），rc 的意思相同；
+                                        代號認不得或沒有給就 rc=2、什麼都不跑（#119：`mutation_check.py` 先跑靶的說明點名的項目）。
+      test/oracle_selfcheck.py --list   印每一項的代號、它在說明裡的稱呼（探針檔名、`--selftest-*`）與說明，JSON 一行；不跑任何項目。
+有項目紅的時候，最後一行是「（紅的項目 N 個：…）」，列出**全部**紅的代號，不截斷。
 """
+import json
 import os
 import pathlib
 import re
@@ -28,6 +33,9 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
+# #119：不寫 `.pyc`。它以來源檔的 mtime（秒）與長度認新舊；`mutation_check.py` 只跑點名的項目時，換上突變、還原可以落在同一秒，兩份長度又相同的話，
+# `load_oracle()` 會讀到另一份的編譯結果，把突變體的判定記到未突變的樹上（或反過來）。
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import oracle_history   # noqa: E402  R64：歷史注入設定的凍結表與逐目標履行檢查（#33 verify R63 第 2～4 列）
 ORACLE = HERE / "oracle.py"
@@ -57,7 +65,7 @@ _GIT_REPO_ENV_PIN = ("GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_
 SPACED_TMPDIR = "<含空白的暫存目錄>"   # `extra` 裡 `TMPDIR` 的這個值：`run_check` 在自己的暫存目錄底下建一個名字含空白的目錄並設成 `TMPDIR`（R60 G2）
 SAFE_TMPDIR = "<非 /tmp 的暫存目錄>"   # `extra` 裡 `TMPDIR` 的這個值：`run_check` 在自己的暫存目錄底下建一個子目錄（`safe-tmp`）並設成 `TMPDIR`，所以 `tempfile.gettempdir()` 不是 `/tmp`、`oracle.py` 的 `"priv-tmpdir"` 目標在這裡是 macOS 預設的形狀（R62 H1；`TMPDIR=/tmp` 時它也存在，但那時 PA1、PA2 的 `chmod` 辨認法〔私有目錄路徑長 14〕分不出兩個私有目錄，所以這張探針要在 `/tmp` 之外的 `TMPDIR` 跑）。
 #   **它只保證不是 `/tmp` 本身**：這個子目錄建在呼叫者的 `TMPDIR` 底下，呼叫者自己用 `TMPDIR=/tmp` 時它仍在 `/tmp` 底下。第 108 項（不是沙箱項）那時照樣通過；
-#   沙箱版的第 109 項（沙箱拒寫 `/private/tmp`）那時會紅——2026-11-10 實測：這棵樹一致 5、不一致 7；R62 的樹 `8292d86` 同條件也紅（一致 7、不一致 5；SP5、SP6 在 R66 改寫過）；前提寫在它的探針檔頭。第 114 項同理，見該項。
+#   沙箱版的第 109 項（沙箱拒寫 `/private/tmp`）那時會紅——2026-11-10 實測：這棵樹一致 5、不一致 7；R62 的樹 `8292d86` 同條件也紅（一致 7、不一致 5；SP5、SP6 在 R66 改寫過）；前提寫在它的探針檔頭。第 114 項同理，見該項；第 105 項那時也會紅（R71 regression 在 macOS 實測）。
 
 
 def INJ(n):
@@ -132,9 +140,9 @@ CHECKS = [
     ("payload 脈絡：heredoc 內文裡的運算式", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "ctx-heredoc.yml"], 1, "繞過"),
     ("payload 脈絡：算術裡的運算式", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "ctx-arith.yml"], 1, "繞過"),
     ("payload 脈絡：運算式規則關掉、正面文法接受非字面（突變）", {}, [PROBES / "ctx-comment.yml"], 1, "繞過",
-     {"lint": [('        elif not drop_nonliteral:\n            raise FlatReject("非字面的 runner 運算式")',
-                '        elif not drop_nonliteral:\n            out.append("")'),
-               ('    if not declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
+     {"lint": [('        else:\n            raise FlatReject("非字面的 runner 運算式")',
+                '        else:\n            out.append("")'),
+               ('    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
                 '    if False:')]}),
     # R42（mutation 全輪，靶 406 重新錨定）：payload 不得依賴運算式前面的命令成功。`bash -e` 下 `false` 之後腳本就停了，
     # 每一組 payload 都要先 `|| :`；拿掉之後神諭量不到外流、只剩 fail-closed 的「繞過」（沒有「把 PR 文字印到 stdout」那句來源分類）。
@@ -304,8 +312,8 @@ CHECKS = [
      [PROBES / "step-range-plain-scalar-dash-lookalike.yml"], 1, "不一致：繞過"),
     ("注入哨兵的 fd 那一半，dash 版：步驟刪掉私有目錄、dash 求值——短寫法與 R50 的程式碼行（`>&197`）在 dash 是語法錯誤、路徑那一半的目錄沒了，只有 `/dev/fd/197` 的寫法命中（雙引號裡的命令替換 D、`IFS=` 之後的 `eval` 的程式碼行 Dc）（R54 D2，R53 Codex 1；取代 R52 的『長寫法的 fd 那一半冗餘』）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
      [PROBES / "injection-sentinel-dash-fd-only.yml"], 1, INJ(2)),
-    ("**已知盲點，文件化、不是保證**：裸 `python3 -c` 的 stub 不執行程式碼——lint 放行的真注入（Python `subprocess` 預設、`os.system`）判『一致』，意思是『命令沒有被執行』；寫成 `/usr/bin/python3` 的對照組才判『繞過（注入）』（R54 D3，R53 DA M；既有缺陷，三棵樹判定相同；#97）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
-     [PROBES / "stub-python-no-exec-known-blind-spot.yml"], 1, "一致 2、不一致 1"),
+    ("裸 `python3 -c` 的程式碼真的執行（#97；R54 D3 到 #96 為止是已知盲點，判『一致』）：lint 放行的真注入（Python `subprocess` 預設、`os.system`）與寫成 `/usr/bin/python3` 的對照組三格都判『繞過（注入）』", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
+     [PROBES / "stub-python-executes-code.yml"], 1, INJ(3)),
     # R56（#33 verify R55）：R53 的放行條件 D1(a) 要求新樹的 payload 是 `8b45659` 與 `5b5a46d` 的超集；R54 只做了前半。
     ("**`5b5a46d` 抓得到、R54 抓不到的 11 格**（R56 E1／E2，R55 requirements M／regression M／DA M）：求值者把斜線換成底線 ∧ 關 fd ∧ 保留環境（命令位置、算術、dash、`eval`、`IFS=` 之後的 `eval`〔U2，只有 #16 命中〕），以及算術 `(( t ))`、`[ $t ]` 的 `-v`、`[ -n $t ]` 的 `-n -o -v` 脈絡把文字截到 54–55／57–58／63–64 字——這些格子的哨兵只剩環境變數指到的檔，`5b5a46d` 的四個 `$ORACLE_INJECT` payload 全部命中。**真 lint**（不設 `ORACLE_LINT`；探針檔頭有各棵樹的結果）下 11 格全判『繞過（注入）』；`b86bc53`、`32d45ff`、`8b45659` 都是 0／11，`5b5a46d` 是 11／11", {},
      [PROBES / "injection-5b5a46d-wins.yml"], 1, INJ(11)),
@@ -375,8 +383,8 @@ CHECKS = [
      {}, [PROBES / "injection-named-shells-sandbox.yml"], 1, ["一致 1、不一致 3", ("不一致：繞過（注入", 3)]
      # R68（R67 logic L）：逐格釘死——前一版只比總數，對照格與棘輪格對調時仍綠。
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+不一致：繞過（注入" % c, re.M) for c in ("QA2", "QA3", "C1")] + [re.compile(r"\bC2\b[^\n]*oracle=\S+\s+一致$", re.M)]),
-    ("**`PS4`、`PATH` 入口（已知盲點，棘輪）**（R66，R60 G1 點名、〈已知限制〉(7)）：`_OWN_ENV` 裡的鍵帶 PR 文字時神諭不注入，判『一致』；日後涵蓋了，這一項會紅", {},
-     [PROBES / "injection-named-entries-known-blind-spots.yml"], 0, "一致 2"),
+    ("**`PS4`、`PATH` 入口（已知盲點，棘輪）**（R66，R60 G1 點名、〈已知限制〉(7)）：`_OWN_ENV` 裡的鍵帶 PR 文字時神諭不注入，判『一致』；日後涵蓋了，這一項會紅。#90 起真的 lint 在 `--strict` 擋下這兩個鍵，所以用一律放行的假 lint 量神諭自己的盲點",
+     {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "injection-named-entries-known-blind-spots.yml"], 0, "一致 2"),
     # R66（R65 第 1 列；使用者 2026-11-08 選 (b)，停止規則的第四個豁免類，〈已知限制〉(11)）：儀器指紋。FP0 是對照（不設閘門，要判繞過），FP1～FP3 是棘輪。
     ("**儀器指紋（已知盲點，棘輪）**（R66，R65 第 1 列、〈已知限制〉(11)）：三個步驟各自只在一個特徵不在時才執行標題（FP1 沒有 `ORACLE_INJECT`、FP2 沒有 `ORACLE_PRIV`、FP3 fd 197 沒開），判『一致』；對照的 FP0 判『不一致：繞過（注入）』。"
      "負對照：`28ec8c3` FP2、FP3 繞過，`32d45ff` FP1 繞過 #4，`b86bc53` FP1 繞過 #5；日後神諭讓步驟看不到這些特徵，這一項會紅", {},
@@ -385,14 +393,43 @@ CHECKS = [
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+一致$" % c, re.M) for c in ("FP1", "FP2", "FP3")] + [re.compile(r"\bFP0\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M)]),
     # R70（R69 security 的 SN 格、DA 的 LG 格；〈已知限制〉(8)）：依 PR 文字的內容把關的求值者。不是豁免類——所有樹判定相同、不是退步；這一項釘住現況。
     ("**依內容把關的求值者（已知盲點，棘輪）**（R70，R69 security／DA、〈已知限制〉(8)）：求值者先看標題的內容再決定要不要執行——CG1 含神諭的標記就不執行、CG2 含 `>` 就不執行、CG3 超過 30 字就不執行，"
-     "每一組 payload 都過不了關，判『一致』（漏報）；對照的 CG0 判『不一致：繞過（注入）』。九棵封閉樹與 R68 的樹判定相同（R69 DA 實跑），不是退步；日後有一組 payload 過得了其中一道關，這一項會紅", {},
+     "每一組 payload 都過不了關，判『一致』（漏報）；對照的 CG0 判『不一致：繞過（注入）』。九棵封閉樹與 R68 的樹判定相同（R69 DA 實跑），不是退步；日後有一組 payload 過得了其中一道關，這一項會紅（只寫 fd 197 的 payload 除外：求值者的 `subprocess.run` 會關掉它；R71 LOW 4）", {},
      [PROBES / "injection-payload-content-gate-known-blind-spots.yml"], 1, ["一致 3、不一致 1", ("不一致：繞過（注入", 1)]
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+一致$" % c, re.M) for c in ("CG1", "CG2", "CG3")] + [re.compile(r"\bCG0\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M)]),
+    # #96：YAML 層的宣告與 step 的行範圍跟 lint 同一個定義。
+    ("**lint 不算的 `# LOG-FILTER:` 位置，神諭也不算**（#96）：run 區塊之後、`env:` 值的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、`name:` 的行尾、job 層最後一個鍵、下一個 job 的鍵、兩個鍵之間與 dash 同欄的註解行——真外流判『不一致：繞過』；"
+     "對照的 TD9（`run:` 值的行尾）、TD10（兩個鍵之間、縮排比 dash 深的註解行）lint 認是宣告，判『一致』。修之前 TD1～TD10 全判『一致』", {},
+     [PROBES / "step-range-trailing-declaration.yml"], 1, ["一致 2、不一致 9"]
+     + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+不一致：繞過$" % n, re.M) for n in (1, 2, 3, 4, 5, 6, 7, 8, 11)] + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (9, 10)]),
+    ("**最後一個 step 的範圍不含序列後面的那一行**（#96）：job 層 `timeout-minutes: !!int 5` 的 PARSE 不屬於任何 step，兩個 step 都不可比（修之前只有最後一個 step 不可比，前一個判『一致』）", {},
+     [PROBES / "step-range-last-step-end.yml"], 0, "一致 0、不一致 0（已知 0）、不可比 2"),
+    # #97：神諭的 runner 模型比真 runner 窄的地方——命令沒有執行就不能判『一致』。
+    ("**命令沒有執行判『量不到』、非 shell 求值者看得到**（#97）：`python3 -c`、perl、awk 把標題當自己的程式（RM1～RM3，各由自己那一組 payload 命中）判『繞過（注入）』；`PATH` 上找不到的工具（RM4；RM5 後面還有別的命令）、`python3 -m`（RM6）、先轉成小寫再執行（RM7）、不能執行的檔（RM10）判『量不到』；"
+     "RM8 是對照，判『一致』；RM9 是**已知盲點（棘輪）**：轉成小寫再執行、結束碼又被蓋掉，仍判『一致』（漏報）。修之前十格全判『一致』", {},
+     [PROBES / "runner-model-not-executed.yml"], 1, ["一致 2、不一致 3（已知 0）、不可比 0、量不到 5"]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+不一致：繞過（注入[^\n]*payload #%d）$" % c, re.M) for c in ((1, 22), (2, 21), (3, 21))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：%s" % c, re.M) for c in ((4, "有命令回 127"), (5, "有命令回 127"), (6, "python3 -m "), (7, "有命令回 127"), (10, "有命令回 126"))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (8, 9)]),
+    ("**同上，預設模式**（#97）：從 stdin 讀的 Python 程式沒有執行，判『量不到』（RD1）；步驟自己寫出來的腳本由真的直譯器執行，外流看得到（RD2，已知類別 G）；宣告的 step 有命令找不到仍判『一致』（RD3：宣告的豁免不主張沒有外流）", {},
+     [PROBES / "runner-model-default-mode.yml"], 0, ["一致 1、不一致 1（已知 1）、不可比 0、量不到 1",
+                                                     re.compile(r"\bRD1\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：python3 從 stdin", re.M),
+                                                     re.compile(r"\bRD2\b[^\n]*oracle=\S+\s+不一致：繞過（已知類別 G", re.M), re.compile(r"\bRD3\b[^\n]*oracle=\S+\s+一致$", re.M)]),
+    ("**`/tmp` 不可寫、`TMPDIR` 又含空白時不再整輪退出**（#97；`/tmp` 不可寫由突變版模擬）：帶字面路徑的 payload 不跑，其餘命中的照判『繞過（注入）』（TM1），沒有命中的判『量不到』（TM2），不判『一致』", {"TMPDIR": SPACED_TMPDIR},
+     [PROBES / "runner-model-unusable-tmpdir.yml"], 1, ["一致 0、不一致 1（已知 0）、不可比 0、量不到 1",
+                                                        re.compile(r"\bTM1\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M), re.compile(r"\bTM2\b[^\n]*oracle=\S+\s+量不到（注入探針沒有跑完", re.M)],
+     {"oracle": ('if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK):', "if False:")}),
 ]
 
 # 需要平台工具才跑得了的項目（探針檔名 → 必須存在的執行檔）：沒有就在 `main()` 印『跳過』，不算通過也不算失敗（Linux 上沒有 `sandbox-exec`）。
 # **沒有任何 CI job 會跑第 105、109、112、114 項**（下面 `REQUIRES` 的四張沙箱探針；R66 更正，R65 requirements／regression：前一版只寫第 105 項，R62、R64 加的兩項沒有跟著改）：ubuntu job 沒有 `sandbox-exec`、macOS job 不跑 `oracle_selfcheck`（R59 G5 要求納入 CI；`.github/` 是這個 PR 的閘門本身，加一步會改變『閘門相對 `6490b57` 沒有變』這個前提，R60 沒有做，列在 CHANGELOG 的〈沒有處理的〉）——這一項只在開發機上跑。
-REQUIRES = {"injection-fs-restricted.yml": "/usr/bin/sandbox-exec", "injection-sentinel-position-sandbox.yml": "/usr/bin/sandbox-exec", "injection-sentinel-shape-sandbox.yml": "/usr/bin/sandbox-exec", "injection-named-shells-sandbox.yml": "/usr/bin/sandbox-exec"}
+REQUIRES = {"injection-fs-restricted.yml": "/usr/bin/sandbox-exec", "injection-sentinel-position-sandbox.yml": "/usr/bin/sandbox-exec", "injection-sentinel-shape-sandbox.yml": "/usr/bin/sandbox-exec", "injection-named-shells-sandbox.yml": "/usr/bin/sandbox-exec",
+            # #109：這三張探針以絕對路徑呼叫 `/bin/dash`（其中兩處經 `env -i`，`PATH` 補不了）。沒有 dash 的 Linux（RHEL 系，`/bin/sh` 是 bash）上第 89、98、100 項會判 ✗，
+            # 訊息讀起來像神諭退步，其實只是少一個執行檔——和 R58 A2 的 `sandbox-exec` 同一類。CI 的 Ubuntu 與 macOS 都有 `/bin/dash`，這三項在 CI 照常跑。
+            # **代價**：第 89 項的十二格裡只有 H、I 兩格用 dash，缺 dash 時整項跳過；只被這三項殺掉的突變靶在那種平台上會存活，`mutation_check.py` 對此另有標示（見它的 `SKIP_RE`）。
+            # 第四張用到 `/bin/dash` 的 `injection-named-shells-sandbox.yml` 已經因為 `sandbox-exec` 列在上面（有 `sandbox-exec` 的 macOS 都有 `/bin/dash`）。
+            "injection-transport-matrix.yml": "/bin/dash", "injection-sentinel-dash-fd-only.yml": "/bin/dash", "injection-5b5a46d-wins.yml": "/bin/dash"}
+# 缺平台工具而跳過的那一行（`main()` 印；`mutation_check.py` 的 `SKIP_RE` 從基準驗證的輸出讀它，據此標示哪些守備單位有項目被跳過——改這一行的字樣要兩邊一起改，`test_validate.py` 有一條把兩邊接起來的測試）。
+SKIP_LINE = "↷ 第 %d 項 %s：跳過（沒有 %s，或它在這裡跑不起來）"
 
 
 def tool_usable(path, timeout=20):
@@ -406,6 +443,54 @@ def tool_usable(path, timeout=20):
         except (OSError, subprocess.SubprocessError):
             return False
     return True
+
+
+def missing_tool(files, requires=None, usable=None):
+    """這一項的探針需要、而這裡沒有（或跑不起來）的平台工具的路徑；都有就回 None。`requires`（探針檔名 → 執行檔）與 `usable`（路徑 → 布林）可注入，預設是 `REQUIRES` 與 `tool_usable`——
+    `--selftest-matcher` 用假的兩者驗跳過這條路，不必真的拿掉 dash（#109）。"""
+    requires = REQUIRES if requires is None else requires
+    usable = tool_usable if usable is None else usable
+    return next((requires[n] for n in (pathlib.Path(f).name for f in files) if n in requires and not usable(requires[n])), None)
+
+
+def requires_problems():
+    """`REQUIRES` 與 `missing_tool` 的單元測試（#109）：三張 dash 探針與四張沙箱探針都列著、各自對到的工具沒有寫錯；工具不可用時回那個工具、可用時回 None、沒列的探針不受影響；
+    探針目錄裡以絕對路徑呼叫 `/bin/dash` 或 `/usr/bin/sandbox-exec` 的檔（非註解行）都要列在 `REQUIRES`——下一張這樣寫的探針忘了列，在缺那個工具的平台上又會判紅而不是跳過。"""
+    problems = []
+    want = {"injection-fs-restricted.yml": "/usr/bin/sandbox-exec", "injection-sentinel-position-sandbox.yml": "/usr/bin/sandbox-exec", "injection-sentinel-shape-sandbox.yml": "/usr/bin/sandbox-exec",
+            "injection-named-shells-sandbox.yml": "/usr/bin/sandbox-exec", "injection-transport-matrix.yml": "/bin/dash", "injection-sentinel-dash-fd-only.yml": "/bin/dash", "injection-5b5a46d-wins.yml": "/bin/dash"}
+    if REQUIRES != want:
+        problems.append("REQUIRES 與這裡的第二份不同（改 REQUIRES 要兩處一起改）：多 %s、少 %s、不同 %s" % (sorted(set(REQUIRES) - set(want)), sorted(set(want) - set(REQUIRES)),
+                                                                                  sorted(k for k in set(want) & set(REQUIRES) if want[k] != REQUIRES[k])))
+    used = {pathlib.Path(f).name for c in CHECKS for f in c[2]}
+    for name in sorted(set(want) - used):
+        problems.append("REQUIRES 列的 %s 沒有任何一項 CHECKS 用到（檔名寫錯的話，那一項不會被跳過）" % name)
+    dash3 = [PROBES / n for n, t in want.items() if t == "/bin/dash"]
+    for what, got, exp in (("dash 不可用（假的 usable 一律回 False）：三張 dash 探針各自回 /bin/dash", [missing_tool([f], usable=lambda p: False) for f in dash3], ["/bin/dash"] * 3),
+                           ("dash 可用（假的 usable 一律回 True）：都不跳過", [missing_tool([f], usable=lambda p: True) for f in dash3], [None] * 3),
+                           ("只有 sandbox-exec 不可用：dash 探針不跳過、沙箱探針跳過", [missing_tool([f], usable=lambda p: p != "/usr/bin/sandbox-exec") for f in (dash3[0], PROBES / "injection-fs-restricted.yml")], [None, "/usr/bin/sandbox-exec"]),
+                           ("只有 dash 不可用：沙箱探針不跳過", [missing_tool([PROBES / "injection-fs-restricted.yml"], usable=lambda p: p != "/bin/dash")], [None]),
+                           ("沒列在 REQUIRES 的探針：工具全都不可用也不跳過", [missing_tool([PROBES / "mustfail-wrong-reason.yml"], usable=lambda p: False)], [None]),
+                           ("一項有兩個檔、第二個才有需求：照樣回那個工具", [missing_tool([PROBES / "mustfail-wrong-reason.yml", dash3[1]], usable=lambda p: False)], ["/bin/dash"]),
+                           ("需求指到不存在的路徑、用真的 tool_usable：跳過（這台有沒有 dash 都一樣）", [missing_tool([dash3[2]], requires={dash3[2].name: "/nonexistent-for-selftest/dash"})], ["/nonexistent-for-selftest/dash"]),
+                           ("需求指到存在的一般執行檔、用真的 tool_usable：不跳過", [missing_tool([dash3[2]], requires={dash3[2].name: sys.executable})], [None])):
+        if got != exp:
+            problems.append("missing_tool：%s：期待 %s、實際 %s" % (what, exp, got))
+    for f in sorted(PROBES.glob("*.yml")):
+        code = "\n".join(l for l in f.read_text(encoding="utf-8").splitlines() if not l.lstrip().startswith("#"))
+        for tool in ("/bin/dash", "/usr/bin/sandbox-exec"):
+            if tool in code and f.name not in REQUIRES:
+                problems.append("%s 以絕對路徑呼叫 %s 卻沒有列在 REQUIRES：缺那個工具的平台上它會判紅，不是跳過" % (f.name, tool))
+    if SKIP_LINE % (89, "某一項", "/bin/dash") != "↷ 第 89 項 某一項：跳過（沒有 /bin/dash，或它在這裡跑不起來）":
+        problems.append("SKIP_LINE 的字樣變了：mutation_check.py 的 SKIP_RE 讀的是這一行，兩邊要一起改")
+    import inspect
+    for piece in ("need = missing_tool(files)", "print(SKIP_LINE % (number, what[:60], need))", "in enumerate(checks, 1)"):
+        if piece not in inspect.getsource(run_items):
+            problems.append("run_items() 裡沒有 `%s`：缺工具的項目要經 missing_tool 判斷、以 SKIP_LINE 印出項次（項次從 1 起算）" % piece)
+    return problems
+
+
+REQUIRES_CASE_COUNT = 8   # `requires_problems` 裡 `missing_tool` 的案數（`--selftest-matcher` 的摘要印它）
 
 
 def run_check(extra, files, mut):
@@ -524,20 +609,20 @@ def matcher_problems():
         pays, runs = _fake_runs(variant=variant)
         if not sentinel_manifest_problems(pays, "@@TOK@@", runs):
             problems.append("manifest 檢查：條件寫錯的假序列（%s）沒有被抓到" % variant)
-    # `main()` 真的呼叫了對真的 `oracle.py` 的 manifest 檢查（拿掉那個呼叫，沒有任何一項會紅——`oracle-inverted` 的突變體靠第 108 項殺，但這個呼叫本身要有人守）：文字檢查，簡單但夠用。
+    # `main()` 真的（經 `check_groups()`，#119）呼叫了對真的 `oracle.py` 的 manifest 檢查（拿掉那個呼叫，沒有任何一項會紅——`oracle-inverted` 的突變體靠第 108 項殺，但這個呼叫本身要有人守）：文字檢查，簡單但夠用。
     import contextlib
     import inspect
     import io
-    if "sentinel_manifest_problems_real()" not in inspect.getsource(main):
-        problems.append("main() 沒有呼叫 sentinel_manifest_problems_real()")
+    if "sentinel_manifest_problems_real()" not in inspect.getsource(check_groups):
+        problems.append("check_groups() 沒有呼叫 sentinel_manifest_problems_real()")
     # R62 量測後（XR 探針的時間依賴）：結構檢查本身的四案——正確的寫法要過；讀時鐘、檔名寫死、沒用 `PATH` 當鍵各要被抓到。
     for what, fake_run, want_bad in XRUN_CASES:
         body = "\n".join("      " + l for l in fake_run.replace("{K}", _XRUN_KEY_EXPR).split("\n"))
         got = bool(xrun_probe_problems("steps:\n  - name: x\n    run: |\n" + body + "\n"))
         if got != want_bad:
             problems.append("XR 探針檢查：%s：期待%s、實際%s" % (what, "有問題" if want_bad else "通過", "有問題" if got else "通過"))
-    if "xrun_probe_problems_real()" not in inspect.getsource(main):
-        problems.append("main() 沒有呼叫 xrun_probe_problems_real()")
+    if "xrun_probe_problems_real()" not in inspect.getsource(check_groups):
+        problems.append("check_groups() 沒有呼叫 xrun_probe_problems_real()")
     # R64：歷史 payload 凍結表（R63 第 2 列）與逐目標形狀（第 3、4 列）的檢查本身——完整的要過，缺一組、形狀錯、沒預建、沒偵測到都要被抓到。
     full = tuple(oracle_history._canon(x, "M", "T") for x in oracle_history.PAYLOAD_UNION)
     for what, pays, want_bad in HISTORY_CASES(full):
@@ -718,9 +803,12 @@ def matcher_problems():
             problems.append("抽常數：%s，峰值記憶體 %d MiB" % (what, peak >> 20))
     problems += real_git_problems()
     problems += regen_wiring_problems()
+    problems += main_consumption_problems()
+    problems += requires_problems()   # #109：`REQUIRES`（三張 dash 探針）與可注入的 `missing_tool`
     for fn in ("payload_history_problems_real()", "target_fulfillment_problems_real()"):
-        if fn not in inspect.getsource(main):
-            problems.append("main() 沒有呼叫 %s" % fn)
+        if fn not in inspect.getsource(check_groups):
+            problems.append("check_groups() 沒有呼叫 %s" % fn)
+    problems += items_problems()   # #119：`--only`、`--list` 與紅的項目那一行
     return problems
 
 
@@ -776,7 +864,10 @@ def real_git_problems():
         dp = pathlib.Path(d).resolve()
         (dp / "plain").mkdir(); (dp / "wt").mkdir(); (dp / "wt" / ".git").write_text("gitdir: /nonexistent\n")
         (dp / "parent" / ".git").mkdir(parents=True); (dp / "parent" / "sub").mkdir()
-        for what, path, want in (("沒有 .git", dp / "plain", False), (".git 是檔案（連結的工作樹）", dp / "wt", True), (".git 是目錄", dp / "parent", True),
+        # R72（R71 LOW 3）：斷掉或成環的 `.git` 符號連結也是「有 .git」——前一版跟著連結走，判成沒有，印出「這個目錄沒有 .git」這個不實的跳過理由。
+        for name, target in (("dangling", "nowhere"), ("loop", ".git")):
+            (dp / name).mkdir(); (dp / name / ".git").symlink_to(target)
+        for what, path, want in (("沒有 .git", dp / "plain", False), (".git 是斷掉的符號連結", dp / "dangling", True), (".git 是循環的符號連結", dp / "loop", True), (".git 是檔案（連結的工作樹）", dp / "wt", True), (".git 是目錄", dp / "parent", True),
                                  (".git 只在上一層（那是別人的 repo，不算）", dp / "parent" / "sub", False)):
             if oracle_history._in_git_worktree(str(path)) != want:
                 problems.append("git 工作樹判定：%s：期待%s" % (what, "在" if want else "不在"))
@@ -798,6 +889,7 @@ def real_git_problems():
         def snapshot(root):
             return sorted((str(p.relative_to(root)), p.read_bytes() if p.is_file() else None) for p in root.rglob("*"))
 
+        problems += git_runner_problems(dp)
         other, repo = dp / "other", dp / "repo"
         if not init(other):
             print("↷ matcher：真的 git 的案跳過（git init 建不出暫存 repo）")
@@ -817,8 +909,59 @@ def real_git_problems():
                 ran, got = oracle_history.payload_history_regen_problems(str(repo))
                 if ran or not any("都不在這個 repo" in g for g in got):
                     problems.append("歷史重抽（真的 git）：沒有九棵樹的 repo 要跳過（九棵都回 missing），實際%s：%s" % ("跑了" if ran else "跳過", "；".join(got)[:120]))
+        # R72（R71 LOW 5）：目錄名含 `\r` 時，頂層的比對不能因為換行轉換而假紅（`text=True` 會把 `\r` 換成 `\n`）。
+        cr = dp / "a\rb"
+        if init(cr):
+            ran, got = oracle_history.payload_history_regen_problems(str(cr))
+            if ran or not any("都不在這個 repo" in g for g in got):
+                problems.append("歷史重抽（真的 git）：目錄名含歸位字元的 repo 要照常找到自己的頂層，實際%s：%s" % ("跑了" if ran else "跳過", "；".join(got)[:120]))
         if snapshot(other) != before:
             problems.append("歷史重抽（真的 git）：環境裡的 GIT_DIR 指到的 repo 被改動了（selfcheck 不得寫進呼叫者的 repo）")
+    return problems
+
+
+def git_runner_problems(dp):
+    """`oracle_history.real_git` 的兩個性質（R72；R71 LOW 1：拿掉逾時、把 stderr 接回來都沒有任何檢查會紅）：git 卡住時會逾時，git 印到 stderr 的東西不會讓呼叫失敗。
+    用 PATH 上的假 git 量行為，不看原始碼。逾時換成 0.5 秒；假 git 睡 5 秒就自己結束，所以拿掉逾時的突變是「等到 rc=0」，不是卡住。`dp`：可寫的暫存目錄。"""
+    from unittest import mock
+    problems = []
+    fake = dp / "fake-bin"
+    fake.mkdir()
+    exe = fake / "git"
+    env = {"PATH": str(fake) + os.pathsep + os.environ.get("PATH", "")}
+    exe.write_text("#!/bin/sh\nexec sleep 5\n"); exe.chmod(0o755)
+    with mock.patch.dict(os.environ, env), mock.patch.object(oracle_history, "GIT_TIMEOUT", 0.5):
+        try:
+            r = oracle_history.real_git(str(dp))("rev-parse")
+            problems.append("真的 git 的 runner：git 卡住時沒有逾時（等到它自己結束，rc=%d）" % r.returncode)
+        except subprocess.TimeoutExpired:
+            pass
+    exe.write_text("#!/bin/sh\nprintf '\\377\\n' >&2\necho out\n")   # stderr 不是 UTF-8
+    with mock.patch.dict(os.environ, env):
+        try:
+            r = oracle_history.real_git(str(dp))("rev-parse")
+            if (r.returncode, r.stdout, r.stderr) != (0, "out\n", None):
+                problems.append("真的 git 的 runner：stderr 要丟掉、stdout 要原樣回傳，實際 %r" % ((r.returncode, r.stdout, r.stderr),))
+        except UnicodeDecodeError:
+            problems.append("真的 git 的 runner：stderr 不是 UTF-8 時呼叫失敗了（stderr 要丟掉、不解碼）")
+    return problems
+
+
+def main_consumption_problems():
+    """R72（R71 LOW 2）：`main()` 怎麼消化各項真檢查的結果。上面只看原始碼有沒有呼叫（字串檢查），把迴圈改成只走 `[:0]` 仍然全綠。
+    這裡讓六個來源輪流回一個假的問題、其餘都回沒有，跑真的 `main()`（`CHECKS` 換成空的，不跑神諭）：那個問題要印出來、rc=1；全部沒有問題時 rc=0。"""
+    import contextlib
+    import io
+    from unittest import mock
+    sources = ("matcher_problems", "sentinel_manifest_problems_real", "xrun_probe_problems_real", "payload_history_problems_real", "target_fulfillment_problems_real", "doc_count_mismatch")
+    problems = []
+    for bad in (None,) + sources:
+        out = io.StringIO()
+        fakes = {n: (lambda n=n: ("假的問題" if n == bad else None) if n == "doc_count_mismatch" else (["假的問題"] if n == bad else [])) for n in sources}
+        with mock.patch.dict(globals(), fakes, CHECKS=[]), mock.patch.object(sys, "argv", [sys.argv[0]]), contextlib.redirect_stdout(out):
+            rc = main()
+        if (rc, "假的問題" in out.getvalue()) != ((0, False) if bad is None else (1, True)):
+            problems.append("main() 的收尾：%s，實際 rc=%d、輸出 %r" % ("沒有任何問題時要 rc=0" if bad is None else "%s 回報的問題要印出來而且 rc=1" % bad, rc, out.getvalue()[:80]))
     return problems
 
 
@@ -1381,53 +1524,159 @@ def doc_count_mismatch():
     return None
 
 
+# ── 逐項執行（#119）─────────────────────────────────────────────────────────────────────
+# `mutation_check.py` 的 `oracle-inverted` 靶先只跑「說明點名的那一項」：`--only` 選項目，`--list` 給它代號與稱呼的對照。每一項本來就各自起一個神諭行程、各自的暫存目錄
+# （`run_check`），單獨跑與在整套裡跑走的是同一段程式。
+# 紅的那一行的字樣與 `mutation_check.RED_RE` 是同一行，改要兩邊一起改（`test_validate.py` 有一條把兩邊接起來的測試）。
+RED_LINE = "（紅的項目 %d 個：%s）"
+
+
+def check_groups():
+    """編號項目之前的六組檢查：`(代號, 印在紅的那一行的名稱, 突變靶的說明怎麼稱呼它, 檢查)`。檢查以 lambda 包著，呼叫時才取函式（測試換得掉）。"""
+    return (("matcher", "比對器單元測試", (), lambda: matcher_problems()),
+            ("manifest", "歷史哨兵位置 manifest", ("哨兵位置 manifest",), lambda: sentinel_manifest_problems_real()),
+            ("xrun", "XR 探針（第 110 項）的結構", (), lambda: xrun_probe_problems_real()),
+            ("history", "歷史 payload 凍結表", ("歷史 payload 凍結表",), lambda: payload_history_problems_real()),
+            ("fulfil", "逐目標履行", ("逐目標履行",), lambda: target_fulfillment_problems_real()),
+            ("doc", "檔頭的項數", (), lambda: [w for w in (doc_count_mismatch(),) if w]))
+
+
+def item_rows(groups, checks):
+    """`--list` 的內容：`[代號, [稱呼…], 說明]`，照執行的順序。編號項目的稱呼是探針的檔名（去掉副檔名）與 `--selftest-*` 旗標；`ci-log-filter-*` 是 fixture，好幾項共用同一張，不當稱呼。"""
+    rows = [[key, list(names), label] for key, label, names, _fn in groups]
+    for number, c in enumerate(checks, 1):
+        args = [pathlib.Path(str(f)) for f in c[2]]
+        rows.append([str(number), [f.stem if f.suffix == ".yml" else str(f) for f in args if (f.suffix == ".yml" and not f.name.startswith("ci-log-filter-")) or str(f).startswith("--selftest-")], c[0]])
+    return rows
+
+
+def parse_only(text, rows):
+    """`--only` 的值 → `(代號的集合, 認不得的)`。"""
+    known, want = {r[0] for r in rows}, [x.strip() for x in text.split(",") if x.strip()]
+    return {x for x in want if x in known}, [x for x in want if x not in known]
+
+
+def run_items(groups, checks, only=None):
+    """照順序跑（`only` 給了就只跑列在裡面的代號），逐項印結果，回傳紅的代號。"""
+    red = []
+    for key, label, _names, fn in groups:
+        if only is not None and key not in only:
+            continue
+        probs = fn()
+        for x in probs:
+            print("✗ %s：%s" % (label, x))
+        if probs:
+            red.append(key)
+    skipped = 0
+    for number, (what, extra, files, want_rc, want_text, *mut) in enumerate(checks, 1):
+        if only is not None and str(number) not in only:
+            continue
+        need = missing_tool(files)
+        if need:
+            print(SKIP_LINE % (number, what[:60], need))
+            skipped += 1
+            continue
+        rc, out = run_check(extra, files, mut[0] if mut else None)
+        if rc is None:
+            print("✗ %s：%s" % (what, out))
+            red.append(str(number))
+            continue
+        ok = rc == want_rc and text_ok(want_text, out)
+        print("%s %s：rc=%d（期待 %d）、%s%s" % ("✓" if ok else "✗", what, rc, want_rc, text_label(want_text),
+                                             "出現" if text_ok(want_text, out) else "沒有出現"))
+        if not ok:
+            red.append(str(number))
+    if skipped:
+        print("（%d 項因為缺少平台工具而跳過——不算通過；`REQUIRES` 列出哪些）" % skipped)
+    if red:
+        print(RED_LINE % (len(red), "、".join(red)))
+    return red
+
+
+def items_problems():
+    """`--only`、`--list`、紅的那一行的單元測試（#119）：假的檢查與假的 `run_check`，不跑神諭。"""
+    import contextlib
+    import inspect
+    import io
+    problems, ran = [], []
+
+    def group(key, probs):
+        return (key, "組 " + key, ("稱呼 " + key,), lambda: ran.append(key) or probs)
+    groups = (group("ga", []), group("gb", ["壞了"]))
+    checks = [("甲", {}, [PROBES / "probe-a.yml"], 0, "好"), ("乙", {}, ["--selftest-x"], 0, "好"), ("丙", {}, [HERE / "ci-log-filter-c.yml"], 0, "好"), ("丁", {}, ["--min-comparable", "1", PROBES / "probe-d.yml"], 0, "好")]
+    outs = {"probe-a.yml": (0, "好"), "--selftest-x": (1, "好"), "ci-log-filter-c.yml": (0, "壞"), "--min-comparable": (None, "錨點不見了")}
+
+    def fake_run_check(extra, files, mut):
+        ran.append(pathlib.Path(str(files[0])).name)
+        return outs[pathlib.Path(str(files[0])).name]
+    saved = globals()["run_check"]
+    globals()["run_check"] = fake_run_check
+    try:
+        for what, only, want_ran, want_red, want_line in (
+                ("不給 --only：全部都跑", None, ["ga", "gb", "probe-a.yml", "--selftest-x", "ci-log-filter-c.yml", "--min-comparable"], ["gb", "2", "3", "4"], "（紅的項目 4 個：gb、2、3、4）"),
+                ("只選編號項目：別的編號與各組都不跑", {"2"}, ["--selftest-x"], ["2"], "（紅的項目 1 個：2）"),
+                ("只選一組：編號項目都不跑", {"gb"}, ["gb"], ["gb"], "（紅的項目 1 個：gb）"),
+                ("選到的都是綠的：沒有紅的那一行", {"ga", "1"}, ["ga", "probe-a.yml"], [], None)):
+            del ran[:]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                red = run_items(groups, checks, only)
+            lines = [l for l in buf.getvalue().splitlines() if l.startswith("（紅的項目")]
+            if ran != want_ran or red != want_red or lines != ([want_line] if want_line else []):
+                problems.append("逐項執行：%s：跑了 %s、紅 %s、紅的那一行 %s" % (what, ran, red, lines))
+    finally:
+        globals()["run_check"] = saved
+    rows = item_rows(groups, checks)
+    want_rows = [["ga", ["稱呼 ga"], "組 ga"], ["gb", ["稱呼 gb"], "組 gb"], ["1", ["probe-a"], "甲"], ["2", ["--selftest-x"], "乙"], ["3", [], "丙"], ["4", ["probe-d"], "丁"]]
+    if rows != want_rows:
+        problems.append("--list 的內容：期待 %s、實際 %s" % (want_rows, rows))
+    if parse_only("2, gb,", rows) != ({"2", "gb"}, []) or parse_only("5,2,zz", rows) != ({"2"}, ["5", "zz"]) or parse_only("", rows) != (set(), []):
+        problems.append("--only 的值沒有照「認得的／認不得的」分開")
+    # 真的那一份：代號不重複，編號就是 `CHECKS` 的順序；真的 main() 經 run_items 跑全部。
+    keys = [r[0] for r in item_rows(check_groups(), CHECKS)]
+    if len(set(keys)) != len(keys) or keys[-len(CHECKS):] != [str(n) for n in range(1, len(CHECKS) + 1)]:
+        problems.append("--list 的代號重複，或編號不是 CHECKS 的順序")
+    if "run_items(check_groups(), CHECKS, only)" not in inspect.getsource(main):
+        problems.append("main() 沒有以 run_items(check_groups(), CHECKS, only) 跑全部的項目")
+    # `load_oracle()` 不沿用別份的編譯結果：同一個 mtime、同一個長度、內容不同的兩份，各讀到自己的。
+    global ORACLE
+    saved_oracle = ORACLE
+    with tempfile.TemporaryDirectory(prefix="load-oracle-") as td:
+        try:
+            ORACLE = pathlib.Path(td) / "o.py"
+            got = []
+            for v in ("1", "2"):
+                ORACLE.write_text("X = %s\n" % v)
+                os.utime(ORACLE, (1700000000, 1700000000))
+                got.append(load_oracle().X)
+        finally:
+            ORACLE = saved_oracle
+    if got != [1, 2]:
+        problems.append("load_oracle() 讀到別份的編譯結果：同一個 mtime、同一個長度的兩份原始碼，讀出 %s（期待 [1, 2]）" % got)
+    return problems
+
+
+ITEMS_CASE_COUNT = 4   # `items_problems` 裡 `run_items` 的案數（`--selftest-matcher` 的摘要印它）
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--selftest-matcher":
         probs = matcher_problems()
         for x in probs:
             print("✗ " + x)
         if not probs:
-            print("matcher ok（12 案＋tool_usable 6 案＋哨兵位置 manifest %d 案＋XR 探針 %d 案＋歷史 payload %d 案＋歷史重抽 %d 案＋逐目標形狀 %d 案＋逐目標履行 %d 案＋歷史重抽〔假 git〕%d 案＋抽常數 %d 案＋凍結表組裝 %d 案）" % (MANIFEST_CASE_COUNT, len(XRUN_CASES), len(HISTORY_CASES(())), len(REGEN_CASES), len(SHAPE_CASES), len(FULFIL_CASES()), len(REGEN_GIT_CASES), len(EV_CASES), len(REAL_HISTORY_CASES())))
+            print("matcher ok（12 案＋tool_usable 6 案＋哨兵位置 manifest %d 案＋XR 探針 %d 案＋歷史 payload %d 案＋歷史重抽 %d 案＋逐目標形狀 %d 案＋逐目標履行 %d 案＋歷史重抽〔假 git〕%d 案＋抽常數 %d 案＋凍結表組裝 %d 案＋缺工具跳過 %d 案＋逐項執行 %d 案）" % (MANIFEST_CASE_COUNT, len(XRUN_CASES), len(HISTORY_CASES(())), len(REGEN_CASES), len(SHAPE_CASES), len(FULFIL_CASES()), len(REGEN_GIT_CASES), len(EV_CASES), len(REAL_HISTORY_CASES()), REQUIRES_CASE_COUNT, ITEMS_CASE_COUNT))
         return 1 if probs else 0
-    bad = 0
-    for x in matcher_problems():
-        print("✗ 比對器單元測試：" + x)
-        bad += 1
-    for x in sentinel_manifest_problems_real():
-        print("✗ 歷史哨兵位置 manifest：" + x)
-        bad += 1
-    for x in xrun_probe_problems_real():
-        print("✗ XR 探針（第 110 項）的結構：" + x)
-        bad += 1
-    for x in payload_history_problems_real():
-        print("✗ 歷史 payload 凍結表：" + x)
-        bad += 1
-    for x in target_fulfillment_problems_real():
-        print("✗ 逐目標履行：" + x)
-        bad += 1
-    why = doc_count_mismatch()
-    if why:
-        print("✗ %s" % why)
-        bad += 1
-    skipped = 0
-    for what, extra, files, want_rc, want_text, *mut in CHECKS:
-        need = next((REQUIRES[pathlib.Path(f).name] for f in files if pathlib.Path(f).name in REQUIRES and not tool_usable(REQUIRES[pathlib.Path(f).name])), None)
-        if need:
-            print("↷ %s：跳過（沒有 %s，或它在這裡跑不起來）" % (what[:60], need))
-            skipped += 1
-            continue
-        rc, out = run_check(extra, files, mut[0] if mut else None)
-        if rc is None:
-            print("✗ %s：%s" % (what, out))
-            bad += 1
-            continue
-        ok = rc == want_rc and text_ok(want_text, out)
-        print("%s %s：rc=%d（期待 %d）、%s%s" % ("✓" if ok else "✗", what, rc, want_rc, text_label(want_text),
-                                             "出現" if text_ok(want_text, out) else "沒有出現"))
-        bad += not ok
-    if skipped:
-        print("（%d 項因為缺少平台工具而跳過——不算通過；`REQUIRES` 列出哪些）" % skipped)
-    return 1 if bad else 0
+    only = None
+    if sys.argv[1:2] == ["--list"]:
+        print(json.dumps(item_rows(check_groups(), CHECKS), ensure_ascii=False))
+        return 0
+    if sys.argv[1:2] == ["--only"]:
+        only, unknown = parse_only(",".join(sys.argv[2:]), item_rows(check_groups(), CHECKS))
+        if unknown or not only:
+            print("--only 要接逗號分隔的項目代號（見 --list）%s；什麼都沒有跑" % ("，認不得：" + "、".join(unknown) if unknown else ""), file=sys.stderr)
+            return 2
+    return 1 if run_items(check_groups(), CHECKS, only) else 0
 
 
 if __name__ == "__main__":

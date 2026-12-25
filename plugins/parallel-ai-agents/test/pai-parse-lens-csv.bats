@@ -145,3 +145,26 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   [ "$status" -eq 2 ]
   [[ "$output" == *"用法"* ]]
 }
+
+@test "欄位數多於 header（focus 的逗號沒引號）→ exit 1 並點名第幾列，不輸出被截斷的 lens（#41）" {
+  # 第 3 列照收的話：focus 只剩「檢查授權」，錯位的 true 落在 override，把內建的 security 換掉。
+  printf 'key,focus,needsSrt,override\nok,f1\nsecurity,檢查授權, 工作階段, true, x\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'第 3 列'* ]]
+  [[ "$output" != *'"key"'* ]]
+}
+
+@test "尾端多出來的逗號（多出的欄都是空的）→ 照收" {
+  printf 'key,focus\nperf,"a, b",,\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jlen)" -eq 1 ]
+}
+
+@test "少一個右引號 → exit 1，不把後面的 lens 吞進這一欄（#41）" {
+  printf 'key,focus\nalpha,"look for A, and B\nbeta,"look for C"\ngamma,"look for D"\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *'"key"'* ]]
+}

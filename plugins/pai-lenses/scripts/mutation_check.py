@@ -21,6 +21,8 @@
 
     python3 scripts/mutation_check.py                  # 完整量測（慢）
     python3 scripts/mutation_check.py --check-targets  # 只驗靶還對得上（秒級，CI 會跑）
+    python3 scripts/mutation_check.py --no-cache       # 發版前的量測：全部重跑，`oracle-inverted` 的靶每一個都跑整套（不先跑點名的項目）
+    python3 scripts/mutation_check.py --explain-cache  # 只算鍵（秒級）：印環境指紋、它與快取檔記的差在哪一項、每個守備單位會沿用幾個；不跑前置檢查、不跑靶、不寫快取
 
 **手動跑，不進 CI**（一輪 = 靶數 × 全套測試；比照 `ensemble-eval` 的定位）。
 **最近一輪的實測數字只寫在一個地方**：`scripts/test_validate.py` 檔頭。這裡與 `test/run.sh` 先前各抄了一份、
@@ -38,6 +40,12 @@
    新增一道閘門卻忘了加靶 → 照樣「0 靶壞」+ 高殺率，而那道閘門其實沒被量到。
    對沖的是靶壞會 fail-loud：改動被 mutate 的那幾行時靶會對不上，逼你回來更新。
    **新增閘門時請一併加靶**；`main()` 的回傳值對「靶壞」是 1，不是 0。
+4. **缺平台工具時被跳過的項目沒有量到**（#109）。`oracle_selfcheck.py` 的 `REQUIRES` 列出需要 `sandbox-exec` 或 `/bin/dash` 的探針；工具不在時那幾項印「跳過」、
+   基準驗證照樣是綠的。只被那幾項殺掉的靶在那個平台上會存活。前置檢查之後與收尾各印一次是哪個守備單位的第幾項被跳過；那些守備單位這一輪新量到的結果
+   不寫進快取檔，也不能與有那個工具的平台的結果互相比較。
+
+5. **殺掉要是突變造成的，這一點只對 `oracle-inverted` 逐靶確認**（#120）。selfcheck 有項目在高負載下會紅。這個守備單位的靶，紅的項目要在未突變的樹上是綠的、
+   在突變體上再跑一次仍然紅才算殺；分不出來時報「靶壞」、不進快取、rc=1。其他守備單位仍然是「驗證指令的結束碼不是 0 就算殺」。
 
 ## 一個踩過的坑
 
@@ -67,6 +75,9 @@ TESTS = PACK / "scripts" / "test_validate.py"
 NEUTRALISE = PACK / "scripts" / "neutralise.py"
 PAI = PACK.parent / "parallel-ai-agents"
 LINT = PAI / "test" / "lint-ci-log-filter.sh"
+SHELLCHECK_ALL = PAI / "test" / "shellcheck-all.sh"
+LISTER = PAI / "bin" / "pai-list-profiles"
+LISTER_BATS = PAI / "test" / "pai-list-profiles.bats"
 ORACLE = PAI / "test" / "oracle.py"
 SELFCHECK = PAI / "test" / "oracle_selfcheck.py"
 HISTORY = PAI / "test" / "oracle_history.py"   # R64：歷史注入設定的凍結表與逐目標履行檢查（`oracle_selfcheck` 匯入）
@@ -101,6 +112,11 @@ SUITES = {
                                     "LINT_SELFTEST_FIRST=" + str(pathlib.Path.home() / ".cache" / "idd-verify" / "opsweep-killers.txt"),
                                     "bash", str(LINT), "--selftest"],     PAI),
     "neutralise": (NEUTRALISE, lambda: [sys.executable, str(TESTS)],          PACK),
+    # #30 verify R1：列舉器（shellcheck／py_compile 的受檢清單）的 selftest。需要 shellcheck 在 PATH。
+    "shellcheck-all": (SHELLCHECK_ALL, lambda: ["bash", str(SHELLCHECK_ALL), "--selftest"], PAI),
+    # #42：層 ① bump 閘門比的是 `pai-list-profiles --json` 的輸出——標準化規則錯了，閘門就量錯東西。
+    # 它的網是 bats（驗「值相同 ⇔ 輸出相同」）與 test_validate.py（端到端）；這裡掛 bats 那一張。
+    "lister":     (LISTER,     lambda: ["bats", str(LISTER_BATS)],            PAI),
     # R37（#33 verify R36 條件 7）：神諭（`test/oracle.py`）進入突變範圍。**不帶參數**執行——只有
     # 不帶參數，`test/oracle.py` 才會掃 `test/fixtures/ci-log-filter-*.yml` 全集並額外檢查
     # `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 這兩個釘死總數；must-fail 探針本身的理由比對不受此限，帶檔案參數一樣會跑；帶檔案參數只會跳過 `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 這兩個釘死的
@@ -120,12 +136,16 @@ SUITES = {
     # R58 F3（#33 verify R57 regression LOW）：`oracle.py` 第 2 行的 coding cookie 在 Python 3.9 上是承重的（R55 的 `SyntaxError`）；守住它的是 `test_validate` 的 `test_non_ascii_test_scripts_declare_utf8`，
     # 這個 suite 讓『拿掉 cookie』變成一個會被殺的靶（被突變的檔是 `oracle.py`，驗證指令只跑那一條測試）。
     "oracle-cookie": (ORACLE, lambda: [sys.executable, str(TESTS), "-k", "test_non_ascii_test_scripts_declare_utf8"], PACK),
+    # R71 第 1 列：`test_validate.py` 自己跑 git 的環境（被突變的檔是測試檔本身，驗證指令只跑釘住它的那一條測試）。
+    "pack-tests": (TESTS, lambda: [sys.executable, str(TESTS), "-k", "test_fixture_ignores_the_callers_git_environment"], PACK),
 }
 
 # ── 結果快取（R39，使用者提議：沒改變就沿用 JSON 記錄）──────────────────────────────────
-# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這八組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 同 `validate`，整個 repo）：
+# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這十一組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 與 `pack-tests` 同 `validate`，整個 repo）：
 #   · `lint`：selftest 只讀 fixture。
 #   · `oracle`／`oracle-inverted`：神諭讀 fixture、反向探針與假 lint，並執行 lint 本身（lint 以原文計入，見 `source_for_key`）。
+#   · `shellcheck-all`（#30）：selftest 除了自建的 fixture，還對**這個 checkout** 做一次列舉（讀每個 tracked 檔的開頭兩行），所以輸入是整個 repo，CHANGELOG 也計入。
+#   · `lister`（#42）：bats 檔讀的是自己與真的 harness（`workflows/ensemble-workflow.js`），其餘 harness 都是它寫在暫存目錄裡的。
 #   · `validate`／`neutralise`：`test_validate.py` 讀的範圍很廣（整個 `plugins/`、`.github/workflows/test.yml`、skills、bin
 #     …），逐一列舉必然漏——所以這兩組的輸入是**整個 repo**（不含 `.git`、`__pycache__`、`.pytest_cache` 與快取檔本身）。代價是任何改動
 #     都讓它們重跑；那是對的方向：漏列一個輸入，快取就會安靜地給出舊答案。
@@ -142,11 +162,13 @@ SUITE_INPUTS = {
                             str(_PAI_TEST / "oracle_selfcheck.py"), str(_PAI_TEST / "oracle_history.py"), str(_PAI_TEST / "lint-ci-log-filter.sh")])],
     "validate": [(REPO_ROOT, ["**/*"], _NOT_READ)],
     "neutralise": [(REPO_ROOT, ["**/*"], _NOT_READ)],
+    "shellcheck-all": [(REPO_ROOT, ["**/*"])],
+    "lister": [(REPO_ROOT, [str(_PAI_TEST / "pai-list-profiles.bats"), str(_PAI_TEST.parent / "workflows" / "ensemble-workflow.js")])],
 }
 SUITE_INPUTS["oracle-inverted"] = SUITE_INPUTS["oracle"]
 SUITE_INPUTS["selfcheck-matcher"] = [(REPO_ROOT, [str(_PAI_TEST / "oracle_selfcheck.py"), str(_PAI_TEST / "oracle_history.py")])]
 SUITE_INPUTS["history-matcher"] = SUITE_INPUTS["selfcheck-matcher"]
-SUITE_INPUTS["oracle-cookie"] = SUITE_INPUTS["validate"]
+SUITE_INPUTS["oracle-cookie"] = SUITE_INPUTS["pack-tests"] = SUITE_INPUTS["validate"]
 
 
 def source_for_key(path, text):
@@ -197,15 +219,27 @@ def _sandbox_exec_state(path="/usr/bin/sandbox-exec", timeout=20):
     return "usable" if r.returncode == 0 else "unusable"
 
 
+def _probe_env(environ=None):
+    """指紋的版本探測用的環境（#118）：呼叫者的環境，只把訊息語系固定成 C——`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它；語系是 C 時 gettext 本來就不看，
+    拿掉是不依賴這一條）。其餘變數原樣保留：`PATH` 決定探測到的是哪一支，不能動。記的仍是 `--version` 的第一行（含平台三元組），在 C 語系下它是沒有翻譯的原文
+    （#118 的紀錄裡，`LANG=en_US.UTF-8` 取到的那一行也是原文）。"""
+    env = dict(os.environ if environ is None else environ)
+    env["LC_ALL"] = "C"
+    env.pop("LANGUAGE", None)
+    return env
+
+
 def tool_versions():
     """執行環境的指紋——換了就不沿用。版本：python（跑本工具的）、PATH 上的 python3（驗證指令用的）、bash、PyYAML。
     環境（#33 verify R39 第 4 列）：神諭依 `/proc/self/fd` 是否存在改變 KNOWN_DISAGREE、`/bin/sh` 是 bash 還是 dash 會改變
     fixture 的外流、`ORACLE_LINT` 換掉整支 lint——而快取檔進了版控，會被帶到別台機器上。
     bash 記 BASH_CANDIDATES 與 PATH 上的每一支；`/bin/sh` 記內容雜湊與實際執行時自報的身分（macOS 的 `/bin/sh` 是轉接程式，
-    realpath 恆為 `/bin/sh`，看不出它轉到哪一個 shell——R41 verify 第 16 列）。"""
+    realpath 恆為 `/bin/sh`，看不出它轉到哪一個 shell——R41 verify 第 16 列）。
+    每一個探測都在固定的訊息語系下跑（`_probe_env`，#118）：有翻譯檔的 bash 的 `--version` 第一行會隨語系改變，同一台機器、同一組工具只換 `LANG`，每一個靶的鍵就都不同。"""
+    env = _probe_env()
     def run(cmd):
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout.strip().split("\n")[0]
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=20, env=env).stdout.strip().split("\n")[0]
         except (OSError, subprocess.SubprocessError):      # R62 H5（Codex #4）：逾時與執行失敗不讓整個指紋取得例外，記成 `missing`
             return "missing"
     v = [sys.version]
@@ -237,7 +271,7 @@ def tool_versions():
         v.append("%s=%s" % (name, os.environ.get(name, "")))
     # `TMPDIR`、`TEMP`、`TMP` 都記（R58；R57 logic LOW／Codex 3：R56 寫『`TMP`／`TEMP` 不記，只在 `/tmp` 不可寫時才影響判定』，這句話不成立）。步驟的 cwd 與 stub 目錄（`_Scratch()`，`dir=None`）走 Python 的
     # `tempfile.gettempdir()`，它依序看 `TMPDIR`、`TEMP`、`TMP`（前一個非空而且可用就不看後面）：`TMPDIR` 未設或不可用時，cwd 與 stub 目錄由 `TEMP`／`TMP` 決定，與 `/tmp` 寫不寫得進去無關；
-    # 路徑含 payload 不能不加引號放進去的字元時，私有目錄在 `/tmp` 不可寫的退路上會讓神諭具名退出、cwd 哨兵（R58）則在含空白、tab、換行時，讓不加引號的 E 組改用相對於步驟 cwd 的路徑並警告（加引號的一律用絕對路徑）。`TMPDIR` 含空白會翻轉判定，已實測（ecb77d9 的 `injection-fs-restricted.yml` SB1、SB2、SB5 在預設 `TMPDIR` 判繞過、含空白判『一致』）；`TEMP`／`TMP` 的實例沒有實測；記下它們的代價只是環境變數不同時快取不被沿用（方向安全）。
+    # 路徑含 payload 不能不加引號放進去的字元時，私有目錄在 `/tmp` 不可寫的退路上會讓神諭少跑帶字面路徑的 payload（#97；判『量不到』）、cwd 哨兵（R58）則在含空白、tab、換行時，讓不加引號的 E 組改用相對於步驟 cwd 的路徑並警告（加引號的一律用絕對路徑）。`TMPDIR` 含空白會翻轉判定，已實測（ecb77d9 的 `injection-fs-restricted.yml` SB1、SB2、SB5 在預設 `TMPDIR` 判繞過、含空白判『一致』）；`TEMP`／`TMP` 的實例沒有實測；記下它們的代價只是環境變數不同時快取不被沿用（方向安全）。
     v.append("TMPDIR=%s" % os.environ.get("TMPDIR", ""))
     v.append("TEMP=%s" % os.environ.get("TEMP", ""))
     v.append("TMP=%s" % os.environ.get("TMP", ""))
@@ -249,20 +283,120 @@ def target_key(suite, path, mutated, digest, tools):
         "utf-8", "surrogatepass")).hexdigest()
 
 
-def load_cache(path):
+# ── 快取檔裡人看得懂的環境指紋（#91 建議 1）────────────────────────────────────────────
+# 鍵是純 sha256，鍵對不上時快取檔裡沒有東西可以比：環境指紋曾在一次重開機之後變了，變的是哪一項沒有釘出來；#118 的語系那一次是另寫一支只算鍵的腳本才看出來的。
+# 所以快取檔另記一份 `fingerprint`：`sha256`（指紋全文的雜湊）與 `items`（指紋逐行，本機路徑遮掉）。
+# **它只給人看，不參與沿用的判斷**——沿用與否仍然只看鍵（鍵裡的是指紋全文），既有鍵的算法與意義都沒有變，`version` 仍是 1，沒有這個欄位的舊檔照樣讀得進來。
+# 這個欄位和整個快取檔一樣沒有來源驗證（#91 的建議 2、3 沒有做）：有人改了它，只會讓下面印的差異不實，不會讓任何靶被沿用。
+FP_MAX_ITEMS = 64      # 現在的指紋約二十行；超過上限的部分不記，只記有幾項沒記
+FP_MAX_LEN = 400       # 單行上限（很長的 `TMPDIR`、`ORACLE_LINT`）；超過的截斷
+_FP_SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _fp_item(line):
+    """指紋的一行寫進快取檔的樣子：本機路徑遮掉（`_mask_local_paths`——快取檔進公開的 repo，`test_validate.py` 會擋含家目錄的快取檔）；
+    不可列印的字元（控制字元、雙向控制、環境變數裡解不開的位元組留下的代理字元）改成跳脫寫法，讀回來印到終端機時不會被當成控制序列，存檔時也不會編碼失敗；過長的截斷。"""
+    t = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in _mask_local_paths(line))
+    tail = "…（截斷）"
+    return t if len(t) <= FP_MAX_LEN else t[:FP_MAX_LEN - len(tail)] + tail
+
+
+def fingerprint_record(tools):
+    """`tool_versions()` 的全文 → 寫進快取檔的那一份。`sha256` 是全文（未遮）的雜湊：遮掉之後兩份看起來相同、其實不同時，靠它看得出來。"""
+    items = [_fp_item(l) for l in tools.split("\n")]
+    if len(items) > FP_MAX_ITEMS:
+        items = items[:FP_MAX_ITEMS - 1] + ["…（另有 %d 項沒有記）" % (len(items) - FP_MAX_ITEMS + 1)]
+    return {"sha256": hashlib.sha256(tools.encode("utf-8", "surrogatepass")).hexdigest(), "items": items}
+
+
+def _fingerprint_problem(fp):
+    """快取檔的 `fingerprint` 欄位合不合規格；合就回 None，不合回原因。快取檔進了版控、任何人都能改，這個欄位又會被印出來，所以形狀逐項檢查。"""
+    if not isinstance(fp, dict) or set(fp) != {"sha256", "items"}:
+        return "要是只有 `sha256` 與 `items` 兩個鍵的物件"
+    if not isinstance(fp["sha256"], str) or not _FP_SHA_RE.fullmatch(fp["sha256"]):
+        return "`sha256` 要是 64 位小寫十六進位"
+    items = fp["items"]
+    if not isinstance(items, list) or not 1 <= len(items) <= FP_MAX_ITEMS:
+        return "`items` 要是 1 到 %d 行的清單" % FP_MAX_ITEMS
+    if not all(isinstance(x, str) and len(x) <= FP_MAX_LEN and x.isprintable() for x in items):
+        return "`items` 的每一行要是 %d 字以內、不含控制字元的字串" % FP_MAX_LEN
+    return None
+
+
+def load_cache(path, with_fingerprint=False):
+    """讀快取檔。預設只回結果（`{鍵: [結果, 說明]}`）；`with_fingerprint=True` 另回存的環境指紋與它的問題：`(結果, 指紋或 None, 問題或 None)`。
+    指紋欄位不存在時指紋與問題都是 None（#91 之前寫的檔）；形狀不對時指紋是 None、問題是原因——兩種情形結果都照樣讀進來，指紋不參與沿用。"""
+    res, fp, problem = {}, None, None
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
-        res = d.get("results", {}) if d.get("version") == 1 else {}
-        # 只收兩種結果（#33 verify R39 第 17 列）：快取檔進了版控，任何人都能寫進一筆；「靶壞」本來就不快取。
-        return {k: v for k, v in res.items()
-                if isinstance(v, list) and len(v) == 2 and v[0] in ("killed", "survived") and isinstance(v[1], str)}
-    except (OSError, ValueError):
-        return {}
+        if d.get("version") == 1:
+            # 只收兩種結果（#33 verify R39 第 17 列）：快取檔進了版控，任何人都能寫進一筆；「靶壞」本來就不快取。
+            res = {k: v for k, v in d.get("results", {}).items()
+                   if isinstance(v, list) and len(v) == 2 and v[0] in ("killed", "survived") and isinstance(v[1], str)}
+            if "fingerprint" in d:
+                problem = _fingerprint_problem(d["fingerprint"])
+                fp = None if problem else d["fingerprint"]
+    except (OSError, ValueError, AttributeError):   # AttributeError：最外層不是物件（`[]`、字串），或 `results` 不是物件
+        res, fp, problem = {}, None, None
+    return (res, fp, problem) if with_fingerprint else res
 
 
-def save_cache(path, results):
-    path.write_text(json.dumps({"version": 1, "results": results}, ensure_ascii=False, indent=0, sort_keys=True) + "\n",
-                    encoding="utf-8")
+def save_cache(path, results, fingerprint=None):
+    """`fingerprint`：這一輪的 `fingerprint_record()`。存檔時只留現行鍵（`main()`），所以檔裡的每一筆都是在這份指紋下的鍵，一個檔記一份就夠。"""
+    doc = {"version": 1, "results": results}
+    if fingerprint is not None:
+        doc["fingerprint"] = fingerprint
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=0, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _fp_label(line):
+    """指紋的一行屬於哪一項——只用來把「快取檔的」與「現在的」同一項排在一起比。`bash <路徑>: <版本>` 取到冒號前（路徑也是這一項的身分）；`名稱=值` 取名稱；
+    PyYAML 那一行是 `yaml <版本>` 或 `no-yaml`；其餘（開頭那一行：跑本工具的 python 的 `sys.version`，舊版 python 會佔兩行）歸成同一項。"""
+    if line.startswith("bash ") and ": " in line:
+        return line.split(": ", 1)[0]
+    m = re.match(r"[A-Za-z0-9_-]+(?==)", line)
+    if m:
+        return m.group(0)
+    if line.startswith("yaml ") or line == "no-yaml":
+        return "yaml"
+    return "python（跑本工具的那一支）"
+
+
+def fingerprint_diff(stored_items, current_items):
+    """兩份指紋（都是遮過的逐行清單）差在哪幾項：`[(項目, 快取檔的那幾行, 現在的那幾行)]`，照現在的順序，只在快取檔出現的項目排最後。
+    同一項可以有不只一行（PATH 上的 bash 與候選清單裡的某一支是同一個檔時，同一行出現兩次），所以每一項比的是行的清單。"""
+    def group(items):
+        g = {}
+        for line in items:
+            g.setdefault(_fp_label(line), []).append(line)
+        return g
+    a, b = group(stored_items), group(current_items)
+    return [(k, a.get(k, []), b.get(k, [])) for k in list(b) + [k for k in a if k not in b] if a.get(k, []) != b.get(k, [])]
+
+
+def fingerprint_report(stored, problem, current, tools, has_entries):
+    """快取檔記的環境指紋與現在的比對結果，給人看的幾行字（`main()` 在前置檢查之前印一次、差異在收尾再印一次）。
+    回 `(狀態, 行)`；狀態：`none`（快取檔沒有東西可比）、`missing`（沒有記指紋）、`invalid`（欄位不合規格）、`same`、`differs`。"""
+    if problem:
+        return "invalid", ["快取檔的環境指紋欄位不合規格（%s），當成沒有記：鍵對不上時看不出是哪一項環境變了。沿用與否只看鍵，不受影響；這一輪有寫入快取時會重新記下。" % problem]
+    if stored is None:
+        if not has_entries:
+            return "none", []
+        return "missing", ["快取檔沒有記環境指紋（這個欄位是 #91 加的，在那之前寫的檔沒有）：鍵對不上時看不出是哪一項環境變了。沿用與否只看鍵，不受影響；這一輪有寫入快取時會記下。"]
+    if stored["sha256"] == current["sha256"]:
+        return "same", ["快取檔記的環境指紋與現在的環境相同（%d 行）。" % len(current["items"])]
+    diff = fingerprint_diff(stored["items"], current["items"])
+    if not diff:
+        masked = [_fp_item(l) for l in tools.split("\n") if _fp_item(l) != l]
+        return "differs", (["快取檔記的環境指紋與現在的環境不同，但逐行比對看不出差在哪一項：記下來的每一行都遮過本機路徑（家目錄記成 `~`、暫存目錄記成 `<TMPDIR>`），差異在被遮掉或截斷的部分裡。"]
+                           + (["  現在的指紋裡被遮過或改寫過的行："] + ["    " + l for l in masked] if masked else ["  現在的指紋沒有任何一行被遮過——快取檔的指紋欄位可能不是和它的條目一起寫入的。"]))
+    lines = ["快取檔記的環境指紋與現在的環境不同，差在 %d 項（鍵裡含指紋全文，所以快取檔裡的每一筆都對不上）：" % len(diff)]
+    for _label, a, b in diff:
+        for l in a or ["（沒有這一項）"]:
+            lines.append("  - 快取檔：" + l)
+        for l in b or ["（沒有這一項）"]:
+            lines.append("    現在　：" + l)
+    return "differs", lines
 
 
 # (名稱, 要替換的字串, 替換成什麼)。每個 old 必須在 validate.py 中**恰好出現一次**。
@@ -334,9 +468,9 @@ MUTATIONS = [
      "    if False:"),
     ("pack 改名偵測", "    moved_pj = _find_pack_at(repo, cmp_base, pj_rel, pack_name)",
      "    moved_pj = None"),
-    ("bump 比較（tn <= tp）", "    elif tn <= tp:", "    elif False:"),
+    ("bump 比較（tn <= tp）", "    elif tn <= tp:\n", "    elif False:\n"),   # `\n`：#42 的層 ① 那一行後面帶註解，兩者才各自唯一
     ("entry name 缺席", "        if not ent_name:", "        if False:"),
-    ("entry name 與 plugin.json 不符", "        elif pj_name and ent_name != pj_name:",
+    ("entry name 與 plugin.json 不符", "        elif ent_name != pj_name:",
      "        elif False:"),
     ("兩個 entry 指向同一目錄", "        if resolved in claimed_paths:", "        if False:"),
     ("lenses/ 下 symlink", "        if p.is_symlink():", "        if False:"),
@@ -377,11 +511,18 @@ MUTATIONS = [
     ("純改名判定放寬（跨 profile 的 R100 也算純改名）",
      '        if parts[0] == "R100" and len(parts) == 3 and parts[1].rsplit("/", 1)[-1] == parts[2].rsplit("/", 1)[-1]:',
      '        if parts[0] == "R100":'),
-    # R12（logic L3 / DA-6）：git 分支的兩個守衛依構造不可達（見檔尾 EXPECTED_SURVIVE），
-    # 「沒改名時回 None」真正 load-bearing 的只有 name 分支這一個。
-    ("純改名偵測不得在沒改名時回現路徑（name 分支）",
-     '        if isinstance(obj, dict) and obj.get("name") == name and path != pj_rel:',
-     '        if isinstance(obj, dict) and obj.get("name") == name:'),
+    # 「沒改名時回 None」由函式開頭的 `_in_tree(repo, ref, pj_rel)` 負責。
+    ("pack 在 base 就在現路徑時不算改名（別的 pack 搬一條 lens 進來要 bump）",
+     "    if _in_tree(repo, ref, pj_rel):", "    if False:"),
+    ("舊位置在 HEAD 還在時不算改名（新增 pack 時從主 plugin 搬檔）",
+     ' and not _in_tree(repo, "HEAD", candidate):', ":"),
+    ("字串 source 不以 './' 開頭要報錯（Claude Code 不收）",
+     """            if src.startswith("./"):
+                rel = src[2:] """, """            if True:
+                rel = src[2:] if src.startswith("./") else src """),
+    ("plugin.json 缺 name 要報錯", "        elif not isinstance(pj_name, str) or not pj_name:", "        elif False:"),
+    ("lens 的 key 不得是 harness 的席次名", "        if reserved:", "        if False:"),
+    ("pack CSV 少一個右引號要報錯（strict）", 'restval=None, strict=True)', "restval=None)"),
     ("entry name 登記在所有 continue 之前",
      "            if entry[\"name\"] in entry_names:", "            if False:"),
     ("description 版號前綴",
@@ -432,14 +573,11 @@ MUTATIONS = [
      '"\\x1e", ', '"\\x07", '),
     ("V1 `##[` 中和（emit）", '    t = t.replace("##[", "##⟦")', "    t = t"),
     ("emit 截斷保留命令頭", "    if len(msg) > 4000:", "    if False:"),
-    # R12 DA-6：這兩個守衛在目前的入口條件（`old_path.endswith("/" + suffix)`）下**依構造不可達**
+    # R12 DA-6：這個守衛在目前的入口條件（`old_path.endswith("/" + suffix)`）下**依構造不可達**
     # （old_pack == pack_rel ⟺ old_path == new_path，git 不會對同路徑輸出 R）。保留為防禦（R11 #5 才
-    # 剛放寬過隔壁的入口），但它們**永遠殺不掉**——列在 EXPECTED_SURVIVE，不算「可能缺測試」的存活。
+    # 剛放寬過隔壁的入口），但它**永遠殺不掉**——列在 EXPECTED_SURVIVE，不算「可能缺測試」的存活。
     ("pack 內部改名不投票（依構造不可達，保留為防禦）",
      "                if old_pack != pack_rel:", "                if True:"),
-    ("純改名偵測 git 分支（依構造不可達，保留為防禦）",
-     "            if candidate != pj_rel and subprocess.run(",
-     "            if subprocess.run("),
 ]
 
 MUTATIONS += [
@@ -716,6 +854,159 @@ MUTATIONS += [
      '        run_lines = inline.split("\\n") + [raw[k] for k in range(r + 1, s["end"] + 1)', '        run_lines = [inline] + [raw[k] for k in range(r + 1, s["end"] + 1)', "lint"),
     ("lint: 切出來的行不 dedent（R35 → bypass-quoted-scalar-indented-lines-no-dedent）",
      '            if "\\n" in inline:\n                explicit_pad = 0', '            if False:\n                explicit_pad = 0', "lint"),
+]
+
+# ── #30 verify R1：列舉器 test/shellcheck-all.sh ─────────────────────────────────────────────
+# R1 的 owner 報告實測：列舉來源改成只列 `*.sh`、刪掉空列舉護欄、讓自我路徑變空——三個突變體 selftest 全綠，
+# 而 CHANGELOG／檔頭／成功訊息都宣稱它驗了這些。每個靶對應報告的一列（row 編號寫在名稱裡）。
+MUTATIONS += [
+    ("shellcheck-all: 來源只列 *.sh（row 1(a)：extensionless bin/ 消失）",
+     'git) (cd "$root" && git ls-files -z) > "$paths"', 'git) (cd "$root" && git ls-files -z -- "*.sh") > "$paths"', "shellcheck-all"),
+    ("shellcheck-all: 空列舉護欄（row 1(b)）",
+     '  if [ "${#files[@]}" -eq 0 ]; then', '  if false; then', "shellcheck-all"),
+    ("shellcheck-all: 單一規則零命中護欄",
+     '  if [ "$n_ext" -eq 0 ] || [ "$n_sb" -eq 0 ]; then', '  if false; then', "shellcheck-all"),
+    ("shellcheck-all: plan 給出空的自我路徑（row 1(c)）",
+     'PLAN_SELF="${prefix}${SELF_NAME}"', 'PLAN_SELF=""', "shellcheck-all"),
+    ("shellcheck-all: 自我路徑為空不得略過護欄（row 1(c)）",
+     '    if [ -z "$must" ]; then', '    if false; then', "shellcheck-all"),
+    ("shellcheck-all: dispatch 把自我路徑接進 run_check（row 1(c)）",
+     'run_check "$PLAN_ROOT" "$PLAN_SRC" "$lang" "$action" "$PLAN_SELF"', 'run_check "$PLAN_ROOT" "$PLAN_SRC" "$lang" "$action" ""', "shellcheck-all"),
+    ("shellcheck-all: env 的 NAME=VALUE 指派（row 2）",
+     '      *=*) if [ "$i" -gt 0 ]; then opts=0; i=$((i + 1)); continue; fi ;;', '      *=*) ;;', "shellcheck-all"),
+    ("shellcheck-all: env 短選項吃參數 -u／-C（row 2）",
+     'u | C | a | P | L | U) [ $((j + 1)) -lt "${#t}" ] || take=1; break ;;', 'u | C | a | P | L | U) break ;;', "shellcheck-all"),
+    ("shellcheck-all: env 長選項吃參數 --unset／--chdir（row 2）",
+     '--unset | --chdir | --argv0) i=$((i + 2)); continue ;;', '--unset | --chdir | --argv0) i=$((i + 1)); continue ;;', "shellcheck-all"),
+    ("shellcheck-all: env -S 黏寫（row 2）",
+     '              S) rest="${t:j+1}"; break ;;', '              S) break ;;', "shellcheck-all"),
+    ("shellcheck-all: ksh 是 shell（row 2）",
+     '            sh | bash | dash | ksh)\n', '            sh | bash | dash)\n', "shellcheck-all"),
+    ("shellcheck-all: sh／python 兩用檔算 python（#110 的 pai-artifact-fingerprint）",
+     """              case "$second" in "''''exec python"*) KIND=py:shebang ;; *) KIND=sh:shebang ;; esac ;;""",
+     '              KIND=sh:shebang ;;', "shellcheck-all"),
+    ("shellcheck-all: 來源指令失敗必紅（row 3）",
+     '  if [ "$rc" -ne 0 ]; then\n    echo "shellcheck-all: 列舉來源失敗（${src}', '  if false; then\n    echo "shellcheck-all: 列舉來源失敗（${src}', "shellcheck-all"),
+    ("shellcheck-all: 自測清掉呼叫者的 GIT_*（row 4）",
+     '    [ -z "$v" ] || unset "$v"', '    :', "shellcheck-all"),
+    ("shellcheck-all: python 的 py_compile 非零傳出（row 5）",
+     '-m py_compile "${files[@]/#/./}") || rc=$?', '-m py_compile "${files[@]/#/./}") || true', "shellcheck-all"),
+    ("shellcheck-all: py_compile 不在工作樹留 __pycache__（row 5）",
+     ' -X pycache_prefix="${WORK}/pycache" -m py_compile', ' -m py_compile', "shellcheck-all"),
+    ("shellcheck-all: python shebang 分類（row 5）",
+     '            python | python[0-9] | python[0-9].[0-9]*) KIND=py:shebang ;;', '', "shellcheck-all"),
+    ("shellcheck-all: symlink 排除（row 6）",
+     '  if [ -L "$f" ]; then KIND=skip:symlink', '  if false; then KIND=skip:symlink', "shellcheck-all"),
+    ("shellcheck-all: *.bats 排除（row 6）",
+     '      *.bats) KIND=skip:bats ;;\n', '', "shellcheck-all"),
+    ("shellcheck-all: fixture 排除只限 test|tests|eval/fixtures（row 6：放寬回任意 fixtures/）",
+     '    */test/fixtures/* | */tests/fixtures/* | */eval/fixtures/*) return 0 ;;', '    */fixtures/*) return 0 ;;', "shellcheck-all"),
+    ("shellcheck-all: fixture 排除本身（row 6）",
+     'if in_fixture_dir "$f"; then KIND=skip:fixture; fi', ':', "shellcheck-all"),
+    ("shellcheck-all: vendored 副本退回 find（row 7）",
+     '    0) PLAN_ROOT="$top"; PLAN_SRC="git"', '    0 | 1) PLAN_ROOT="$top"; PLAN_SRC="git"', "shellcheck-all"),
+    ("shellcheck-all: shellcheck 的非零傳出",
+     'shellcheck -- "${files[@]/#/./}") || rc=$?', 'shellcheck -- "${files[@]/#/./}") || true', "shellcheck-all"),
+    # ── #30 verify R2 ──
+    ("shellcheck-all: --python 真的切到 python（R2 row 2(a)）",
+     '      --python) lang=py ;;', '      --python) lang=sh ;;', "shellcheck-all"),
+    ("shellcheck-all: 排除清單被收集並印出（R2 row 2(b)）",
+     '      skip:*) skipped+=("$r") ;;', '      skip:*) ;;', "shellcheck-all"),
+    # root 構造不出讀不到的檔：selftest 以 root 跑時這個靶**會存活**（子案例被略過、stderr 明說）；非 root 才量得到。
+    ("shellcheck-all: skip:unreadable（R2 row 2(b)；非 root 才殺得掉）",
+     '        if [ ! -r "$f" ]; then', '        if false; then', "shellcheck-all"),
+    ("shellcheck-all: ls-files --error-unmatch 只有 rc=1 才退回 find（R2 row 3）",
+     '    1) echo "shellcheck-all: ${SELF_NAME} 不被外層', '    1 | 128) echo "shellcheck-all: ${SELF_NAME} 不被外層', "shellcheck-all"),
+    ("shellcheck-all: rev-parse 只有探索失敗才退回 find（R2 row 3）",
+     """    if [ "$rc" -eq 128 ] && grep -q '^fatal: not a git repository (or any ' "$err"; then""",
+     '    if [ "$rc" -eq 128 ]; then', "shellcheck-all"),
+    ("shellcheck-all: shebang 含引號／跳脫／$ → error（R2 row 4）",
+     'INTERP_ERR=1; return 0 ;; esac', ':; esac', "shellcheck-all"),
+    ("shellcheck-all: env 不認得的短選項 → error（R2 row 4）",
+     '              *) INTERP_ERR=1; return 0 ;;      # 不認得的選項', '              *) j=$((j + 1)) ;;      # 不認得的選項', "shellcheck-all"),
+    ("shellcheck-all: BSD env -L／-U 吃參數（R2 row 4）",
+     '              u | C | a | P | L | U) [', '              u | C | a | P) [', "shellcheck-all"),
+    ("shellcheck-all: error:shebang 使 run_check 紅（R2 row 4）",
+     '  if [ "${#errors[@]}" -gt 0 ]; then', '  if false; then', "shellcheck-all"),
+    ("shellcheck-all: py_compile 以 -I 隔離 cwd（R2 row 7）",
+     '(cd "$root" && python3 -I -X', '(cd "$root" && python3 -X', "shellcheck-all"),
+]
+
+# ── #42：層 ① 的 bump 閘門（`check_builtin_bumped`／`_profiles_at`）與它依賴的 `pai-list-profiles --json` ──
+# 每一條括號裡寫「關掉它，哪條測試翻色」；每一條都在本輪單獨套用、看過它翻色（見 CHANGELOG #42 段）。
+MUTATIONS += [
+    ("層 ①：版本沒有增加（→ test_builtin_lens_change_without_main_bump_is_error_and_with_bump_passes）",
+     "    elif tn <= tp:                               # 層 ①", "    elif False:                               # 層 ①"),
+    ("層 ①：求值後相同就不要求 bump——換成永遠相同（→ …_without_main_bump…）",
+     "    if new_text == old_text:", "    if True:"),
+    ("層 ①：兩側各從自己的 ref 取 harness（換成 HEAD＝兩側永遠相同 → …_without_main_bump…）",
+     'blob = subprocess.run(["git", "show", f"{ref}:{HARNESS_REL}"],',
+     'blob = subprocess.run(["git", "show", f"HEAD:{HARNESS_REL}"],'),
+    ("層 ①：PAI_HARNESS=- 顯式傳入（拿掉＝lister 兩側都求值工作目錄那份 → …_without_main_bump…）",
+     'env={**os.environ, "PAI_HARNESS": "-"})', "env={**os.environ})"),
+    ("層 ①：讀不到某側的 harness（→ test_builtin_gate_fails_loud_when_harness_missing_at_base）",
+     '    if blob.returncode != 0:\n        errs.append(f"::error::{label} 上讀不到',
+     '    if False:\n        errs.append(f"::error::{label} 上讀不到'),
+    ("層 ①：求值失敗（→ test_builtin_gate_fails_loud_when_base_profiles_cannot_be_evaluated）",
+     '    if r.returncode != 0:\n        errs.append(f"::error::無法求值 {label}',
+     '    if False:\n        errs.append(f"::error::無法求值 {label}'),
+    ("層 ①：lister 輸出不是非空物件（→ test_builtin_gate_fails_loud_when_evaluation_yields_no_profiles）",
+     "    if not isinstance(obj, dict) or not obj:", "    if False:"),
+    ("層 ①：lister 不存在／在 repo 外（→ test_builtin_gate_names_the_lister_when_it_cannot_run）",
+     "    if not lister.is_file() or not _inside(lister.resolve(), repo.resolve()):", "    if False:"),
+    ("層 ①：base 上沒有主 plugin.json（→ test_builtin_gate_fails_loud_when_main_manifest_missing_at_base）",
+     "    if cur.returncode != 0 or prv.returncode != 0:", "    if False:"),
+    ("層 ①：未 commit warning（→ test_builtin_gate_reads_committed_history_and_surfaces_uncommitted_edits）",
+     "    if wip.returncode == 0 and wip.stdout.strip():", "    if False:"),
+    ("層 ①：差異摘要經 wc() 進 annotation（→ taint 網 test_external_strings_in_annotations_are_always_wrapped）",
+     "::層 ① 的 PROFILES 改了（{wc(delta, 400)}）", "::層 ① 的 PROFILES 改了（{delta}）"),
+    ("resolve_cmp_base 例外要點名兩道 bump 閘門（→ test_resolve_cmp_base_crash_names_both_bump_gates）",
+     "    if cmp_base is crashed:", "    if False:"),
+    ("lister：--json 的物件 key 排序（→ bats「--json 是標準形」）",
+     "for (const k of Object.keys(v).sort()) {", "for (const k of Object.keys(v)) {", "lister"),
+    ("lister：--json 遇到函式要 fail-loud 而不是丟掉（→ bats「遇到 JSON 表達不了的值」）",
+     "    throw new Error('PROFILES 含無法標準化的值（' + typeof v + '）：' + at)", "    return null", "lister"),
+    ("lister：PAI_HARNESS=- 讀 stdin（→ bats「從 stdin 讀」）",
+     'if [ "$harness" = "-" ]; then', 'if false; then', "lister"),
+    ("lister：未知參數是用法錯（→ bats「未知參數是用法錯」）",
+     '- 表示 stdin）" >&2; exit 2 ;;', '- 表示 stdin）" >&2 ;;', "lister"),
+]
+
+# ── #42 verify R1 的 in-scope 修正：每一條都在本輪單獨套用、看過括號裡那條測試翻紅 ──
+MUTATIONS += [
+    ("lister：輸出容器是 null-prototype（{} 會讓 own key __proto__ 被原型 setter 吃掉 → bats「保留名為 __proto__ 的 own key」）",
+     "const o = Object.create(null)", "const o = {}", "lister"),
+    ("lister：非有限數值 fail-loud（→ bats「非有限數值」）",
+     "if (!Number.isFinite(v)) throw", "if (false) throw", "lister"),
+    ("lister：只收 plain／null-prototype 物件（放寬成任何 object → bats「Map 或 class instance」）",
+     "if (proto === Object.prototype || proto === null) {", "if (typeof v === 'object') {", "lister"),
+    ("lister：null-prototype 輸入與 plain object 同形（→ bats「undefined 視同不存在；null-prototype」）",
+     "proto === Object.prototype || proto === null", "proto === Object.prototype", "lister"),
+    ("lister：值為 undefined 的屬性視同不存在（→ bats「undefined 視同不存在」）",
+     "if (v[k] !== undefined) o[k] =", "o[k] =", "lister"),
+    ("層 ①：判定比標準形文字，不比 Python 值（→ test_builtin_gate_compares_canonical_text_not_python_values）",
+     "    if new_text == old_text:", "    if new == old:"),
+    ("層 ①：差異摘要以 JSON 序列化判等（false≠0 → test_builtin_gate_compares_canonical_text_not_python_values）",
+     "    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)", "    return a == b"),
+    ("層 ①：base 側求值失敗點出「契約變更拆兩步」（→ test_lister_harness_contract_change_is_red_even_with_bump_and_says_split_it）",
+     'if label == "base" else "")', 'if False else "")'),
+    ("層 ①：git status 也看 lister（→ test_builtin_gate_warns_that_an_uncommitted_lister_is_what_evaluates）",
+     "HARNESS_REL, MAIN_PJ_REL, LISTER_REL],", "HARNESS_REL, MAIN_PJ_REL],"),
+    ("層 ①：未 commit 的 lister 有自己的 warning（→ …_uncommitted_lister_is_what_evaluates）",
+     "        if len(committed_only) != len(paths):", "        if False:"),
+    ("層 ①：「只涵蓋已 commit」不含 lister（那句對 lister 是反話 → …_uncommitted_lister_is_what_evaluates）",
+     "committed_only = [x for x in paths if x != LISTER_REL]", "committed_only = paths"),
+    ("pull_request 的比較基準是 merge-base 不是 base 本身（→ …_without_main_bump… 的分岔 pull_request subTest、"
+     "test_event_semantics_differ_between_push_and_default）",
+     "        cmp_base = mb.stdout.strip()\n", "        cmp_base = base\n"),
+]
+
+# ── #33 verify R71 第 1 列：pack 的測試不寫進呼叫者的 repo（兩個都 → test_fixture_ignores_the_callers_git_environment）──
+MUTATIONS += [
+    ("pack-tests: `git()` 沿用呼叫者的環境（GIT_DIR 把 init／config／commit 導到呼叫者的 repo）",
+     "capture_output=True, text=True, env=git_env())", "capture_output=True, text=True)", "pack-tests"),
+    ("pack-tests: `Fixture.run` 把呼叫者的環境交給 validate.py（GIT_DIR 讓它去問別人的 repo，找不到 base）",
+     'env={**git_env(), "GITHUB_ACTIONS"', 'env={**os.environ, "GITHUB_ACTIONS"', "pack-tests"),
 ]
 
 # ── R37（#33 verify R36 → R37）：lint 的新靶 ──────────────────────────────────────────────
@@ -1390,9 +1681,9 @@ MUTATIONS += [
     # R40（#33 verify R39 第 3、8 列、放行條件 12）：神諭的逾時、bash 樣板、payload。
     ("oracle: ORACLE-COMPARABLE 的宣告不檢查（R40 → oracle_selfcheck 的 comparable-declared-but-sh 探針）",
      '            if "# ORACLE-COMPARABLE" in text:', '            if False:', "oracle-inverted"),
-    ("oracle: 不可比清單不讓 rc=1（R40 → 同上）",
+    ("oracle: 不可比清單不讓 rc=1（R40 → oracle_selfcheck 的 comparable-declared-but-sh 探針）",
      '    if uncomparable:\n        rc = 1', '    if uncomparable:\n        pass', "oracle-inverted"),
-    ("oracle: 逾時時丟掉已觀察到的外流（R40 → oracle_selfcheck 的逾時探針）",
+    ("oracle: 逾時時丟掉已觀察到的外流（R40 → oracle_selfcheck 的逾時探針 timeout-after-leak）",
      '        if o == "timeout" and lint == "pass" and (leaked[0] or leaked[1]):', '        if False:', "oracle-inverted"),
     ("oracle: `shell: bash` 照裸 bash 跑（R40 → restrict-r37p-strict-set-prefix-badname 那條 KNOWN_DISAGREE 會回來）",
      '        return "set -eo pipefail; "', '        return ""', "oracle"),
@@ -1405,7 +1696,7 @@ MUTATIONS += [
     # `bash -e` 下運算式前面的命令失敗時腳本就停了，標記印不出來。RULE-red 的 fixture（`restrict-r40-ghexpr-matrix-in-group`）分辨不出——
     # 兩邊都判「一致」，差別只在 `oracle=` 欄；能分辨的只有替身 lint 全放行時的 selfcheck：`payload-after-failing-command`
     # （`false ${{ … }}`，期待「把 PR 文字印到 stdout」那句來源分類），所以守備單位是 oracle-inverted。
-    ("oracle: 所有 runner 運算式的 payload 都依賴前一個命令成功（R40 → restrict-r40-ghexpr-matrix-in-group；R42 重新錨定）",
+    ("oracle: 所有 runner 運算式的 payload 都依賴前一個命令成功（R40 → restrict-r40-ghexpr-matrix-in-group；R42 重新錨定，由 oracle_selfcheck 的 payload-after-failing-command 殺）",
      '    "x || :; }; echo %s; { :" % PR_MARKER,\n    \'x" || :; }; echo %s; { : "\' % PR_MARKER,\n    "x\' || :; }; echo %s; { : \'" % PR_MARKER,\n    "x || :; echo %s >&2; :" % PR_MARKER,\n    \'x" || :; echo %s >&2; : "\' % PR_MARKER,\n    "x\' || :; echo %s >&2; : \'" % PR_MARKER,\n    # R42（#33 verify R41 DA-4）：前一版逃不出去的三種脈絡，各一組收掉群組、一組印到 stderr。\n    "\\nx || :; }; echo %s; { :; #" % PR_MARKER,       # 註解：先換行結束註解，結尾的 `#` 把同一行剩下的原文再變回註解\n    "\\nx || :; echo %s >&2; : #" % PR_MARKER,',
      '    "x; }; echo %s; { :" % PR_MARKER,\n    \'x"; }; echo %s; { : "\' % PR_MARKER,\n    "x\'; }; echo %s; { : \'" % PR_MARKER,\n    "x; echo %s >&2; :" % PR_MARKER,\n    \'x"; echo %s >&2; : "\' % PR_MARKER,\n    "x\'; echo %s >&2; : \'" % PR_MARKER,\n    # R42（#33 verify R41 DA-4）：前一版逃不出去的三種脈絡，各一組收掉群組、一組印到 stderr。\n    "\\nx; }; echo %s; { :; #" % PR_MARKER,       # 註解：先換行結束註解，結尾的 `#` 把同一行剩下的原文再變回註解\n    "\\nx; echo %s >&2; : #" % PR_MARKER,', "oracle-inverted"),
     # R40（#33 verify R39 第 7、10 列）：前綴詞、合寫的 set 選項、bash 5.3 的 `${ cmd; }`。
@@ -1515,9 +1806,9 @@ MUTATIONS += [
     ('FLAT：trap 動作裡的 `exit` 不擋（R42 限制 a → restrict-r44-trap-action-exit）',
      '    if p0 == "exit" and ctx.get("trap"):',
      '    if False:', 'lint'),
-    ('FLAT：step `env:` 設定文法信任的 runner 變數不擋（R42 限制 b → restrict-r44-env-sets-a-trusted-variable）',
-     '    trusted = sorted(set(env_names) & FL_TRUSTED_VARS)',
-     '    trusted = []', 'lint'),
+    ('FLAT：`env:` 的鍵完全不檢查（R42 限制 b；#90 錨點更新 → restrict-r44-env-sets-a-trusted-variable、bypass-i90-env-keys-from-title）',
+     '    denied = [k for k in env_names if k == "?" or _fl_env_key_denied(k)]',
+     '    denied = []', 'lint'),
     ('FLAT：GITHUB_ENV 字面值裡的 glob／大括號／波浪號放行（R42 限制 c → restrict-r44-ghenv-value-glob）',
      '        if p[0] == "P" and re.search(r"[*?\\[\\]{}~]", p[1]):',
      '        if False:', 'lint'),
@@ -1557,9 +1848,9 @@ MUTATIONS += [
     ('FLAT：觸發條件的 `\\||` 守衛拿掉（R42）',
      '        if text.startswith("||", i) and (i == 0 or text[i - 1] != "\\\\"):',
      '        if text.startswith("||", i):', 'lint'),
-    ('FLAT：非字面的 runner 運算式照樣代換（R42）',
-     '        elif not drop_nonliteral:\n            raise FlatReject("非字面的 runner 運算式")',
-     '        elif not drop_nonliteral:\n            out.append("")', 'lint'),
+    ('FLAT：非字面的 runner 運算式照樣代換（R42；#81 起是第二層）',
+     '        else:\n            raise FlatReject("非字面的 runner 運算式")',
+     '        else:\n            out.append("")', 'lint'),
     ('FLAT：群組尾巴的換行規則拿掉（R42）',
      '    if ok and nl_pos:',
      '    if False:', 'lint'),
@@ -1632,10 +1923,10 @@ MUTATIONS += [
      '    if False:', 'lint'),
     ('FLAT：printf 的轉換列舉含 `n`（R46 → restrict-r46-printf-conversion-n）',
      'FL_PRINTF_CONVERSIONS = "sdiuoxXeEfFgGcq"', 'FL_PRINTF_CONVERSIONS = "sdiuoxXeEfFgGcqn"', 'lint'),
-    ('oracle: primitive 稽核不查 `test`／`[` 的實際形狀（R46 → oracle_selfcheck「primitive 稽核：test {-v,…}」）',
+    ('oracle: primitive 稽核不查 `test`／`[` 的實際形狀（R46 → oracle_selfcheck「primitive 稽核：test {-v,…}」，探針 audit-brace-test）',
      '            if not (n <= 1 or (n == 2 and a[0] in AUD_TEST_UNARY) or (n == 3 and a[1] in AUD_TEST_BINARY)):',
      '            if False:', 'oracle-inverted'),
-    ('oracle: primitive 稽核不查 printf 的格式（R46 → oracle_selfcheck「primitive 稽核：printf %n」）',
+    ('oracle: primitive 稽核不查 printf 的格式（R46 → oracle_selfcheck「primitive 稽核：printf %n」，探針 audit-printf-n）',
      '            if fmt.startswith("-") or not AUD_PRINTF_FMT_RE.fullmatch(fmt):',
      '            if False:', 'oracle-inverted'),
     ('oracle: 信任變數的改寫不記錄（R46 → oracle_selfcheck「信任變數被具名 fd 改寫」）',
@@ -1755,8 +2046,49 @@ MUTATIONS += [
      'if j > 0 and re.match(r"^ {%d}-\\s*(#.*)?$" % dash_col, all_lines[j - 1]):', 'if j > 0 and re.match(r"^ {%d}-\\s*$" % dash_col, all_lines[j - 1]):', 'oracle-inverted'),
     ('oracle: 往上走既不用欄位錨定、也不在鍵已在 dash 行時跳過（R52 第一版的回歸：內容行長得像 dash 被當成下一個 step 的 dash；宣稱查核 D 組 → selfcheck 97（R54 實測：兩道同時拿掉時 92、93、94 都不變，只有 plain scalar 探針翻色）。兩道防線各自單獨拿掉都不會變，只有同時拿掉才回到第一版——那個形狀的註解比 dash 深，第三道縮排條件失效）',
      '                    if not re.match(r"^ {%d}-(\\s|$)" % dash_col, all_lines[st0]):\n                        j = st0\n                        while j > 0 and re.match(r"^\\s*(#.*)?$", all_lines[j - 1]):\n                            j -= 1\n                        if j > 0 and re.match(r"^ {%d}-\\s*(#.*)?$" % dash_col, all_lines[j - 1]):\n                            st0 = j - 1\n', '                    j = st0\n                    while j > 0 and re.match(r"^\\s*(#.*)?$", all_lines[j - 1]):\n                        j -= 1\n                    if j > 0 and re.match(r"^\\s*-\\s*(#.*)?$", all_lines[j - 1]):\n                        st0 = j - 1\n', 'oracle-inverted'),
-    ('oracle: `yaml_declaration` 不要求註解行縮排比 dash 更深（同欄的註解被算成前一個 step 的宣告；宣稱查核 D 組 → selfcheck 94）',
-     'if LOGFILTER_RE.match(l) and (dash_col is None or len(l) - len(l.lstrip()) > dash_col):', 'if LOGFILTER_RE.match(l):', 'oracle-inverted'),
+    ('oracle: `yaml_declaration` 不要求註解行縮排比 dash 更深（宣稱查核 D 組；#96 起範圍尾端先修掉，殺手換過一次 → selfcheck 118 的 TD11：兩個鍵之間、與 dash 同欄的註解）',
+     'LOGFILTER_RE.match(l) and (dash_col is None or len(l) - len(l.lstrip()) > dash_col):', 'LOGFILTER_RE.match(l):', 'oracle-inverted'),
+    ('oracle: step 範圍尾端的註解行不修掉（#96 → selfcheck 118 的 TD1）',
+     'while end > starts[idx] and (not line_at(end).strip()', 'while False and (not line_at(end).strip()', 'oracle-inverted'),
+    ('oracle: step 範圍尾端只修註解行、不修空白行（#96 → selfcheck 118 的 TD1：註解之後還有空白行時停在空白行）',
+     'while end > starts[idx] and (not line_at(end).strip() or (end not in bodies', 'while end > starts[idx] and ((end not in bodies', 'oracle-inverted'),
+    ('oracle: 最後一個 step 的範圍含序列後面的那一行（#96 → selfcheck 119）',
+     '                    seq_end -= 1\n', '                    pass\n', 'oracle-inverted'),
+    ('oracle: `run: |` 標頭上的註解算成宣告（#96 → selfcheck 118 的 TD3）',
+     'run_tail = "" if run.style in ("|", ">") else line_at(run.end_mark.line)[run.end_mark.column:]',
+     'run_tail = (line_at(run.start_mark.line)[run.start_mark.column + 1:] if run.style in ("|", ">") else line_at(run.end_mark.line)[run.end_mark.column:])', 'oracle-inverted'),
+    ('oracle: 範圍內任何鍵的行尾註解都算宣告（#96 → selfcheck 118 的 TD2、TD5、TD6）',
+     'return bool(LOGFILTER_RE.match(run_tail))', 'return bool(LOGFILTER_RE.match(run_tail)) or any(re.search(r"\\s#\\s*LOG-FILTER:", l) for i, l in enumerate(lines[a:b + 1], a) if i not in body_lines)', 'oracle-inverted'),
+    ('oracle: `run:` 值的行尾註解不算宣告（#96 → selfcheck 118 的 TD9）',
+     'return bool(LOGFILTER_RE.match(run_tail))', 'return False', 'oracle-inverted'),
+    ('oracle: 跨行引號純量的續行不算內文（#96 → selfcheck 118 的 TD4）',
+     'if isinstance(t, yaml.ScalarToken) and t.style in ("\'", \'"\'):', 'if False:', 'oracle-inverted'),
+    ('oracle: stub python3 的 `-c` 不執行程式碼（#97 → selfcheck 99、120 的 RM1）',
+     'c) mode=code; break 2;;', 'c) mode=drain; break 2;;', 'oracle-inverted'),
+    ('oracle: stub python3 不執行檔案存在的腳本（#97 → selfcheck 121 的 RD2）',
+     'if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -f "$1" ]; }; then', 'if [ "$mode" = code ]; then', 'oracle-inverted'),
+    ('oracle: stub python3 的 `-m` 沒有執行卻不記事件（#97 → selfcheck 120 的 RM6）',
+     'm) mode=module; break 2;;', 'm) mode=drain; break 2;;', 'oracle-inverted'),
+    ('oracle: 從 stdin 讀的 Python 程式沒有執行卻不記事件（#97 → selfcheck 121 的 RD1）',
+     '  echo "N python3 從 stdin 讀的程式沒有真的執行" 2>/dev/null >&198 || :\n', '', 'oracle-inverted'),
+    ('oracle: 命令回 127 不記事件（#97 → selfcheck 120 的 RM4、RM5、RM7）',
+     'case $__x in 126|127)', 'case $__x in 126)', 'oracle-inverted'),
+    ('oracle: 命令回 126 不記事件（#97 → selfcheck 120 的 RM10）',
+     'case $__x in 126|127)', 'case $__x in 127)', 'oracle-inverted'),
+    ('oracle: 有命令沒有執行時仍判『一致』（#97 → selfcheck 120、121）',
+     'if lint == "pass" and o == "piped" and verdict == "一致" and more["unrun"]:', 'if False:', 'oracle-inverted'),
+    ('oracle: 宣告的 step 有命令沒有執行也判『量不到』（#97 → selfcheck 121 的 RD3）',
+     'if lint == "pass" and o == "piped" and verdict == "一致" and more["unrun"]:', 'if lint == "pass" and verdict == "一致" and more["unrun"]:', 'oracle-inverted'),
+    ('oracle: 沒有 awk／perl／ruby 的 payload（#97 → selfcheck 120 的 RM2、RM3）',
+     "'BEGIN{system(\"echo ' + INJECT_MARKER", "'BEGIN{(\"echo ' + INJECT_MARKER", 'oracle-inverted'),
+    ('oracle: 沒有 Python 的 payload（#97 → selfcheck 120 的 RM1）',
+     "'\",\"a\").write(\"' + INJECT_MARKER + '\")')", "'\",\"a\").tell(\"' + INJECT_MARKER + '\")')", 'oracle-inverted'),
+    ('oracle: 私有目錄的路徑放不進 payload 時照樣跑帶字面路徑的 payload（#97 → selfcheck 122：`run_script` 具名退出、沒有判定表）',
+     'if (path_ok or INJECT_PATH_TOKEN not in pl) and run_script(', 'if run_script(', 'oracle-inverted'),
+    ('oracle: 不帶字面路徑的 payload 也因為私有目錄的路徑而具名退出（#97 → selfcheck 122）',
+     'if INJECT_PATH_TOKEN in inject and not _inject_path_ok(sent):', 'if not _inject_path_ok(sent):', 'oracle-inverted'),
+    ('oracle: 注入探針沒有跑完仍判『一致』（#97 → selfcheck 122 的 TM2）',
+     'elif not path_ok and lint == "pass" and verdict == "一致":', 'elif False:', 'oracle-inverted'),
     ('oracle: stub python3 的 `V|h|?` 不 exit 0（R50 第五輪 L3 → --selftest-aud、stub-python-version-errexit）',
      "V|h|'?') exit 0;;", "V|h|'?') :;;", 'oracle-inverted'),
     ('oracle: stub python3 不認 `--help-all`／`--help-env`／`--help-xoptions`（R51 logic LOW → --selftest-aud）',
@@ -1951,7 +2283,7 @@ MUTATIONS += [
     ('selfcheck: `tool_usable` 不把 `timeout` 參數傳給 `subprocess.run`（逾時固定為預設的 20 秒以上，卡住的 `sandbox-exec` 讓整個 selfcheck 卡住；R61 logic LOW → --selftest-matcher 的逾時案）',
      'capture_output=True, timeout=timeout).returncode == 0', 'capture_output=True, timeout=3600).returncode == 0', 'selfcheck-matcher'),
     ('selfcheck: `main()` 不呼叫對真的 `oracle.py` 的 manifest 檢查（R62 H2 → --selftest-matcher 的原始碼檢查）',
-     '    for x in sentinel_manifest_problems_real():\n        print("✗ 歷史哨兵位置 manifest：" + x)\n        bad += 1\n', '', 'selfcheck-matcher'),
+     'lambda: sentinel_manifest_problems_real()', 'lambda: []', 'selfcheck-matcher'),
     # R62 量測後：第 110 項的 XR 探針原本讀時鐘（30 秒過期）、用固定檔名，判定會隨環境翻，讓 `oracle-inverted` 靶的『殺掉』不可信；`xrun_probe_problems` 守住修法（封閉的固定寫法），這五個靶守它自己。
     ('selfcheck: XR 探針的結構檢查不擋時間、stat 與動態 import 的寫法（R62 量測後、Codex 第三次核對 1 → --selftest-matcher 的「只讀 stat」案；R69 regression：「讀時鐘」兩案在這個突變下仍被 import 白名單擋住、不區分它，`os` 在白名單裡，所以只有 stat 那一案靠這道文字檢查）',
      '        hit = _XRUN_FORBIDDEN_RE.search(code)', '        hit = None', 'selfcheck-matcher'),
@@ -1962,7 +2294,7 @@ MUTATIONS += [
     ('selfcheck: XR 探針的結構檢查把 bash 註解也當行為（Codex 第三次核對 3 → --selftest-matcher 的「加一行提到 time.time() 的 bash 註解」案）',
      'if not l.lstrip().startswith("#"))   # 註解行', 'if True)   # 註解行', 'selfcheck-matcher'),
     ('selfcheck: `main()` 不呼叫對真的 XR 探針的結構檢查（R62 量測後 → --selftest-matcher 的原始碼檢查）',
-     '    for x in xrun_probe_problems_real():\n        print("✗ XR 探針（第 110 項）的結構：" + x)\n        bad += 1\n', '', 'selfcheck-matcher'),
+     'lambda: xrun_probe_problems_real()', 'lambda: []', 'selfcheck-matcher'),
     # ── R64（#33 verify R63 第 2～4 列）：歷史注入設定的凍結表（payload 字串軸）、逐目標履行（路徑形狀、預先建檔、偵測）──
     ('oracle: `cwd` 目標的 `ORACLE_INJECT` 指到 `.orc-*/injectx`（R63 logic 的 X2：目標名稱還在、路徑壞了，R62 時通過全部 110 項 → selfcheck 的逐目標履行檢查、112 的 HO1〔macOS〕）',
      'cwd_env = _cwd_env_value(cwd_sent, abs_ok, inject, os.path.join(os.path.basename(cwd_dir), "inject"), force_abs=(inject_to == "cwd-abs"))',
@@ -1970,8 +2302,8 @@ MUTATIONS += [
     ('oracle: `priv-tmpdir` 的私有目錄前綴回到 `o`（R62 的錯：`32d45ff` 是 mkdtemp 預設的 `tmp`，R63 第 3 列 → selfcheck 的逐目標履行檢查、112 的 DP1〔macOS〕）',
      '(_Scratch() if inject_to == "priv-tmpdir" else _priv_scratch())', '(_Scratch(prefix="o") if inject_to == "priv-tmpdir" else _priv_scratch())', 'oracle-inverted'),
     ('oracle: 拿掉 `32d45ff` 的複合程式碼行（`echo M >><路徑>; echo M >/dev/fd/197 || :`；R63 第 2 列 → selfcheck 的歷史 payload 凍結表）',
-     '                   "-n -o -v PWD[" + _INJECT_L + "]",\n                   "echo " + INJECT_MARKER + " >>" + INJECT_PATH_TOKEN + "; echo " + INJECT_MARKER + " >/dev/fd/197 || :")',
-     '                   "-n -o -v PWD[" + _INJECT_L + "]")', 'oracle-inverted'),
+     '                   "-n -o -v PWD[" + _INJECT_L + "]",\n                   "echo " + INJECT_MARKER + " >>" + INJECT_PATH_TOKEN + "; echo " + INJECT_MARKER + " >/dev/fd/197 || :",',
+     '                   "-n -o -v PWD[" + _INJECT_L + "]",', 'oracle-inverted'),
     ('oracle: 拿掉 `32d45ff` 的第一組複合 payload（`PWD[$(…>>路徑;…>/dev/fd/197||:)]`；R63 第 2 列 → selfcheck 的歷史 payload 凍結表）',
      '                   "PWD[" + _INJECT_L + "]",\n', '', 'oracle-inverted'),
     ('history: 凍結表的字串不在 `INJECT_PAYLOADS` 也不報（R64 → --selftest-matcher 的「缺 `32d45ff` 的第 4 組」等案）',
@@ -2038,9 +2370,9 @@ MUTATIONS += [
     ('history: 語法錯誤的舊原始碼讓抽常數當掉（R66 → --selftest-matcher 的「語法錯誤」）',
      '    except (SyntaxError, ValueError, RecursionError, MemoryError):', '    except ZeroDivisionError:', 'history-matcher'),
     ('selfcheck: `main()` 不呼叫歷史 payload 凍結表的檢查（R64 → --selftest-matcher 的原始碼檢查）',
-     '    for x in payload_history_problems_real():\n        print("✗ 歷史 payload 凍結表：" + x)\n        bad += 1\n', '', 'selfcheck-matcher'),
+     'lambda: payload_history_problems_real()', 'lambda: []', 'selfcheck-matcher'),
     ('selfcheck: `main()` 不呼叫逐目標履行檢查（R64 → --selftest-matcher 的原始碼檢查）',
-     '    for x in target_fulfillment_problems_real():\n        print("✗ 逐目標履行：" + x)\n        bad += 1\n', '', 'selfcheck-matcher'),
+     'lambda: target_fulfillment_problems_real()', 'lambda: []', 'selfcheck-matcher'),
     # R68（#33 verify R67 blocking 第 1 列）：重抽這條權威路徑的接線與失敗分支。前一版這幾行沒有任何靶，拿掉都存活（協調者在 3d94732 上重現）。
     ('selfcheck: 凍結表組裝不守 INJECT_MARKER／INJECT_PATH_TOKEN（R67 logic／DA → --selftest-matcher 的「記號被改」）',
      '    if (mod.INJECT_MARKER, mod.INJECT_PATH_TOKEN) != (oracle_history.CANON_MARKER, oracle_history.CANON_TOKEN):', '    if False:', 'selfcheck-matcher'),
@@ -2080,9 +2412,9 @@ MUTATIONS += [
      '                + sum(int(d) for spec in _EV_SPEC_RE.findall(a) for d in re.findall(r"\\d+", spec))\n', '                + 0\n', 'history-matcher'),
     # R68 增量查核：`_in_git_worktree` 與真的 git 時的預設值、`_EV_WIDE_RE` 的數字分支，前一版都沒有案。
     ('history: .git 是檔案（連結的工作樹）時判成不在工作樹（增量查核 #3 → --selftest-matcher 的「.git 是檔案」）',
-     '    return (pathlib.Path(repo_root) / ".git").exists()', '    return (pathlib.Path(repo_root) / ".git").is_dir()', 'history-matcher'),
+     '    return os.path.lexists(os.path.join(repo_root, ".git"))', '    return (pathlib.Path(repo_root) / ".git").is_dir()', 'history-matcher'),
     ('history: 連上層的 .git 也算（R70 反過來：只看這一層，上層的是別人的 repo；R69 security、logic → --selftest-matcher 的「.git 只在上一層」）',
-     '    return (pathlib.Path(repo_root) / ".git").exists()', '    return any((d / ".git").exists() for d in (pathlib.Path(repo_root), *pathlib.Path(repo_root).parents))', 'history-matcher'),
+     '    return os.path.lexists(os.path.join(repo_root, ".git"))', '    return any(os.path.lexists(d / ".git") for d in (pathlib.Path(repo_root), *pathlib.Path(repo_root).parents))', 'history-matcher'),
     ('history: 真的 git 時也不看檔案系統、一律當成在工作樹裡（增量查核 #3 → --selftest-matcher 的「沒有 .git 的目錄要跳過」）',
      '        in_worktree = git is not None or _in_git_worktree(repo_root)\n', '        in_worktree = True\n', 'history-matcher'),
     ('history: `%` 的寬度檢查只擋九位數以上（增量查核 #2 → --selftest-matcher 的「五位數寬度」）',
@@ -2102,7 +2434,21 @@ MUTATIONS += [
     ('history: git 的環境不關 replace refs（R69 security L → --selftest-matcher 的「git 的環境」單元檢查）',
      '    env["GIT_NO_REPLACE_OBJECTS"] = "1"\n', '    pass\n', 'history-matcher'),
     ('history: 真的 git 沿用呼叫者的環境（R69 第 2 列：runner 不帶 git_env → --selftest-matcher 的「環境裡有 GIT_DIR 時，暫存 repo 沒有建在指定的目錄」；這一案要 PATH 上有 git）',
-     'text=True, encoding="utf-8", timeout=60, env=git_env())', 'text=True, encoding="utf-8", timeout=60)', 'history-matcher'),
+     'timeout=GIT_TIMEOUT, env=git_env())', 'timeout=GIT_TIMEOUT)', 'history-matcher'),
+    # ── R72（#33 verify R71 LOW 1、3、5）：`real_git` 的行為用假 git 量，`.git` 的符號連結用真的檔案系統量 ──
+    ('history: 真的 git 沒有逾時（R71 LOW 1 → --selftest-matcher 的「git 卡住時沒有逾時」）',
+     'timeout=GIT_TIMEOUT, env=git_env())', 'env=git_env())', 'history-matcher'),
+    ('history: 真的 git 的 stderr 接回來（R71 LOW 1 → --selftest-matcher 的「stderr 要丟掉、stdout 要原樣回傳」）',
+     'stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT', 'stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GIT_TIMEOUT', 'history-matcher'),
+    ('history: git 的輸出做換行轉換（R71 LOW 5：目錄名含 `\\r` 時頂層比對假紅 → --selftest-matcher 的「目錄名含歸位字元的 repo 要照常找到自己的頂層」）',
+     '        r.stdout = r.stdout.decode("utf-8")\n', '        r.stdout = r.stdout.decode("utf-8").replace("\\r\\n", "\\n").replace("\\r", "\\n")\n', 'history-matcher'),
+    ('history: `.git` 是斷掉或循環的符號連結時當成沒有（R71 LOW 3 → --selftest-matcher 的「.git 是斷掉的符號連結」「.git 是循環的符號連結」）',
+     '    return os.path.lexists(os.path.join(repo_root, ".git"))', '    return os.path.exists(os.path.join(repo_root, ".git"))', 'history-matcher'),
+    # R72（R71 LOW 2）：`main()` 怎麼消化結果。原始碼裡呼叫還在、字串檢查照樣過，只有跑真的 `main()` 的那一案分得出來。
+    ('selfcheck: main() 不看凍結表與重抽的問題（R71 LOW 2；#119 之後經 `check_groups()` → --selftest-matcher 的「payload_history_problems_real 回報的問題要印出來而且 rc=1」）',
+     'lambda: payload_history_problems_real()', 'lambda: payload_history_problems_real()[:0]', 'selfcheck-matcher'),
+    ('selfcheck: main() 不看逐目標履行的問題（R71 LOW 2 → 同上，target_fulfillment_problems_real 那一案）',
+     'lambda: target_fulfillment_problems_real()', 'lambda: target_fulfillment_problems_real()[:0]', 'selfcheck-matcher'),
     ('history: 沒有 git 可執行檔當成問題（→ --selftest-matcher 的「沒有 git 可執行檔：跳過」）',
      '        return False, ["沒有可用的 git（%s）" % e]', '        return True, ["沒有可用的 git（%s）" % e]', 'history-matcher'),
     ('history: rev-parse 丟例外時安靜跳過（R69 logic 的 X5、DA → --selftest-matcher 的「rev-parse 逾時」「rev-parse 的輸出解碼失敗」「rev-parse 丟 PermissionError」）',
@@ -2186,11 +2532,45 @@ MUTATIONS += [
      '            except (_Unev, RecursionError, MemoryError):', '            except (_Unev, RecursionError):', 'history-matcher'),
     ('selfcheck: 封閉清單的固定份改成集合比對（R69 Codex 的候選；R70 增量宣稱查核 → --selftest-matcher 的「封閉清單前兩棵對調沒有被抓到」「封閉清單`28ec8c3` 列了兩次沒有被抓到」）',
      '    if tuple(oracle_history.CLOSED_TREES) != _CLOSED_TREES_PIN:', '    if set(oracle_history.CLOSED_TREES) != set(_CLOSED_TREES_PIN):', 'selfcheck-matcher'),
+    # #119：`oracle_selfcheck.py` 的 `--only`／`--list`／紅的項目那一行（`mutation_check.py` 靠它們先跑說明點名的項目）。
+    ('selfcheck: `--only` 對編號項目沒有作用（點名一項卻跑整套；#119 → --selftest-matcher 的「只選編號項目」）',
+     '        if only is not None and str(number) not in only:', '        if False:', 'selfcheck-matcher'),
+    ('selfcheck: `--only` 對六組檢查沒有作用（#119 → --selftest-matcher 的「只選編號項目」）',
+     '        if only is not None and key not in only:', '        if False:', 'selfcheck-matcher'),
+    ('selfcheck: 沒照預期的編號項目不記進紅的項目（rc 變成 0；#119 → --selftest-matcher 的「不給 --only：全部都跑」）',
+     '        if not ok:\n            red.append(str(number))', '        if False:\n            red.append(str(number))', 'selfcheck-matcher'),
+    ('selfcheck: 突變錨點對不上的編號項目不記進紅的項目（#119 → --selftest-matcher 的「不給 --only：全部都跑」）',
+     '            print("✗ %s：%s" % (what, out))\n            red.append(str(number))\n', '            print("✗ %s：%s" % (what, out))\n', 'selfcheck-matcher'),
+    ('selfcheck: 六組檢查的問題不記進紅的項目（rc 變成 0；#119 → --selftest-matcher 的「只選一組」）',
+     '        if probs:\n            red.append(key)', '        if False:\n            red.append(key)', 'selfcheck-matcher'),
+    ('selfcheck: 不印紅的項目那一行（`mutation_check` 讀不到哪一項紅；#119 → --selftest-matcher 的「不給 --only：全部都跑」）',
+     '    if red:\n        print(RED_LINE', '    if False:\n        print(RED_LINE', 'selfcheck-matcher'),
+    ('selfcheck: `main()` 把 `--only` 的選擇丟掉（#119 → --selftest-matcher 的原始碼檢查）',
+     '    return 1 if run_items(check_groups(), CHECKS, only) else 0', '    return 1 if run_items(check_groups(), CHECKS, None) else 0', 'selfcheck-matcher'),
+    ('selfcheck: `--list` 把共用的 fixture 當成項目的稱呼（#119 → --selftest-matcher 的「--list 的內容」）',
+     'if (f.suffix == ".yml" and not f.name.startswith("ci-log-filter-")) or', 'if f.suffix == ".yml" or', 'selfcheck-matcher'),
+    ('selfcheck: `--only` 認不得的代號不回報（只跑剩下的那幾項；#119 → --selftest-matcher 的「--only 的值」）',
+     '    return {x for x in want if x in known}, [x for x in want if x not in known]', '    return {x for x in want if x in known}, []', 'selfcheck-matcher'),
+    ('selfcheck: 照寫 `.pyc`（同一秒內換上突變又還原、長度相同時，`load_oracle()` 讀到另一份的編譯結果；#119 → --selftest-matcher 的「讀到別份的編譯結果」）',
+     'sys.dont_write_bytecode = True', 'sys.dont_write_bytecode = False', 'selfcheck-matcher'),
+    # #90：`env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵同一份拒絕集合。
+    ('FLAT：`env:` 的鍵退回 #90 之前較窄的集合（#90 → bypass-i90-env-keys-from-title、bypass-i90-env-ld-preload-title）',
+     '    denied = [k for k in env_names if k == "?" or _fl_env_key_denied(k)]',
+     '    denied = [k for k in env_names if k == "?" or k in ENV_TRACE_KEYS or k in FL_TRUSTED_VARS or ENV_EXPR_RE.fullmatch(k)]', 'lint'),
+    ('FLAT：觸發了的宣告 step 不檢查 `env:` 的鍵（#90 → restrict-i90-env-keys-declared-workflow-level、restrict-r42-declared-startup-env）',
+     '    if denied:\n        print(where + "[--strict] step',
+     '    if denied and not declared:\n        print(where + "[--strict] step', 'lint'),
+    # #81（R4′）：非字面的 runner 運算式在宣告的 step 也擋。
+    ('FLAT：宣告了 `# LOG-FILTER:` 的 step 放行非字面的 runner 運算式（#81 → bypass-i81-declared-step-expression）',
+     '    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
+     '    if not declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):', 'lint'),
+    ('FLAT：靠管線過濾的 step 放行非字面的 runner 運算式（#81 → bypass-r40-ghexpr-unquoted 的訊息）',
+     '    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
+     '    if declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):', 'lint'),
 ]
 
 EXPECTED_SURVIVE = {
     "pack 內部改名不投票（依構造不可達，保留為防禦）",
-    "純改名偵測 git 分支（依構造不可達，保留為防禦）",
     # R12 修法後 LineSanitiser 對**每一段**獨立判 `lstrip().startswith("::")`、不再靠行首旗標——
     # 換回 splitlines() 只會多切幾段、多消毒幾次，方向安全。靶保留是為了讓日後有人再引入行首旗標、使這個突變變成被殺時印出 ⚠（rc 不變，沒有任何測試會失敗）。
     "輸出邊界的行定義（runner 的，不是 splitlines）",
@@ -2199,6 +2579,10 @@ EXPECTED_SURVIVE = {
     # （路徑必須是單一未加引號字面）擋下，拿掉 TAIL 的 `(?!-)` 判定相同。**關掉它，哪一行輸出會變：沒有**（R44 實測五種寫法，基準與突變版逐字相同）。
     # 保留這一層是為了 R1 哪天改動時文法不單獨放行選項形狀的路徑；PIPED_RE 那一層另有靶（上面「路徑可以以 `-` 開頭」）。
     "FLAT：過濾器路徑可以以 `-` 開頭（R44 第 4 列 → bypass-r44-python-option-path）",
+    # #81：`flat_step_rules` 的 R4（#81 起宣告的 step 也管）用同一個 `gh_literal` 先擋下帶非字面運算式的每一種 step，`flat_substitute` 的兩個呼叫點都在它之後——
+    # 沒有任何輸入走得到這一支，關掉它沒有一行輸出會變。保留是為了 R4 哪天改動時文法不單獨放行；R4 自己另有兩個靶（清單最後），
+    # 兩層一起拿掉時的外流由 `oracle_selfcheck.py` 的「payload 脈絡：運算式規則關掉、正面文法接受非字面（突變）」釘著。
+    "FLAT：非字面的 runner 運算式照樣代換（R42；#81 起是第二層）",
     # R14 requirements F3：R13 把「pack_name 讀取的 containment」放進這裡，理由是「讀取結果不輸出」——假的：
     # check_bumped 的「找不到名為 X 的 pack」會 print(pack_name)，守衛拿掉時 repo 外 symlink 的 name 就進 log。
     # DA-5 預言的後門一輪之後就實現了。現在它有測試網（test_pack_name_containment_keeps_outside_name_out_of_log），
@@ -2227,7 +2611,9 @@ def _apply(name, old, new, src):
     """回傳 mutate 後的原始碼。靶不唯一時 raise —— 不默默替換第一個（見模組 docstring）。"""
     if old == "__SPECIAL_NOBASE__":
         i = src.index("    if not base:\n")
-        j = src.index('    # #33 verify R6：先前寫死 "plugins/pai-lenses/…"')
+        # #42：no-base 分流搬進 resolve_cmp_base 之後，它後面緊接的是 R4 的 rev-parse 註解（R6 那句留在
+        # check_bumped）。錨點跟著換，被替換的範圍仍然恰好是 no-base 那一段。
+        j = src.index("    # #33 verify R4：先前只堵 returncode != 0。")
         return src[:i] + "    if not base:\n        return\n" + src[j:]
     n = src.count(old)
     if n != 1:
@@ -2235,20 +2621,54 @@ def _apply(name, old, new, src):
     return src.replace(old, new)
 
 
-def precheck_suites(suites):
+# #109：`oracle_selfcheck.py` 缺平台工具（`REQUIRES`：`sandbox-exec`、`/bin/dash`）時把那一項印成這一行、照樣 rc=0。對突變量測來說那一項等於不存在：只被它殺掉的靶在這個平台上會存活，
+# 而基準驗證是綠的，看不出來。這個樣式從基準驗證的**完整** stdout 讀（不是 `precheck_suites` 回傳的 2000 字尾巴）。字樣與 `oracle_selfcheck.SKIP_LINE` 是同一行，改要兩邊一起改
+# （`test_validate.py` 的 `test_mutation_skip_line_matches_what_oracle_selfcheck_prints` 把兩邊接起來）。
+SKIP_RE = re.compile(r"^↷ 第 (\d+) 項 (.*)：跳過（沒有 (.+?)，或它在這裡跑不起來）$", re.M)
+
+
+def skipped_items(stdout):
+    """基準驗證的輸出裡，因為缺平台工具而跳過的項目：`[(項次, 說明, 缺的工具)]`，照輸出的順序。"""
+    return [(int(n), what, tool) for n, what, tool in SKIP_RE.findall(stdout)]
+
+
+def precheck_suites(suites, skipped=None):
     """對每個守備單位的驗證指令各跑一次（同指令＋同工作目錄去重），回傳紅的 `[(suite, rc, 輸出尾巴)]`。
     R28 D9：綠底線是 mutation 量測的前提——基準紅時「殺掉」與「什麼都沒量到」分不開（R9 M15 的洞）。
-    測試網：`test_mutation_precheck_runs_every_suite_command`（用假 suite 釘「每條指令恰好跑一次、任一紅就點名」）。"""
+    測試網：`test_mutation_precheck_runs_every_suite_command`（用假 suite 釘「每條指令恰好跑一次、任一紅就點名」）。
+    #109：`skipped` 給一個 dict 時，把每個守備單位的基準驗證裡因為缺平台工具而跳過的項目填進去（`{suite: [(項次, 說明, 工具)]}`；沒有跳過的守備單位不出現）。回傳值不變。"""
     seen, failures = {}, []
     for name, (_f, cmd, cwd) in suites.items():
         key = (tuple(cmd()), str(cwd))
         if key not in seen:
             r = subprocess.run(list(key[0]), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            seen[key] = (r.returncode, r.stdout[-2000:] + r.stderr[-2000:])
-        rc, tail = seen[key]
+            seen[key] = (r.returncode, r.stdout[-2000:] + r.stderr[-2000:], skipped_items(r.stdout))
+        rc, tail, skips = seen[key]
         if rc != 0:
             failures.append((name, rc, tail))
+        if skips and skipped is not None:
+            skipped[name] = list(skips)
     return failures
+
+
+def skip_notice(skipped, sel_suites=None, withheld=None):
+    """#109：基準驗證有項目因為缺平台工具被跳過時要印的告示（空 dict 回空清單）。逐個守備單位點名被跳過的項次與缺的工具，並說明三件事：跳過不算通過；
+    這些守備單位的結果不能與有那個工具的平台互相比較；這一輪它們的新結果不寫進共用的快取檔。`sel_suites`（這一輪選到的靶所屬的守備單位）給了的話，
+    標出哪些守備單位這一輪根本沒有靶；`withheld`（`{suite: 沒寫進快取的結果數}`）在收尾時給。"""
+    if not skipped:
+        return []
+    lines = ["⚠ 缺少平台工具：下列守備單位的基準驗證有項目被跳過（跳過不算通過，那些項目在這個平台上沒有量到）："]
+    for name, items in skipped.items():
+        tools = sorted({t for _n, _w, t in items})
+        note = "" if sel_suites is None or name in sel_suites else "（這一輪沒有選到它的靶）"
+        lines.append("  守備單位 `%s`%s：第 %s 項被跳過，缺 %s" % (name, note, "、".join(str(n) for n, _w, _t in items), "、".join(tools)))
+        for n, what, tool in items:
+            lines.append("    第 %d 項（缺 %s）：%s" % (n, tool, what))
+    lines.append("  這些守備單位的結果**不能**與有這些工具的平台的結果互相比較：只被這些項目殺掉的靶，在這裡會是「存活」。")
+    lines.append("  這一輪這些守備單位**新量到**的結果不寫進快取檔（快取檔進了版控，會被帶到有這些工具的平台上）；鍵相同的既有條目照常沿用。")
+    if withheld:
+        lines.append("  沒有寫進快取檔的結果：%s。" % "、".join("`%s` %d 筆" % (k, v) for k, v in withheld.items()))
+    return lines
 
 
 def check_targets_only():
@@ -2274,7 +2694,7 @@ def check_targets_only():
             # 於是它印「全部恰好命中一次」時，另一個 anchor（一句**註解**）可能早就
             # 被改掉了。`_apply` 用 `index()` 找兩個 anchor，兩個都得在、都得唯一。
             for anchor in ("    if not base:\n",
-                           '    # #33 verify R6：先前寫死 "plugins/pai-lenses/…"'):
+                           "    # #33 verify R4：先前只堵 returncode != 0。"):
                 n = src.count(anchor)
                 if n != 1:
                     broken.append((name, f"special anchor {anchor!r:.40} 出現 {n} 次（需 1 次）"))
@@ -2307,7 +2727,9 @@ def main():
     ap.add_argument("--jobs", type=int, default=1, metavar="N",
                     help="平行跑 N 個 worker（R39）：各自在一份 repo 副本（不含 .git）裡改寫與驗證，本樹不被改動")
     ap.add_argument("--cache", metavar="PATH", help="結果快取檔（預設 scripts/mutation-cache.json）")
-    ap.add_argument("--no-cache", action="store_true", help="不讀快取、全部重跑（結果仍寫回）——發版前的量測用這個")
+    ap.add_argument("--no-cache", action="store_true", help="不讀快取、全部重跑（結果仍寫回），`oracle-inverted` 的靶每一個都跑整套、不先跑說明點名的項目（#119）——發版前的量測用這個")
+    ap.add_argument("--explain-cache", action="store_true",
+                    help="只算鍵（秒級）：印現在的環境指紋、它與快取檔記的差在哪一項、每個守備單位有幾個靶的鍵在快取檔裡；不跑前置檢查、不跑任何靶、不寫快取")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)   # `--jobs` 內部用：不做前置檢查
     try:
         args = ap.parse_args()
@@ -2337,12 +2759,14 @@ def main():
     use_cache = not args.worker
     # `--no-cache` 只是「這一輪不沿用」：舊紀錄照樣讀進來，存檔時併回去（R39 實際踩到：`--only 389 --no-cache` 讓 433 筆
     # 只剩 1 筆）。key 對**所有**靶都算——存檔時只留現行 key，過期的清掉，快取大小以靶數為上限（前一版一輪後長到 868 筆）。
-    stored = load_cache(cache_path) if use_cache else {}
+    stored, fp_stored, fp_problem = load_cache(cache_path, with_fingerprint=True) if use_cache else ({}, None, None)
     cache = {} if args.no_cache else stored
     keys, results = {}, {}
+    fp_now, fp_state, fp_lines = None, "none", []
     if use_cache:
         originals = {k: f.read_text(encoding="utf-8") for k, (f, _c, _d) in SUITES.items()}
         digests, tools = {}, tool_versions()
+        fp_now = fingerprint_record(tools)
         for i in range(len(MUTATIONS)):
             entry = MUTATIONS[i]
             where = suite_of(entry)
@@ -2355,6 +2779,15 @@ def main():
             keys[i] = target_key(where, SUITES[where][0], mutated, digests[where], tools)
             if i in sel and keys[i] in cache:
                 results[i] = tuple(cache[keys[i]]) + (True,)
+        # #91：鍵對不上時，先說快取檔記的環境指紋與現在的差在哪一項——在前置檢查之前印（前置檢查是分鐘量級，鍵全部對不上時接著是整輪重跑），收尾再印一次。
+        fp_state, fp_lines = fingerprint_report(fp_stored, fp_problem, fp_now, tools, bool(stored))
+        still = len(set(stored) & set(keys.values()))
+        if fp_state == "differs" and still:
+            fp_lines.append("  （但快取檔裡仍有 %d 筆的鍵與現在的相同：指紋欄位與條目不是同一次寫入的，以鍵為準。）" % still)
+        for line in fp_lines:
+            print(line, flush=True)
+    if args.explain_cache:
+        return explain_cache(sel, keys, stored, fp_now, cache_path) if use_cache else 2
     run_sel = [i for i in sel if i not in results]
     # #33 verify R9 M15：先前沒有綠底線前置檢查。測試套件本身是紅的時候（例如有人正在
     # 改 validate.py 改到一半），**每一個 mutation 都會被判為「殺掉」** —— harness 回報
@@ -2364,8 +2797,13 @@ def main():
     # 現在對 SUITES 裡每一條不同的驗證指令各跑一次，任一紅就整輪不跑、點名是哪個 suite。
     # 全部命中快取時**也要跑**（#33 verify R39 第 4 列）：R39 以為「那些結果是在綠底線下量的」就夠了，但底線可以因為
     # 不在 key 裡的東西變紅，快取卻照樣回「殺掉」——R9 M15 的洞以快取的形狀重開。worker 由父行程檢查過。
-    if not args.worker and not precheck_ok():
+    # #109：基準驗證是綠的，但其中有項目因為缺平台工具被跳過（`oracle_selfcheck.py` 的 `REQUIRES`）時，在這裡點名，收尾再印一次。
+    skipped = {}
+    if not args.worker and not precheck_ok(skipped):
         return 1
+    sel_suites = {suite_of(MUTATIONS[i]) for i in sel}
+    for line in skip_notice(skipped, sel_suites):
+        print(line, flush=True)
     for i in sel:
         if i in results:
             kind = results[i][0]
@@ -2373,17 +2811,24 @@ def main():
             if args.only:                        # `--only` 承諾每個靶一行 RESULT，不論是否沿用（R39 verify 第 17 列）
                 print(f"RESULT\t{i}\t{kind}", flush=True)
     if args.jobs > 1 and run_sel:
-        fresh = run_parallel(run_sel, args.jobs)
+        fresh = run_parallel(run_sel, args.jobs, named_first=not args.no_cache)
     else:
-        fresh = run_serial(run_sel, emit=bool(args.only))
+        fresh = run_serial(run_sel, emit=bool(args.only), named_first=not args.no_cache)
     current = set(keys.values())
     merged = {k: v for k, v in stored.items() if k in current}
+    withheld = {}
     for i, (kind, why) in fresh.items():
         results[i] = (kind, why, False)
         if use_cache and i in keys and kind != "broken":
+            # #109：守備單位的基準驗證有項目因為缺平台工具被跳過時，它這一輪新量到的結果不寫進快取檔——「存活」可能只是因為殺它的那一項沒跑，
+            # 而鍵裡沒有記「哪些項目被跳過」（指紋有 `sandbox-exec` 的狀態，沒有 `/bin/dash` 在不在），寫進去之後可能在有那個工具的平台上被當成同一個答案沿用。同一個守備單位一律不寫（殺掉的也不寫：規則只有一條，不必逐筆判斷是哪一項殺的）。
+            if suite_of(MUTATIONS[i]) in skipped:
+                withheld[suite_of(MUTATIONS[i])] = withheld.get(suite_of(MUTATIONS[i]), 0) + 1
+                continue
             merged[keys[i]] = [kind, why]
-    if use_cache and (fresh or merged != stored):
-        save_cache(cache_path, merged)
+    # #109：這一輪的新結果全部因為上面的規則沒寫時，不為了它們重寫快取檔（`merged != stored` 仍然會寫：過期的鍵照常清掉）。
+    if use_cache and (len(fresh) > sum(withheld.values()) or merged != stored):
+        save_cache(cache_path, merged, fp_now)
     killed = [MUTATIONS[i][0] for i in sel if results[i][0] == "killed"]
     survived = [MUTATIONS[i][0] for i in sel if results[i][0] == "survived"]
     broken = [(MUTATIONS[i][0], results[i][1]) for i in sel if results[i][0] == "broken"]
@@ -2395,7 +2840,40 @@ def main():
         why = ("（--no-cache：這一輪不沿用，結果仍寫回快取）" if args.no_cache
                else "（沿用的條件：key 相同——突變後的程式碼、守備單位的輸入、工具版本都沒變；發版前的量測請加 --no-cache）")
         print(f"\n快取：沿用 {reused} 靶、重跑 {len(sel) - reused} 靶{why}。快取檔：{cache_path}")
+        if fp_state not in ("none", "same"):    # 開頭印過一次，隔著整輪的輸出；「沿用 0」的原因要在摘要旁邊看得到（#91、#118）
+            for line in fp_lines:
+                print(line)
+    notice = skip_notice(skipped, sel_suites, withheld)   # #109：前置檢查之後印過一次，隔著整輪的輸出；摘要旁邊要看得到
+    if notice:
+        print()
+        for line in notice:
+            print(line)
     return rc
+
+
+def explain_cache(sel, keys, stored, fp_now, cache_path):
+    """`--explain-cache`（#91；做法出自 #118 的收尾：一支只算鍵的腳本，兩個環境各跑一次，逐行比對指紋就看到差在哪一行）。
+    只印工具本來就會算的東西：現在的環境指紋、每個守備單位有幾個靶的鍵在快取檔裡。不改變任何判定——真的要沿用時仍照原路徑跑，前置檢查一律會跑。"""
+    print("\n現在的環境指紋（本機路徑已遮，與寫進快取檔的是同一份；sha256 %s）：" % fp_now["sha256"])
+    for line in fp_now["items"]:
+        print("  " + line)
+    per, nokey = {}, 0
+    for i in sel:
+        where = suite_of(MUTATIONS[i])
+        n = per.setdefault(where, [0, 0])
+        n[0] += 1
+        if i not in keys:
+            nokey += 1
+        elif keys[i] in stored:
+            n[1] += 1
+    print("\n各守備單位：靶數／鍵在快取檔裡的數（快取檔：%s，%d 筆）" % (cache_path, len(stored)))
+    for where, (n, hit) in per.items():
+        print("  %-18s %4d / %d" % (where, n, hit))
+    print("  %-16s %4d / %d" % ("合計", sum(n for n, _ in per.values()), sum(h for _, h in per.values())))   # 兩個全形字佔四格
+    if nokey:
+        print("  （%d 個靶算不出鍵：靶壞，見 --check-targets）" % nokey)
+    print("\n只算了鍵：沒有跑前置檢查，沒有跑任何靶，快取檔沒有被寫入。鍵不在快取檔裡的靶，照預設路徑跑時會重跑。")
+    return 0
 
 
 def _killer_evidence(out, err):
@@ -2444,9 +2922,95 @@ def _mask_local_paths(s):
     return s
 
 
-def run_serial(sel, emit):
-    """就地改寫本樹、逐一跑驗證指令，回傳 {索引: (結果, 說明)}。`emit`：每個靶另印 `RESULT` 行（`--only`／worker 用）。"""
-    results = {}
+# ── 先跑說明點名的項目（#119）──────────────────────────────────────────────────────────
+# `oracle-inverted` 的驗證指令是整套 `oracle_selfcheck.py`（一百多項，跑完才停），被殺的靶也要全部跑完，而靶的說明多半已經寫了是哪一項殺它。所以先只跑點名的項目，
+# 有紅（而且歸因到突變，見下面的 `attribute_red`）就判殺；沒有才跑整套。**判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅時照舊由整套決定，所以說明點錯、點漏、點到在這個平台被跳過的項目，代價都只是慢，不會變成存活。
+# 前提是項目彼此獨立（單獨跑與在整套裡跑結果相同）：每一項各自起一個神諭行程、用自己的暫存目錄（`oracle_selfcheck.run_items`）。
+# 開著的時候，被殺的靶的證據只有點名的那幾項；要看整套有哪些項目紅，用 `--no-cache`（發版前的量測），它不先跑點名的項目。
+ITEM_SUITES = frozenset({"oracle-inverted"})   # 驗證指令收 `--list`（印項目表）與 `--only 代號,…` 的守備單位
+# 與 `oracle_selfcheck.RED_LINE` 是同一行，改要兩邊一起改（`test_validate.py` 的 `test_mutation_red_line_matches_what_oracle_selfcheck_prints` 把兩邊接起來）。
+RED_RE = re.compile(r"^（紅的項目 (\d+) 個：(.+)）$", re.M)
+
+
+def red_items(stdout):
+    """驗證輸出裡紅的項目的代號，全部，不截斷；沒有那一行（沒有紅，或根本沒跑完）回空清單。"""
+    m = RED_RE.findall(stdout)
+    ids = m[-1][1].split("、") if m else []
+    return ids if m and len(ids) == int(m[-1][0]) else []
+
+
+def suite_items(cmd, cwd):
+    """守備單位的項目表（`--list`）：`[(代號, [稱呼…], 說明)]`。讀不到就回空清單——沒有項目表就沒有點名，照舊跑整套。"""
+    try:
+        r = subprocess.run(cmd + ["--list"], cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        rows = json.loads(r.stdout) if r.returncode == 0 else []
+        return [(str(key), [str(n) for n in names], str(what)) for key, names, what in rows]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return []
+
+
+def named_items(desc, rows):
+    """靶的說明點名的殺手項目的代號，照項目表的順序。只看第一個 `→` 之後（說明的慣例：`… → 殺手`；前半段的引號與數字講的是突變本身），三種寫法：
+    「selfcheck 77」「oracle_selfcheck.py 第 1 項」（後面可以接 `、78`）的編號；項目的稱呼（探針檔名、`--selftest-aud`、「逐目標履行」）；`「…」` 裡的字是某一項說明的一部分（結尾的 `…` 不算）。"""
+    where = desc.partition("→")[2]
+    nums = {n for m in re.finditer(r"selfcheck(?:\.py)?\s*(?:第\s*)?(\d+(?:\s*[、／]\s*\d+)*)", where) for n in re.findall(r"\d+", m.group(1))}
+    labels = [t for t in (x.rstrip("…").strip() for x in re.findall(r"「([^「」]+)」", where)) if t]
+    return [key for key, names, what in rows
+            if key in nums or any(re.search(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9-])" % re.escape(n), where) for n in names) or any(t in what for t in labels)]
+
+
+# ── 殺掉要歸因到突變（#120）────────────────────────────────────────────────────────────
+# selfcheck 有項目會因為環境而紅：神諭的步驟有 5 秒逾時（`oracle.TIMEOUT_S`），機器忙的時候第 71 項的深目錄樹建不完，那一格變成「量不到（逾時）」、可比的 step 不足、項目紅，與突變無關。
+# 基準驗證擋不到：它只在開跑時驗一次，負載是之後才上來的。所以一項在突變體上紅了之後，馬上在**未突變**的樹上單獨跑它（對照），綠了再在突變體上單獨跑一次，仍然紅才算是突變造成的。
+# 對照夾在兩次之間，不是排在最後：負載一路下降時，「紅、紅、對照綠」會把負載造成的紅算給突變。這裡不維護「已知會因環境而紅的項目」清單——那份清單要靠人補，漏一項就回到原樣。
+def attribute_red(item, run_mutant, run_original):
+    """突變體上紅了的一項是不是突變造成的：`"mutation"`（對照綠、突變體再跑一次仍紅）、`"transient"`（突變體再跑一次就綠了，那一次的紅與突變無關）、
+    `"environment"`（對照不是綠的，或再跑的那一次沒有跑完：現在分不出來）。`item` 是代號；`None` 是整套（整套沒跑完、沒有列出紅的項目時）。
+    單獨跑一項時被跳過（rc=0，沒有量到；`sandbox-exec` 的可用性檢查在高負載下會逾時）不算綠。"""
+    ids = [] if item is None else [item]
+
+    def green(r):
+        return r.returncode == 0 and (item is None or not skipped_items(r.stdout))
+    if not green(run_original(ids)):
+        return "environment", None
+    again = run_mutant(ids)
+    if green(again):
+        return "transient", again
+    return ("mutation" if item is None or item in red_items(again.stdout) else "environment"), again
+
+
+def judge_items(desc, rows, run_mutant, run_original, named_first=True):
+    """收 `--only` 的守備單位的一個靶：回 `(結果, 說明)`。`run_mutant(代號清單)`、`run_original(代號清單)` 在突變體／未突變的樹上跑那幾項，空清單是整套。
+    先只跑點名的項目（#119），紅的項目裡有一項歸因到突變就是殺掉；沒有就跑整套，同樣逐項歸因。整套裡沒有任何一項歸因到突變時：每一個紅的項目重跑都綠了就是存活
+    （每一項都在這個突變體上綠過）；有項目分不出來就是「靶壞」，不寫進快取——既沒有證據說它被殺，也不能說它存活。
+    證據列出那一次**全部**紅的代號，不截斷（R70 的重跑比對只能從前三條猜）。"""
+    named = named_items(desc, rows) if named_first else []
+    for ids in ([named] if named else []) + [[]]:
+        r = run_mutant(ids)
+        if r.returncode == 0:
+            red = []
+        else:
+            red = red_items(r.stdout) or ([] if ids else [None])    # 點名的那幾項沒跑完：不採用，交給整套
+        verdicts = {}
+        for item in red:
+            verdicts[item], again = attribute_red(item, run_mutant, run_original)
+            if verdicts[item] == "mutation":
+                scope = "只跑了點名的 %s" % "、".join(named) if ids else ("點名的 %s 沒有殺掉它，跑了整套" % "、".join(named) if named else "跑了整套")
+                return "killed", "%s：紅 %s；%s未突變時綠、突變後兩次都紅 ‖ %s" % (
+                    scope, _item_label(red), "" if item is None else item + " ", _killer_evidence(again.stdout, again.stderr))
+    unclear = [k for k, v in verdicts.items() if v == "environment"]
+    if unclear:
+        return "broken", "判不出來：%s 在突變體上紅，但在未突變的樹上現在也不是綠的（環境，例如負載）；其餘項目都沒有因為突變而紅。環境恢復之後重跑這個靶" % _item_label(unclear)
+    return "survived", "%s 紅過一次，重跑就綠了，不是突變造成的" % _item_label(verdicts) if verdicts else ""
+
+
+def _item_label(items):
+    return "、".join("整套（沒有列出紅的項目）" if k is None else k for k in items)
+
+
+def run_serial(sel, emit, named_first=True):
+    """就地改寫本樹、逐一跑驗證指令，回傳 {索引: (結果, 說明)}。`emit`：每個靶另印 `RESULT` 行（`--only`／worker 用）。`named_first`：見 `judge_items`（#119）。"""
+    results, rows = {}, {}
     if not sel:
         return results
     originals = {k: f.read_text(encoding="utf-8") for k, (f, _c, _d) in SUITES.items()}
@@ -2466,12 +3030,19 @@ def run_serial(sel, emit):
                 if mutated == original:
                     results[i] = ("broken", "替換後檔案沒變")
                 else:
-                    target.write_text(mutated, encoding="utf-8")
-                    try:
-                        r = subprocess.run(cmd(), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-                    finally:
-                        target.write_text(original, encoding="utf-8")
-                    results[i] = ("survived", "") if r.returncode == 0 else ("killed", _killer_evidence(r.stdout, r.stderr))
+                    def run(ids, text=mutated):
+                        target.write_text(text, encoding="utf-8")
+                        try:
+                            return subprocess.run(cmd() + (["--only", ",".join(ids)] if ids else []), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                        finally:
+                            target.write_text(original, encoding="utf-8")
+                    if where in ITEM_SUITES:
+                        if where not in rows:
+                            rows[where] = suite_items(cmd(), cwd)
+                        results[i] = judge_items(name, rows[where], run, lambda ids: run(ids, original), named_first)
+                    else:
+                        r = run([])
+                        results[i] = ("survived", "") if r.returncode == 0 else ("killed", _killer_evidence(r.stdout, r.stderr))
             kind, why = results[i]
             print({"killed": "  殺掉 ", "survived": "  存活 "}.get(kind, "  靶壞 ") + name
                   + (" | " + why if why else ""), flush=True)
@@ -2491,9 +3062,9 @@ def run_serial(sel, emit):
             f.write_text(originals[k], encoding="utf-8")
     return results
 
-def precheck_ok():
+def precheck_ok(skipped=None):
     print("前置：確認每個守備單位未 mutate 的驗證指令都是綠的 …", flush=True)
-    failures = precheck_suites(SUITES)
+    failures = precheck_suites(SUITES, skipped)
     for name, rc, tail in failures:
         print(f"✗ 守備單位 `{name}` 的基準驗證就沒過（rc={rc}）—— 先修綠再量 mutation，"
               "否則它的每個靶都會被誤判為『殺掉』。\n" + tail)
@@ -2503,7 +3074,7 @@ def precheck_ok():
 RESULT_RE = re.compile(r"^RESULT\t(\d+)\t(killed|survived|broken)(?:\t(.*))?$", re.M)
 
 
-def run_parallel(sel, jobs):
+def run_parallel(sel, jobs, named_first=True):
     """`--jobs N`（R39）：串行一輪 433 靶在高負載下要 6 小時以上，每改一版就等半天。每個 worker 拿一份 repo 副本
     （不含 `.git`——與 `git archive` 的量測副本同一個條件），在副本裡以 `--only i --worker` 跑單一個靶；副本同一時間只給
     一個靶用（`queue` 借還），本樹從頭到尾不被改寫。結果依 MUTATIONS 原順序彙整，摘要與串行相同。
@@ -2522,7 +3093,7 @@ def run_parallel(sel, jobs):
         def one(i):
             d = trees.get()
             try:
-                r = subprocess.run([sys.executable, str(d / script), "--only", str(i), "--worker"],
+                r = subprocess.run([sys.executable, str(d / script), "--only", str(i), "--worker"] + ([] if named_first else ["--no-cache"]),
                                    capture_output=True, text=True)
             finally:
                 trees.put(d)
@@ -2573,7 +3144,7 @@ def report(killed, survived, broken, elapsed, jobs, n_rerun=None):
         for n in unexpected_kill:
             print("  -", n)
     if broken:
-        print("\n靶壞（mutation 定義與現行程式碼對不上，先修這裡）：")
+        print("\n靶壞（mutation 定義與現行程式碼對不上，或這一輪判不出結果——原因寫在每一條後面；先處理這裡）：")
         for n, why in broken:
             print(f"  - {n} | {why}")
     # 靶壞是這支自己的缺陷，必須 fail-loud；存活留給人判讀，不當成失敗。

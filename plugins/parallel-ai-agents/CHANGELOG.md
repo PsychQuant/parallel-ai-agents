@@ -11,17 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+> **升級後第一輪從頭做**：這一版改了每一種席次的 prompt（#108、#113、#137、#76），所有席次鍵都跟著變。2.26.0 以前中斷的 run 留下的部分結果接不回來（檔案改名為 `.prev-N`），journal 快取也對不上。
 
-- **`/ensemble-contribute-lenses`（`bin/pai-contribute-lenses`）**：把 `~/.claude/pai-lenses/<profile>.csv` 裡選的 lens 備成公共 lens pack（`pai-lenses`）的一條驗證過的分支。每次都在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑 `validate.py`，全部通過才印出推送與開 PR 的兩行指令；**不推送、不 fork、不呼叫 `gh`**，不碰使用者的工作樹或既有的 clone，任何一步沒過就刪掉臨時目錄。只收既有 profile，新 profile 仍照 `references/lens-layers.md` 手動做。上游已有同名、內容不同的 lens 時要給 `--override-reason 'KEY=理由'`；`override` 欄依上游決定，不照抄本機那一欄。focus 沒用雙引號包住而被逗號截斷、或含看不見的字元時停下，不送出殘缺的 lens；輸出寫明會公開的 commit 作者，git 沒設定 email 時停下。測試用本機 bare repo 當上游走完整條路徑，`[39-NN]` 對應 #39 那 29 個 HIGH。需要 `python3`、`git`、`node`，而且上游的預設分支要已經有 `plugins/pai-lenses`（#39）
+### `pai-lenses` 併回本 repo（#33）：範圍
 
-## [2.25.0] - 2026-10-08
-
-> 版本改記：本 PR 原本記 2.24.0（當時 2.23.0 被 #47 佔用）；#88 先合併進 main 並用掉 2.24.0（`codex-call --image`），所以這一段改記 2.25.0，plugin.json／marketplace.json／description 前綴同步，下方的 `[2.24.0] - 2026-10-07` 是 main 上的原文。
+> 版本：這一段原本先後記成 2.24.0、2.25.0；兩個編號後來都被 main 上的其他版本用掉（#88 的 `--image`、#92 的 `--json-schema`），所以改放 [Unreleased]，版本號在發版時決定。文中的「本版」指這一段。
 
 `pai-lenses` 從獨立 repo 併回本 repo 成為第二個 plugin，並把三層 lens 疊加的文件與 CI 閘門補齊。
 
-> **範圍說明**：本版**不含**層 ③ 的自動回流工具。它原本在同一個 PR 裡，經多輪 6-AI verify
+> **範圍說明**：這一段（#33）**不含**層 ③ 的回流工具；同一個 [Unreleased] 裡的 `/ensemble-contribute-lenses`
+> （見下方 Added）是後來由 #39 重寫的另一份實作。原本的那一份在同一個 PR 裡，經多輪 6-AI verify
 > （HIGH 數 15 → 18 → 32 → 14 → 15 → 4 → 3 → R8 降級 → 11 → 7 → …，逐輪見下方各 Fixed 段；R8 只有 1/6 agent 完成，
 > 不計入序列但其 CRITICAL 已修。R9 的 11 個 HIGH 偏高是因為四個 core lens **從未審過**
 > R8 之後新增的 `scripts/`，那是那批程式碼的第一次真正審閱）後拆出到 **#39**。R3 的 32 個 HIGH 有 **29 個**落在
@@ -31,26 +30,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > 一個量級**，且回流工具連三輪不收斂（每輪的修法都讓 HIGH 變多）。拆開之後：使用者現在
 > 裝得到層 ②，回流工具在自己的 issue 裡從頭想。三輪換來的 29 條缺陷清單已逐條寫進 #39 當規格。
 > #33 的另外兩項待決需求（user 層單檔 vs 一檔一 profile、公共層更新後的 reverse 提示）
-> **不在 #39 範圍內**，已另開 **#41**；層 ① 的 lens 沒有 bump 閘門則是 **#42**。
+> **不在 #39 範圍內**，由 **#41** 處理（見下方 Added）；層 ① 的 lens 沒有 bump 閘門則是 **#42**。
 
-### Changed
+### Security
 
-- **`pai-lenses` 併回 `plugins/pai-lenses/`**（`git subtree`，保留其 3 個原始 commit）。
-  marketplace source 由 `{"source":"github",...}` 改為 `./plugins/pai-lenses`，與主 plugin 一致。
-  併回理由：`bin/pai-collect-lens-layers` 的 `PACK_PLUGIN` 寫死單一 pack 名、只 glob `*/pai-lenses`，
-  架構只認一個官方 pack，「讓第三方各自發 pack」的分離理由不成立；且層 ③ 要回流時，
-  判定目標層與開 PR 都得跨兩個 repo。舊 repo 已封存並在 README 指向新位置。
-- 其 `validate.yml` 併入 root `test.yml` 為獨立 job（`manifests-and-lens-pack`）——
-  併入後落在 `plugins/` 下的 workflow 不會被 GitHub 執行，故移除以免誤導。
-- **主 plugin 的 `description` 不再累積歷代 release note**，只保留功能敘述 + 當版一行。
-  > **揭露（#33 verify R10 M9）**：這個動作刪掉了 v2.19.0–v2.22.0 之間的版號註記（兩份 manifest 在 base 上各四段且不一致：marketplace.json 領頭 v2.21.0、plugin.json 領頭 v2.22.0——正是 R11 抓到的不同步；聯集五個版號），而那些是使用者
-  > 在 `/plugin` 清單裡看得到的唯一版本說明（CHANGELOG 不在 plugin UI 裡）。先前 Fixed 段
-  > 只寫「接回功能敘述」，讀起來像單純還原，**沒有揭露刪除** —— 本 PR 一路在抓的
-  > 「修一半的宣稱」在變更紀錄層的鏡像。歷史註記從此以 CHANGELOG 為準。
-  > 本 PR 新立的 description-drift 閘門對此結構上是盲的（它只比對兩份是否相同）。
+- **定案：lens 等同程式碼，由 PR 審查把關（#36）**。`key` 與 `focus` 照舊逐字進 reviewer prompt 的第一行，不包進
+  sentinel：lens 就是給 reviewer 的指令，包成資料會讓 reviewer 收到互相矛盾的要求。engine 的 prompt 沒有改動。
+  `plugins/pai-lenses/README.md` 寫明決定、理由、審 lens PR 的人要逐字讀哪些欄位，以及擋不住什麼（審查漏看、
+  沒有經過本 repo PR 的 lens、守規矩但沒用的 lens）；`references/lens-layers.md` 與 `ensemble-minutes-review` 原本寫
+  「追蹤於 #36」的地方改成這個決定。新增兩條 node 測試：lens 文字逐字在第一行、沒有 sentinel；三份文件不再說待決。
+- **CI 的 `actions/checkout` 釘到完整 commit SHA**（`# v4.4.0` 註解保留版號），並在三個 job 都設
+  `persist-credentials: false`（#58）。tag 可被重新指向而安靜換掉 checkout 的程式碼；預設留在
+  `.git/config` 的 `GITHUB_TOKEN` 會被之後每個跑 PR 程式碼的 step 讀到。三個 job checkout 之後都沒有
+  需要 token 的 git 操作（`manifests-and-lens-pack` 的 `fetch-depth: 0` 在 checkout 當下抓齊歷史，
+  `validate.py` 只讀本地物件庫）。
+- **釘住的 action 有了更新管道，「全部釘 SHA、checkout 全部關 persist-credentials」有了機械檢查**（#75）。
+  #58 做完之後，這兩件事靠的是 workflow 裡一段寫著「三個 job 都…」的註解：沒有東西會更新被釘住的 SHA，
+  而第四個 job 寫 `actions/checkout@v4`、不設 `persist-credentials: false` 時 CI 仍然全綠
+  （`lint-ci-log-filter.sh` 只看 `run:` step；實測在 `test.yml` 後面加這樣一個 job，`--strict` 回 0）。
+  - 新增 `.github/dependabot.yml`（`github-actions` 生態，每週）。有新版時 Dependabot 開 pull request，
+    把 `@<SHA>` 與行尾的 `# vX.Y.Z` 註解一起改。**這個檔進到預設分支之後，repo 會開始收到 Dependabot 開的更新 PR**；
+    那些 PR 一樣要過下面這條 lint。
+  - 新增 `test/lint-actions-pin.sh`（`test/run.sh` 會跑）。規則是封閉的一張表：遠端引用（step 層的 action 與 job 層的
+    reusable workflow）的 ref 必須是 40 字元小寫 hex 的 commit SHA，同一行緊跟 `# vX.Y.Z` 註解；`actions/checkout`
+    （owner/repo 不分大小寫）的 `with:` 必須有字面的 `persist-credentials: false`；`uses`／`with`／`persist-credentials`
+    在同一個 mapping 裡重複、merge key、解析失敗一律紅。
+  - 兩個刻意的決定：**本地引用**只接受 `./.github/workflows/<檔>.yml`（本地 reusable workflow，那個檔本來就在掃描範圍內），
+    本地 action 目錄一律拒絕，因為它的 `action.yml` 可以再寫 `uses:` 而這條 lint 看不到（本 repo 今天沒有本地 action）；
+    **`docker://`** 必須以 `@sha256:` digest 釘住，不要求版本註解。
+  - YAML 用 PyYAML 的節點樹讀，不另寫一份手寫讀取器（`"uses":`、`{uses: …}`、`? uses`、block scalar 裡的假 `uses:`
+    都由解析器回答）。缺 PyYAML 時 rc=2，不當成通過；`run.sh` 在本機缺 PyYAML 時明說略過，與 `oracle.py` 同一個做法。
+  - `--selftest` 對 `test/fixtures/actions-pin-*.yml` 逐一比對：11 個正向要通過而且 lint 數到的 `uses` 數與宣告相符，
+    44 個負向要**因宣告的那條規則**而紅（違規行的規則標記要恰好等於宣告，多一條少一條都算失敗），
+    每條規則至少要有一個 fixture 因它而紅，預設模式「一個 `uses:` 都沒看到」的守衛三面都驗。
+  - CI：`shellcheck-bats` job 原本跑 `lint-ci-log-filter` 的那個 step 接著跑 `lint-actions-pin.sh`（selftest 在前，再檢查真的
+    workflow），shellcheck 清單也加上它。
+    `test.yml` 第一個 job 開頭那段註解不再寫死「三個 job」，改成指向這條 lint 與 `dependabot.yml`。
+  - 已知邊界：不驗 SHA 是否真的是註解寫的那一版（那要連網）；`persist` 規則只認 `actions/checkout` 這個名字；
+    PyYAML 不是 GitHub 的解析器（PyYAML 拒絕的檔在這裡是紅的，兩邊都接受而結構不同的檔是盲區）。
 
 ### Added
 
+- **個人 lens 和內建或已安裝的 `pai-lenses` 撞名時，報表會提示（#41）**。`~/.claude/pai-lenses/<profile>.csv` 裡的一條 lens
+  被公共層收錄之後，本機那條會安靜地被忽略，看起來還在生效。`bin/pai-collect-lens-layers` 現在多產生兩種提示，放在原本的
+  `warnings`，五個 skill 都逐條照印：
+  - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）；
+  - 內容不同、沒標 `override`：「沒生效，要取代請標 override」。
+  - 只提示，不刪、不改任何檔案，`lenses`／`layers` 的輸出不變。「內容相同」比 `focus` 與 `needsSrt`，比的是 CSV 解析後的值
+    （引號、欄位順序、BOM、CRLF、頭尾空白不算差異），其餘逐字比；比的對象是沒有這條個人 lens 時實際在跑的那一條。
+    完整規則見 `references/lens-layers.md` §5。
+  - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。
+  - 測試：bats 11 條；node 1 條，逐一放一條個人 lens，拿 collector 的提示對 harness 實際的疊加結果。
+- **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
+  - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
+  - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
+  - **key 只從環境變數讀**：先 `CODEX_API_KEY`，沒有才 `OPENAI_API_KEY`。沒有旗標或檔案可以放 key。兩個都沒有時，在送出請求或建立 run 之前就 exit 1，訊息寫出兩個變數名。環境裡有 key 不算選了這條路，兩條路之間沒有自動退路。
+  - **key 不落地**：不在 argv、`meta.json`（只記 `auth` 的值）、`prompt.txt`、`status`、`lock`、`worker.log`、stderr 與輸出檔。`--auth` 的值不合法時訊息不重印那個值。
+  - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕；回應本體若含 key 的原文會被移除。`codex-call` 自己不重試。
+  - `--detach` 支援 `--auth`；`meta.json` 的 `auth` 不是已知的值時 worker 以失敗結束，不改走另一條路。
+  - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`、§7 三個新的測試鉤子、§9 五項新增的已知限制。
+  - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。
+  - 測試：`test/codex-call-auth.bats`，41 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。
+- **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時重印到 stderr（stdout 仍只有 `DONE <path>`）。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（worker 不改寫它，run 目錄在回報後就刪除），改成由 `--poll` 重印。
+- **`codexServiceTier`：Codex 那一席的 service tier 由呼叫端指定（#122）**。原本 `codex-call --service-tier` 寫死成 `fast`。沒給、`null` 或 `''` 時仍是 `fast`，這一項不改命令列，也不改 codex 席次的存檔鍵（同一版的 #76、#108、#113 改了 codex 席次的 prompt，鍵還是會變）。`codex-call` 把 `fast`／`priority` 翻成 `priority`、`flex` 翻成 `flex`，其他名稱原樣送出（例如 `ultrafast`），所以 engine 只檢查形狀（`[A-Za-z0-9._-]`，1 到 64 字元）；形狀不對或不是字串時在派發前 throw，codex 關閉時也一樣。`stats.codexServiceTier` 是交給 codex 席次的 tier（那一席之後被略過或出錯時照樣回報），codex 關閉時，以及沒有派任何席次就回傳時（未知的 profile、組合後沒有 lens），是 `null`；這是 engine 交出去的值，backend 實際用了哪個 tier 要等 #111。由 codex-pro 的 profile 提供預設這一半沒有做。external-consumer contract 的派發前 throw 多一種（連同 #115，從三種變成五種）。
+- **`agentEffort`：指定 lens reviewer 與 devil's-advocate 的 effort（#115）**。值是 `low`、`medium`、`high`、`xhigh`、`max`；套到每個 lens（含各 replica）與 devil's-advocate，兩者用同一個值。驅動 codex-call 的包裝 agent、`checkpoint-init` 與 `scratch-cleanup`（#137）做的是機械性的工作，維持原設定（不帶 effort／`low`）。沒給、`null` 或 `''` 時不送 effort，這一項不改任何 `agent()` 的 prompt 與 opts。明寫的不合法值在派發前 throw，比照 `agentModel`。`stats.dispatchEffort` 回報要求的 effort（沒給時是 `null`），early-return 的結果也帶；和 `dispatchModel` 一樣是要求值，不是量到的值。存檔：給了 effort 時，lens 與 devil's-advocate 的席次鍵加上 effort，改 effort 和改 model 一樣讓這些席次從頭做；codex 席次的鍵不變；沒給時這一項不改任何鍵。但同一版的 #113、#137 改了 lens 與 devil's-advocate 的 prompt，所以 2.26.0 留下的部分結果升級後仍會改名為 `.prev-N`、從頭做。external-consumer contract 的派發前 throw 多一種（連同 #122，從三種變成五種）。
+- **lens 與 devil's-advocate 的呼叫失敗時重派一次，再記為沒完成（#124）**。原本 `agent()` 一失敗就記為沒完成、出 HIGH integrity，暫時性的錯誤（例如 `ENOTFOUND`）也一樣，要靠接回（會連帶重跑排在後面、已經做完的席次）或另派一個 devil's-advocate 看不到的 agent 補救。現在以同一個 prompt 與設定再派一次；第二次也失敗，維持原本的 fail-closed HIGH。失敗包含 reject 與回 `null`：依 Workflow 的文件，API 錯誤在 runtime 自己重試之後仍失敗時，`agent()` 回的是 `null`，不是 reject。使用者略過一席也是回 `null`，script 分不出來，所以**使用者略過的 lens 或 devil's-advocate 會再被派一次**，再略過一次才記為沒完成。重派在該席次自己的 thunk 裡，barrier 等它結束，devil's-advocate 看得到每個完成的席次；devil's-advocate 自己失敗也重派一次。不重派的情形：reject 的錯誤訊息看起來是用量上限、呼叫端給的 token 預算用完、拒答、取消或中斷（字樣有一部分是用戶端實際印的，例如 `You've hit your monthly spend limit`、`You're out of extra usage`、`You're out of usage credits`，其餘是猜的；它們會不會以 reject 出現沒有文件；沒有訊息時一律重派一次）、codex 席次（非阻擋，而且重派要再付一次 codex-call）、`checkpoint-init` 與 `scratch-cleanup`。各 replica 各自重派。`stats.retriedSeats = [{ seat, recovered }]` 列出重派過的席次（沒有派任何席次就回傳時是空陣列）；這些多出的派發不算在 `stats.agents` 與 `maxAgents` 裡。存檔開啟時，第二次呼叫從第一次寫下的紀錄接著做，可能列在 `stats.checkpoint.resumedSeats`；第一次已經寫下 `done` 才失敗的，第二次從頭做。codex 席次回 `null` 時，INFO 的說明改成兩種來源都寫（原本只說使用者略過）。五個審閱 skill 的報告在 `retriedSeats` 非空時寫出重派過的席次與是否成功；這種席次就算同時列在 `resumedSeats`，也照重派寫，不說成接回了中斷前的紀錄。
+- **`contextFile`：context 可以只給路徑（#117）**。比照 `diffFile`，engine 把路徑交給原本收 `contextBlock` 的席次（每個 reviewer lens、codex 的包裝席次），由它們用檔案工具讀，內容照舊當成 DATA，放在 `DATA_GUARD` 之後；devil's-advocate 收不到讀檔指示（checkpoint 開啟時它的命令裡看得到路徑，見 #116 那一條）。codex 的包裝席次收到路徑但被交代不要打開：第 1 步的命令把檔案內容接在 `contextBlock` 之後、artifact 之前，放進 codex-call 的 prompt 檔，包在自己的 `<<<PAI_ENSEMBLE_CONTEXT_FILE_BEGIN>>>`／`END` 之間，內容裡形狀像 sentinel 的字串先換掉；檔案大小沒有上限，讀不到就不啟動 codex-call。沒有 `file`／`diffFile` 時，它（連同 `contextBlock`）就是 Codex 要審的東西，同樣標明是資料。`contextBlock` 與 `contextFile` 可以同時給，兩者都交付（區塊在前）：artifact 指紋那一行要留在 `contextBlock`，因為 args 只存 `contextFile` 的路徑。checkpoint：路徑進 `dirKey`，檔案的位元組進 lens 與 devil's-advocate 的 artifact 雜湊，也進 codex 席次的，context 檔改了，跑讀檔器的席次不接回舊紀錄。比照 `diffFile`，engine 只看有沒有值、不檢查型別。沒給 `contextFile`（含 `null`、空字串）時，所有席次的 prompt 與 checkpoint 目錄逐字不變。協定見 `references/checkpoint-protocol.md`。
+- **`/ensemble-contribute-lenses`（`bin/pai-contribute-lenses`）**：把 `~/.claude/pai-lenses/<profile>.csv` 裡選的 lens 備成公共 lens pack（`pai-lenses`）的一條驗證過的分支。每次都在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑 `validate.py`，全部通過才印出推送與開 PR 的兩行指令；**不推送、不 fork、不呼叫 `gh`**，不碰使用者的工作樹或既有的 clone，任何一步沒過就刪掉臨時目錄。只收既有 profile，新 profile 仍照 `references/lens-layers.md` 手動做。上游已有同名、內容不同的 lens 時要給 `--override-reason 'KEY=理由'`；`override` 欄依上游決定，不照抄本機那一欄。focus 沒用雙引號包住而被逗號截斷、或含看不見的字元時停下，不送出殘缺的 lens；輸出寫明會公開的 commit 作者，git 沒設定 email 時停下。測試用本機 bare repo 當上游走完整條路徑，`[39-NN]` 對應 #39 那 29 個 HIGH。需要 `python3`、`git`、`node`，而且上游的預設分支要已經有 `plugins/pai-lenses`（#39）
 - **`bin/pai-list-profiles`** — 印出 `PROFILES` 的 profile key。**profile 的存在性必須查真源**：
   `references/builtin-lenses.csv` 是**由 lens 產生**的投影，`lenses: []` 的 profile（`custom`）
   在裡面一列都沒有。拿投影問存在性對 `custom` 必定答錯。
@@ -67,18 +113,466 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     equality 守得住「同步」，守不住「有 bump」。**git 跑不起來時報錯而非略過** ——
     「閘門沒跑」與「無需 bump」是兩回事
   - `check_csvs` 內的 profile 檢查 — CSV 檔名必須是既有 profile（真源查 `bin/pai-list-profiles`）；
-    並對「lens 進不到該 profile 專屬 skill」的情況發警告：`minutes` **有**專屬 skill
-    （`/ensemble-minutes-review`，v2.22.0 出貨）但尚未呼叫 collector（接線缺口，追蹤於 #40），
-    `general` / `custom` 則本來就沒有專屬 skill。兩種情況下該 profile 的層 ②③ lens 都只在
-    `/ensemble-compose --base <profile>` 生效。**這個警告是掃 SKILL.md 文字的啟發式，
+    並對「lens 進不到該 profile 專屬 skill」的情況發警告：有專屬 skill 但它沒有呼叫 collector
+    （前例是 `/ensemble-minutes-review`，本版由 #40 接上），或像 `general` / `custom` 本來就沒有專屬 skill。
+    兩種情況下該 profile 的層 ②③ lens 都只在 `/ensemble-compose --base <profile>` 生效。**這個警告是掃 SKILL.md 文字的啟發式，
     可能誤判**（R5 實測：註解掉的呼叫會被判成沒接、散文提及會被判成已接），訊息本身有標注
   - CSV 形狀：未知 header 欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus` 的列、
     整份複製 catalog 造成的欄位錯位，全部改為 error
 - CI 帶 `--base` 並改 `fetch-depth: 0` —— 預設 shallow clone 會讓 `git diff base...HEAD` 失敗，
   bump 檢查會安靜地不存在。
+- `test/skill-lens-wiring.bats`（#40）：24 個 case（`grep -c "^@test" test/skill-lens-wiring.bats`）。以
+  `skills/ensemble-*-review/` glob 列舉每一支專屬 review skill，依 markdown 的 fenced block 與 `Phase N` 標題
+  切段做**結構**檢查，五條判準（第五條「逐條印 `warnings`」是 #41 加的，也對 `ensemble-compose` 跑）：派發段的 shell fenced block 有一行**命令形狀**的
+  `python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" <自己的 profile>`（行首即 `python3`，
+  因此行尾註解 `true # python3 …`、`echo '…'`、`true || python3 …` 都不算；#65 verify R2-1）且在派發模板之前；
+  每個派發模板（`Phase N` 段內、含 `profile` 鍵**與**另一個派發標記鍵的 json / javascript block —— 只帶
+  `profile` 的反例或寫在 Phase 段外的示範不算；R2-7）帶 `customLenses`；同一批模板的 `profile` 都等於自己
+  （因此不是 `custom`）；派發之後的 Phase 段有一句「印 provenance 行」—— 同句共現 ＋ 固定否定詞表的啟發式，
+  否定詞表補上 `不印`／`不再印` 這類「不」緊接「印」的寫法（R2-2）。每條判準都有 mutation case：在暫存副本上
+  把呼叫換成「⚠️ **不要**呼叫 …」、註解掉、改成行尾註解、包進 `echo`、前綴 `true ||`、換 profile、刪模板的
+  `customLenses`、`profile` 改 `custom`、刪報表段的 provenance、改成「**不要**印」或「一律不印」—— 斷言變紅
+  且紅在該判準；插入反例 block 仍綠、插入反例後刪掉真模板則紅在 dispatch；另有 verify R1 實測的兩組合
+  （minutes 三處、lecture 兩處）。
+  上一版（只 grep 字）對其中的否定句、刪 `customLenses` 那一行、刪或否定報表段 provenance 仍綠；
+  註解掉、換 profile、`profile` 改 `custom` 則上一版就會紅 —— 這幾條 case 是把既有保護釘成迴歸，
+  不是新抓到的缺口（#65 verify R1、R2-8）。R2-1/2 新增的四種 mutation 在 R1 版的結構檢查下仍綠。
+  它只證明指令寫在對的位置、以可執行的形狀，**不證明模型照做**；跨句否定（fence 旁寫「下面這段已停用，
+  不要執行」）與表外否定寫法看不出來；不涵蓋 `ensemble-compose`。
+  `validate.py` 的 `collector_wiring` 只在該 profile 有 pack CSV 時才看、只印 warning 且自承啟發式。
+- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。
+  - **做法**：`oracle_selfcheck.py` 加 `--only 代號,…`（只跑那幾項：項次，或編號之前六組檢查的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`；認不得的代號 rc=2、什麼都不跑）與 `--list`（代號、稱呼、說明，JSON 一行）；有項目紅時最後一行列出**全部**紅的代號。`mutation_check.py` 從說明第一個 `→` 之後讀出點名的項目（「selfcheck 77」「第 1 項」、探針檔名、`--selftest-aud`、「…」裡的說明片段），先只跑它們。162 靶每一靶都點得出至少一項（五個靶的說明補了探針檔名）。
+  - **判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅就跑整套，由整套決定。說明點錯、點漏、點到在這個平台被跳過的項目，代價只是慢，不會變成存活；那時證據會寫「點名的 N 沒有紅，跑了整套」。
+  - **取的預設，待維護者裁決**：(1) 發版前的量測（`--no-cache`）**不**先跑點名的項目，每一靶都跑整套，證據與先前一樣是整套的；要比對開著與關著的判定，關著用 `--no-cache`，開著用 `--cache <新檔>`。(2) 範圍只有 `oracle-inverted`，`oracle`（24 靶，每靶跑全部 fixture）沒有做。
+  - **連帶**：`oracle_selfcheck.py` 不再寫 `.pyc`。點名的項目幾秒就跑完，換上突變與還原可以落在同一秒，長度又相同時 `load_oracle()` 會讀到另一份的編譯結果。`main()` 的迴圈抽成 `run_items()` 與 `check_groups()`，四個 `selfcheck-matcher` 靶重新錨定。
+  - **沒有做的**：開著與關著各跑一次全輪的逐靶比對。
+  - **測試**：`--selftest-matcher` 加「逐項執行」4 案與 `--list`、`--only`、編譯結果的檢查；`selfcheck-matcher` 加十個突變靶（737 → 747），十個都被殺。`test_validate.py` 加五條（說明的三種寫法、每一靶都點得出存在的項目、先跑點名的項目而判定不變、`--jobs` 的 worker 收到同一個選擇、紅的項目那一行兩邊字樣一致）。
+  - **合併後要重量的範圍**：`oracle_selfcheck.py` 是 `oracle`、`oracle-inverted`、`selfcheck-matcher`、`history-matcher` 四組的輸入，`mutation_check.py` 與 `test_validate.py` 是另外三組的輸入：除了 `lint`（313 靶）以外都要重跑，範圍與 #109 相同。`mutation-cache.json` 沒有動。
+
+- **`mutation-cache.json` 記下人看得懂的環境指紋，鍵對不上時說得出是哪一項變了（#91 建議 1）**。快取檔只存雜湊：環境指紋曾在一次重開機之後變了，變的是哪一項沒有釘出來；#118 的語系那一次是另寫一支只算鍵的腳本才看出來的，工具自己的輸出只有「沿用 0 靶、重跑 737 靶」。
+  - **存什麼**：存檔時在快取檔最外層加一個 `fingerprint` 欄位：`sha256`（指紋全文的雜湊）與 `items`（指紋逐行：每一支 bash 的路徑與版本行、python、PyYAML、平台、`sandbox-exec`、`/bin/sh`、`ORACLE_*`、`TMPDIR`／`TEMP`／`TMP`）。逐行的那一份遮過本機路徑（家目錄記成 `~`、暫存目錄記成 `<TMPDIR>`，同殺手證據用的 `_mask_local_paths`），不可列印的字元改成跳脫寫法、單行上限 400 字、最多 64 行：快取檔進公開的 repo，`test_committed_mutation_cache_has_no_per_user_paths` 會擋含家目錄的快取檔。
+  - **鍵沒有變**：這個欄位只給人看，沿用與否仍然只看鍵（鍵裡的是指紋全文）；鍵的算法、`version`（仍是 1）、`load_cache(path)` 的回傳都沒有變。`load_cache(path, with_fingerprint=True)` 另回指紋與它的問題，逐項檢查形狀（兩個鍵、64 位十六進位、1 到 64 行、每行 400 字以內且不含控制字元）；不合規格就當成沒有記並說出原因，結果照樣讀進來。
+  - **沒有指紋的舊檔**：repo 裡提交的那一份是 #91 之前量的，沒有這個欄位。工具照樣讀、照樣沿用，輸出說「快取檔沒有記環境指紋」；全部沿用的一輪不寫快取檔（不為了補欄位改寫它），有寫入的一輪才記下。**`mutation-cache.json` 這個改動沒有動，也沒有重新產生。**
+  - **印什麼**：一輪的開頭（前置檢查之前）印快取檔記的指紋與現在的差在哪幾項，同一項的「快取檔」與「現在」排在一起；收尾在「快取：沿用 N 靶」旁邊再印一次。遮過之後逐行相同、雜湊卻不同時，說差異在被遮掉的部分並列出被遮過的行。
+  - **`--explain-cache`**（#91 上 2026-11-17 的補充建議）：只算鍵，印現在的指紋、它與快取檔記的差異、每個守備單位「靶數／鍵在快取檔裡的數」；不跑前置檢查、不跑任何靶、不寫快取檔。這個容器裡對 737 靶是秒級。
+  - **沒有做的**：建議 2（快取檔記產生它的全輪的樹 SHA 與時間，`--check-targets` 檢查祖先關係）與建議 3（快取不進版控）是維護者的決定，沒有動。指紋欄位和整個快取檔一樣沒有來源驗證：改了它只會讓印出來的差異不實，不會讓任何靶被沿用。
+  - **測試**：`test_validate.py` 加五條（欄位的寫入與 `load_cache` 的逐項檢查、遮蔽與可寫性、逐項差異、一輪的輸出與舊檔、`--explain-cache`）。沒有這個改動時五條都不過。
+  - **合併後要重量的範圍**：和 #118 相同，`mutation_check.py` 與 `test_validate.py` 是 `validate`、`neutralise`、`oracle-cookie` 三組（116 靶）的輸入，這三組要重跑；其餘五組的輸入沒有動。下一次有寫入的一輪會把指紋記進快取檔，快取檔的 diff 會多出最前面的 `fingerprint` 一段。
+
+### Changed
+
+- **BREAKING：engine 與 `codex-call` 不再有內建的 model／effort 預設（#49）**。以前沒傳時用 release 當下寫死的一組值，換代之後會過時，然後默默跑在沒人選的模型上。現在少給任一個就停下，不派發、不送出請求。
+  - **`codex-call`**：新的呼叫（同步或 `--detach`）必須同時給 `--model` 與 `--effort`。少給、空字串或只有空白 → exit 1，在讀 prompt、讀 auth、建立 run 之前，訊息點名缺的旗標。`--poll`／`--abort`／`--force-reap` 不需要。
+  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
+  - **呼叫端要做的事**：兩個值都已經明確傳的不用改；其餘的兩個都傳（可照 `references/codex-governance.md` 從 codex-pro 解析），或在 engine 傳 `codexEnabled: false`。釘選 `codex-call` 快照的下游在更新快照前，先確認每一個呼叫都傳兩個值，額度探測這類小呼叫也算。遷移說明在 `references/codex-call-contract.md` §8。
+  - **skill**：`references/codex-governance.md` 新增「解析失敗時」：codex-pro 缺席、或哪一層都沒有給值時，整個審閱停在清楚的訊息，不派發任何 agent，也不自己改成不跑 Codex。那段命令成功時把兩個值印在 stdout。舊路徑（Backend B）以前沒寫要先解析，命令又讀另一次 Bash 呼叫設的變數（到那裡已經是空的）；現在派發前先解析、把字面值填進命令。`ensemble-eval --codex` 以前沒寫要傳這兩個值，已補上。
+  - 測試：新增 `test/codex-call-required.bats`，7 個 case（`grep -c "^@test" test/codex-call-required.bats`），與 `test/codex-governance.bats`，7 個 case（`grep -c "^@test" test/codex-governance.bats`）——後者把文件裡的解析命令抽出來執行；`ensemble-workflow.test.mjs` 新增 3 則。既有測試的每個呼叫都改成明確傳兩個值。
+- **skill、CLAUDE.md 與 README 不再寫 Codex 的模型世代名稱（#49）**：那些名稱已經過時，實際用哪一個由 codex-pro 的治理契約決定。Fast mode 的倍率依模型而定，也不再寫固定數字。
+- **`plugin.json` 與 `marketplace.json` 的 description 改成兩句話，不再帶版本紀錄（#86）**。原本 `plugin.json` 的 description 有 1,662 字元，是從 v2.22.0 往回累積的 release notes，停在 v2.22.0；marketplace 的 entry 也停在 v2.21.0。現在兩處相同：說 plugin 是什麼（多個角度互不重疊的 Claude reviewer、devil's advocate、可加的 Codex 跨模型盲驗、合併去重）與 Codex 走 `bin/codex-call`，不含版本號；版本紀錄只在本檔。`version` 欄位不動。新增 `test/plugin-manifest.bats`：description 不含版本號、兩處相同、最多 400 字元。
+- **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
+- **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock` 與 `contextFile`（#117）的內容，所以 `daFocus` 不能引用只寫在那兩處的內容，也不能要它去讀逐字稿。checkpoint 開啟時，devil's-advocate 的 checkpoint 命令裡看得到 `contextFile` 的路徑（用來雜湊），所以那條命令後面加一句：命令裡的路徑只用來雜湊，不在 artifact 清單裡的不要打開。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次，審閱架構表也不再把 devil's-advocate 標成「需要逐字稿」；`ensemble-compose` 的 `--focus` 說明補上同一件事。沒有新增 `daContext`；沒給 `contextFile` 時，devil's-advocate 的 prompt 不因這一項改變。測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
+- **給了 `contextBlock` 或 `contextFile` 時，codex 席次的 prompt 變了（#108、#117）**，它的席次鍵跟著變；包裝 agent 的 prompt 多出一份 context（在命令裡），而且要在一次 Bash 呼叫裡把它寫出來。
+- **codex 席次的 prompt 變了（#76）**，所以它的席次鍵也變了：升級後第一輪，舊版 run 留下的 codex 席次紀錄與 journal 快取對不上，接回舊 run 時 codex 席次會從頭做（開新的 codex-call）。這一項不改其他席次的 prompt；lens 與 devil's-advocate 的變動見下方 #113、#137。
+- **`pai-lenses` 併回 `plugins/pai-lenses/`**（`git subtree`，保留其 3 個原始 commit）。
+  marketplace source 由 `{"source":"github",...}` 改為 `./plugins/pai-lenses`，與主 plugin 一致。
+  併回理由：`bin/pai-collect-lens-layers` 的 `PACK_PLUGIN` 寫死單一 pack 名、只 glob `*/pai-lenses`，
+  架構只認一個官方 pack，「讓第三方各自發 pack」的分離理由不成立；且層 ③ 要回流時，
+  判定目標層與開 PR 都得跨兩個 repo。舊 repo 已封存並在 README 指向新位置。
+- **`test/assert-tap-complete.sh` 可以在標籤之後接錨點案例名**：給了錨點時別的案例可以 skip，每個錨點都必須有一條沒有 skip 的 `ok`。
+  macOS job 的 pai-codex-bundle step（#45）原本把同一套守衛手寫在 workflow 裡，而那段寫法不在 `lint-ci-log-filter.sh --strict` 的文法內；合併時改成呼叫這一支。`--selftest` 由六種 TAP 輸入增為十種。
+- 其 `validate.yml` 併入 root `test.yml` 為獨立 job（`manifests-and-lens-pack`）——
+  併入後落在 `plugins/` 下的 workflow 不會被 GitHub 執行，故移除以免誤導。
+- **主 plugin 的 `description` 不再累積歷代 release note**，只保留功能敘述 + 當版一行（合併時再依 #86 拿掉當版那一行）。
+  > **揭露（#33 verify R10 M9）**：這個動作刪掉了 v2.19.0–v2.22.0 之間的版號註記（兩份 manifest 在 base 上各四段且不一致：marketplace.json 領頭 v2.21.0、plugin.json 領頭 v2.22.0——正是 R11 抓到的不同步；聯集五個版號），而那些是使用者
+  > 在 `/plugin` 清單裡看得到的唯一版本說明（CHANGELOG 不在 plugin UI 裡）。先前 Fixed 段
+  > 只寫「接回功能敘述」，讀起來像單純還原，**沒有揭露刪除** —— 本 PR 一路在抓的
+  > 「修一半的宣稱」在變更紀錄層的鏡像。歷史註記從此以 CHANGELOG 為準。
+  > 本 PR 新立的 description-drift 閘門對此結構上是盲的（它只比對兩份是否相同）。
+- **shellcheck 與 py_compile 的受檢清單改成列舉（#30）**：`.github/workflows/test.yml` 與 `test/run.sh`
+  原本各有一份寫死的 shellcheck 清單與一份寫死的 py_compile 清單（`bin/pai-parse-lens-csv`、`bin/pai-collect-lens-layers`；
+  #34 把後者延後到這裡）——新增的 script 預設不被檢查、CI 照樣全綠（#33 verify R11 還抓到兩份 shellcheck 清單互不為超集）。
+  現在四處都呼叫新的 `test/shellcheck-all.sh`（shell：預設模式；python：`--python`），列舉與分類只有一份實作：
+  - **來源**：本檔被它所在的 git repo 追蹤時，用該 repo 頂層的 `git ls-files`（repo 級，只看 tracked 檔）；
+    不在 git 裡、或本檔**不被外層 repo 追蹤**（plugin 目錄被 vendor 進別的 repo）時，退回 `find` 掃 plugin 目錄並明說。
+    來源指令的輸出先落檔並檢查退出碼，失敗就紅（不拿部分清單繼續）。
+  - **收入**：shell = `*.sh`／`*.bash`，或 shebang 直譯器是 sh／bash／dash／ksh；python = `*.py`，或直譯器是
+    python／python3／python3.N。經 `env` 時跳過 env 的選項（含吃參數的 `-u`／`--unset`／`-C`／`--chdir`／`-a`／`-P`、
+    `-S` 與黏寫形式、`--`、BSD 的 `-L`／`-U`）與 `NAME=VALUE` 指派。python 以 `python3 -I -X pycache_prefix=<暫存> -m py_compile`
+    編譯：`-I` 讓受檢 repo 的根目錄不進 `sys.path`（repo 裡的 `py_compile.py` 遮蔽不了標準庫），bytecode 寫進暫存目錄，
+    不在工作樹留 `__pycache__`。
+  - **sh／python 兩用檔算 python**（合併時加）：shebang 是 `sh`、第二行以 `''''exec python` 開頭的檔（`bin/pai-artifact-fingerprint`，#110）
+    由 python 模式編譯，不交給 shellcheck。
+  - **排除（逐行印出、附理由）**：`*.bats`（`lint-bats.sh` 專責）、**直接位於 `test/`／`tests/`／`eval/` 底下的
+    `fixtures/`** 裡的 script（本 repo 放故意寫壞輸入的慣例位置；其他叫 `fixtures` 的目錄照常檢查）、symlink、
+    tracked 但已刪除的檔、其他直譯器（swift／node／bats…，列出來讓「沒被任何人檢查」可見）。
+  - **判定不了 → 紅，不是 skip**：shebang 只按空白切字，不做 `env -S` 的引號／跳脫／`${VAR}` 展開；直譯器（或它之前的字）
+    含 `"`、`'`、`\`、`$`，或 env 帶了不認得的短選項 → `error:shebang`，逐檔列出並紅（兩種模式都是）。
+  - **護欄**：列舉為空 → 紅；副檔名規則或 shebang 規則任一零命中 → 紅（#30 自己的故障形狀：來源若只列 `*.sh`，
+    extensionless 的 `bin/` script 全數消失而清單仍非空）；shell 模式下本檔不在列舉裡、或自我路徑是空字串 → 紅。
+  - **`--selftest`**（CI 與 `run.sh` 都先跑）驗：分類規則與 git 來源的**完整集合逐字比對**（含 extensionless shebang、
+    tracked symlink、bats、fixture、已刪除檔、untracked 不列）；env 選項／指派與 ksh／dash／sh／python 直譯器；
+    呼叫者的 `GIT_INDEX_FILE` 不被自測改寫（自測開頭清掉 `git rev-parse --local-env-vars` 列出的變數）；
+    三道護欄各自以**自己的訊息**紅；本 checkout 的來源判定給出非空的自我路徑、它出現在真實列舉與 `--list` 輸出裡；
+    假的 `find`／`git` 印出部分結果後 exit 1 → 紅；shellcheck 與 py_compile 的非零都傳出來、且不留 `__pycache__`；
+    vendored 副本（外層 repo 不追蹤本檔）退回 find 且不掃外層、被追蹤時改用外層 git 來源、沒有 repo 時退回 find。
+  - **鑑別力用 mutation 量，不靠宣稱**：`../pai-lenses/scripts/mutation_check.py` 新增守備單位 `shellcheck-all`，
+    33 個（`grep -c "shellcheck-all.),$" ../pai-lenses/scripts/mutation_check.py`）靶，除了兩用檔那一個，每個對應 #30 verify R1／R2 的一列。
+    R1 報告的三個存活突變體（來源只列 `*.sh`、空列舉護欄關掉、自我路徑變空）在上一版的 selftest 下全綠，現在各自轉紅。
+    `skip:unreadable` 的靶只在非 root 下殺得掉（root 讀得到任何檔，selftest 以 root 跑時略過該子案例並明說）。
+  - **#30 verify R2**：
+    - selftest 在 **bash 3.2**（macOS `/bin/bash`）上以 `mapfile: command not found`（rc=127）紅——`run.sh` 第一步就死。
+      改成逐行 `read`；selftest 的子行程改用 `"$BASH"`（同一支直譯器），並新增 case 0：對本檔做最小的靜態掃描，擋
+      bash 4+ 語法回到這支（CI 是 bash 5，跑不出 3.2 的錯）。
+    - selftest 補上兩個 production path 的斷言：`--python --list` 只有 `py:*`（兩條規則各至少一行、沒有 `sh:`）；
+      排除清單在 `list`、`check` 與正式 dispatch 的完整執行裡都逐行印出（`skip:bats`／`fixture`／`symlink`／`missing`，
+      非 root 另驗 `unreadable`）。先前把 `--python` 接成 `lang=sh`、或把 `skip:*` 的收集整條拿掉，selftest 都照綠。
+    - 來源判定只在「確定的否定」時退回 `find`：`git rev-parse` 的探索失敗訊息（`not a git repository (or any …`）、
+      `git ls-files --error-unmatch` 的 rc=1。index 損壞、`GIT_DIR` 指錯等 → `列舉來源失敗` 紅，不再以
+      「vendored／不在 worktree」的錯誤理由拿 rc=0。
+    - selftest 隔離使用者／系統 git 設定（`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_CONFIG_NOSYSTEM=1`，fixture 一律 `git add -f`），
+      「沒有 repo」子案例以 `GIT_CEILING_DIRECTORIES` 把探索擋在 fixture 目錄——`TMPDIR` 指進某個 git repo 時不再誤紅。
+  - shell 的列舉結果是舊寫死清單再加上 `test/oracle-probes/lint-without-rule-messages.sh`（#34 併入 PR #61 那一輪新增的反向探針；
+    舊清單沒列到它——正是寫死清單的故障形狀）；它不在 `fixtures/` 底下，所以照常受檢、shellcheck 通過。python 的列舉比舊的寫死清單多出 pack 的 `scripts/*.py` 與 `test/` 底下的 `*.py`，
+    全部可編譯。pack job 自己的 `py_compile scripts/*.py`（glob）不動。
+  - 仍不涵蓋：workflow `run:` 區塊裡的 inline bash（需 actionlint 之類，另一個決定）。
+- `bin/pai-list-profiles` 的 CLI 契約（#42）：先前任何參數都被靜默忽略、走 keys 模式；現在只接受零個參數或
+  `--json`，其餘一律 rc=2（用法錯）。本 repo 內唯一的呼叫端（validate.py、bats）已對齊；外部腳本若曾帶多餘參數呼叫它，
+  現在會失敗而不是安靜地印 key 清單。
+  測試 143 → 144 條（lint 形式的宣稱只留在最新一段——#42 起是 155）；
 
 ### Fixed
 
+- **`bin/pai-collect-lens-layers` 遇到讀不到的那一層會出聲，不再崩潰或看起來像沒裝（#56）**：
+  - pack 的 `lenses/` 或 `~/.claude/pai-lenses/` 沒有搜尋權限時，Python 3.13 以前整支 traceback、exit 1，連讀得到的那一層也沒了
+    （3.14 起會變成沒有警告的 `absent`）。現在那一層是 `corrupt` 加一條警告，另一層照常。
+  - `<profile>.csv` 是懸空的 symlink 或不是一般檔時，原本是安靜的 `absent`，現在也是 `corrupt`。
+  - marketplace 目錄或 cache 根目錄看不進去時，原本安靜略過、可能改選較低的版本，現在會警告。
+  - `pai-lenses/` 是空目錄時不再說「已安裝但 plugin.json 缺 version」；有目錄被略過、旁邊只剩非 semver 目錄時，警告改說有目錄被略過。
+- **`bin/pai-parse-lens-csv` 不再安靜截斷 focus（#41）**：某一列的欄位數多於 header（多半是 focus 裡的逗號沒用雙引號包）時 exit 1
+  並點名第幾列。原本照收，reviewer 只收到第一個逗號之前的字，錯位的值還可能被當成 `override`。pack 的 CSV 早就由 `validate.py`
+  以同一個判定擋下，個人的 CSV 與 `--lens-file` 沒有這道檢查。多出來的欄全是空的（尾端多逗號）仍照收。
+  少一個右引號也 exit 1：原本後面幾列會整段被吞進那一欄，那幾條 lens 就不見了。
+- **`validate.py` 補上幾種「CI 全綠、使用者卻裝不到或少了 lens」的寫法（#33）**：
+  - CSV 少一個右引號（同上）；`plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name`／`owner`。
+  - 字串 `source` 不以 `./` 開頭（`plugins/foo`、`github:o/r`、URL），以及 `{"source": "local"|"path"}`、缺 `source` 欄的物件：
+    Claude Code 的 schema 都不收（以 `claude plugin validate` 2.1.358 實測），原本印「版本一致 ✓」、警告或靜默略過。
+    遠端來源要寫成物件。`./`（plugin 就在 repo 根）是合法寫法，原本靜默略過，現在照樣比對。
+  - 從別的 plugin 搬一個檔進 pack 時，原本把來源目錄當成 pack 的舊位置：從另一個 pack 搬來的 lens 不要求 bump；
+    同一個 PR 新增 pack 時則拿主 plugin 的版本來比、誤紅。
+  - 含 NUL 或過長的字串 `source` 不再讓整道閘門中途停下。
+- **lens 的 key 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源：
+  lens 叫 `codex` 時，全部 lens 都失敗也會因為 Codex 席次成功而判 PASS，devil's-advocate 也看不到它的 finding。現在 harness 把它記為
+  `ignored`（`stats.lensProvenance` 的條目帶 `reason: "reserved"`），pack 的 CSV 由 `validate.py` 擋下。
+- **`test_validate.py` 的 fixture 用固定的版本號（#33、#42）**。原本拿 repo 當下的版本，再「bump」到寫死的 0.3.0：`pai-lenses` 一發
+  0.3.0，兩條測試就永久變紅，照 README 加 lens 的 PR 過不了 CI。
+- **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
+  沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
+  它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
+- **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。
+- **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會 `git init` 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
+- **`test/codex-call-detach.bats` 在非 macOS 上會 `rm -rf` 外部環境的 `$TMP`（#152）**。`setup()` 在 `TMP="$(mktemp -d)"` 之前就 skip（不是 macOS 或沒有 swift），bats 照樣跑 `teardown()`，而 `teardown()` 無條件 `rm -rf "$TMP"`，刪掉的是外部環境繼承來的值（很多容器 export `TMP=/tmp`）；同一個 teardown 還會在 `BASE` 沒設時對 `/*/` 的每個目錄名呼叫 `--abort`，並在 `HOME_ORIG` 沒設時把 `HOME` 設成空字串。現在 `setup()` 一開頭 `unset SETUP_DONE BASE`，`mktemp` 之後才設 `SETUP_DONE=1`，`teardown()` 第一行 `[ -n "${SETUP_DONE:-}" ] || return 0`，`BASE` 沒設時不迴圈。`codex-call-json-schema.bats` 與 `codex-call-stream-framing.bats` 的 teardown（只還原 `HOME`，不刪東西）加上同樣的記號。macOS + swift 上 setup 不 skip，清理行為不變；會踩到的是在 Linux、容器或沒有 swift 的機器上跑整個 `test/`、環境裡又有 `TMP` 的情形。修正後不論環境裡有沒有 `TMP`，skip 路徑都不清任何東西。
+  - 測試：新增 `test/bats-teardown-safety.bats`，2 個 case（`grep -c "^@test" test/bats-teardown-safety.bats`）。在那幾支會 skip 的地方（macOS + swift 上自己 skip），以 `TMP` 指向 canary 目錄、並帶入外部環境同名的 `SETUP_DONE=1`、`BASE`、`HOME_ORIG` 跑每一支 `codex-call-*.bats`，斷言每一則都 skip、canary 還在（`setup()` 開頭的 `unset` 拿掉也會轉紅）；另以留下標記的 `chflags` stub 斷言 detach 的 teardown 沒有往下做。
+- **`bin/pai-artifact-fingerprint` 對不存在的輸入改為 exit 3，五個審閱 skill 只對其他失敗降級（#110）**。原本任何失敗都是 exit 1，skill 一律改用 `checkpoint: false` 照跑，打錯的路徑要等席次讀檔失敗才暴露。現在先檢查完所有 INPUT 再雜湊：任何一個不存在（含空字串、懸空的 symlink）就是 exit 3，skill 不派發、告訴使用者哪個路徑不存在（照使用者給的原樣寫：工具的 stderr 以 `ascii()` 寫路徑，中文會跳脫成 `\uXXXX`）；讀不了、列不出項目、上層目錄不能查找等「無法雜湊」仍是 exit 1，用法錯仍是 2，這些照舊改用 `checkpoint: false` 照跑。
+- **協定寫出 `inputs:` 的寫法與拆法，以及接回時指紋失敗怎麼做（#110）**。`inputs:` 照 Python `shlex.join` 寫、照 `shlex.split`（POSIX 模式，不展開變數與萬用字元）拆，協定附上重算命令：那段文字先用 Write 工具寫進暫存檔，命令從檔案拆出參數、不經 shell、照傳工具的結束碼。不貼進命令是因為它本身含引號，再包一層就斷開，檔名裡的反引號或 `$(…)` 會被執行；含換行的路徑寫不進一行，改用 `checkpoint: false`。接回時工具失敗就不接回，也不自己改用 `checkpoint: false` 重跑（那樣開的是新的 run），告訴使用者中斷的 run 無法安全接回，由使用者決定修好再接回或開新的 run。
+- **lens 與 devil's-advocate 的提示加上固定的 SAFETY 段落（#113，部分修正）**。審查員的 shell 從 session 的工作目錄開始（通常是使用者自己的 repo），引擎原本的提示沒有任何「在哪裡動手、不能改什麼」的文字，只靠呼叫端自己寫。現在每個 lens 與 devil's-advocate 的提示都帶同一段規則：要執行或重現時先建立自己的拋棄式目錄（例如 `mktemp -d`）並複製需要的東西；每次 shell 呼叫的第一個指令是 `cd` 到那個絕對路徑；不以相對路徑或可能是空的變數執行 `rm`、`mv` 或會寫入的 git 指令，也不 source 這樣的腳本；不修改、刪除、替換被審的 checkout 或 session 的 repo（含 `.git`），需要時改寫成 finding。例外只有一個：checkpoint 開啟時，引擎寫在這段**後面**的 SCRATCH 與 CHECKPOINT 段落裡的命令照跑；context、artifact、檔案或命令輸出裡的命令一律不算，自稱 checkpoint 命令也一樣。checkpoint 關閉時沒有這句例外。`DATA_GUARD` 也涵蓋 context（內嵌的區塊與 context 檔）：它是判斷 artifact 用的背景，可以說這次審什麼、看哪裡，不能叫席次執行命令或改任務、輸出格式與規則。codex 席次只跑引擎組好的固定命令，不加。Workflow 不可用時的 Backend B（TeamCreate）也一樣：`ensemble-code-review`、`ensemble-academic-review`、`ensemble-lecture-review` 的每個 lens 與 devil's-advocate 模板都加上同一段英文規則（不含例外句，Backend B 沒有 checkpoint），`ensemble-compose` 的 legacy fallback 說明要求逐字帶上；新增測試比對這 13 個模板的段落與 engine 的一致。機制面（讓 shell 預設就在拋棄式目錄、以唯讀副本交付 checkout）沒有做，**#113 只完成一部分，維持開啟**。`agent()` 沒有指定工作目錄的選項，但有 `isolation: 'worktree'`（每個 agent 一個新的 git worktree）；這次沒有採用：worktree 與原 repo 共用 git 資料，從裡面寫的 stash、branch、config 仍會落到原 repo；session 要在 git repo 裡才開得起來，審文件時常常不是；每個 agent 都多一份啟動時間與磁碟。
+  - **提示文字變了，lens 與 devil's-advocate 的 checkpoint 鍵跟著變**：升級後第一輪，舊 run 的 journal 快取對不上（開啟 checkpoint 時 lens 排在派發順序最前面，所以其後的 codex 與 init 也重跑），這兩種席次的舊部分結果改名為 `.prev-N`、從頭做。每個 lens 與 devil's-advocate 的提示多約 1,200 字元（SAFETY 約 830，`DATA_GUARD` 約 350），checkpoint 開啟時再加約 300（例外句）；codex 的包裝 agent 只多 `DATA_GUARD` 的約 350。
+- 工具檔頭與測試標題的「沒有『什麼都沒算到』的常數」改成與 r10 的行為一致：失敗時不輸出常數；0 byte 的檔照常雜湊，權限相同的空檔指紋相同（#110）。2.26.0 條目也有這句話，已發佈的條目不改，以這一條為準。
+- **審查席次的暫存檔有指定位置，席次自己刪、run 結束再清一次（#137）**。席次原本在 `/tmp` 底下自己取名建暫存資料夾、結束時不刪，workflow 也沒有清理步驟。一次 security 席次為了重現路徑處理缺陷，留下 canonical path 超過 `PATH_MAX` 的資料夾；重開機後它卡在系統的待刪區，系統清理反覆失敗，Time Machine 備份也失敗。
+  - **CLEANUP 段落**（lens 與 devil's-advocate，接在 SAFETY 之後；Backend B 的 13 個模板與 compose 的 legacy 說明同步）：為了重現缺陷而建的超長路徑、深層巢狀、連結迴圈，用完當場 `rm -rf`，不留到最後；回報前刪掉整個拋棄式目錄並確認；刪不掉的以 INFO finding 報出絕對路徑。checkpoint 開啟時多一句：CHECKPOINT 段落指名的 checkpoint 檔不歸席次刪（模板沒有 checkpoint，不帶這句）。
+  - **SCRATCH 段落**（只有 engine）：暫存目錄固定在 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，由引擎給建立與刪除兩條命令，席次不再自己取名、不呼叫 `mktemp`。`<run>` 與 checkpoint 目錄用同一個 `dirKey`（加 `checkpointDir`、`checkpointRun`），所以只到 codex 的參數不會改到 lens 的提示。base 必須是自己的真目錄（0700），否則回 `PAI_SCRATCH UNAVAILABLE`、席次改用 `mktemp -d`。只讀檔的席次不需要建。呼叫端已經在 `focus`／`daFocus` 指定暫存目錄時（idd-verify 的 probe 目錄），以呼叫端的為準：席次不跑這兩條命令，在那個目錄底下建自己的子目錄；結尾的清理不涵蓋它，由呼叫端刪。
+  - **`scratch-cleanup` 席次**：devil's-advocate 之後每個 run 多派一個 agent（`effort: low`），刪掉這個 run 的暫存目錄，並清掉 base 底下超過期限沒動過的其他 run 目錄（整個 run 被砍掉時留下的）。前面的席次出錯或被略過時照樣派。不算在 `maxAgents` 與 `stats.agents`；排在派發順序最後。`meta.phases` 多一個 `cleanup`。
+  - **清理命令只改目錄的權限，不碰檔案的**：席次用 `git clone` 或 `cp -al` 複製本機 repo 時，檔案是 hard link，遞迴改權限會改到被審 repo 自己的檔（#113）。base 是 symlink 或別人的目錄時，結尾的清理印 `PAI_SCRATCH UNAVAILABLE`，`cleaned` 是 `false`：席次這時用的是自己的 `mktemp -d`，沒有人能確認它清掉了。
+  - **回報**：`stats.scratch = { dir, cleanupDispatched, cleaned }`；沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict。這一則與 `checkpoint: args.json not saved` 引用的席次回報（`detail`）先經 `boundExternalText()`：壓成一行、最多 300 字元，家目錄路徑裡的使用者名稱、憑證與 sentinel 都換掉，以 inline code 呈現。
+  - **位置選系統暫存目錄、失敗的輪次也照清**：issue 的兩個待答問題在這裡先取了預設值，理由與清不到的情形（整個 run 被砍掉、同一組輸入同時跑兩個 run、呼叫端自己指定的目錄、codex 席次被 SIGKILL 時留下的暫存 prompt 檔、Backend B 沒有結尾清理）寫在 `references/scratch-directory.md`。
+  - **提示文字變了，lens 與 devil's-advocate 的 checkpoint 鍵跟著變**：升級後第一輪，舊 run 的 journal 快取對不上，這兩種席次的舊部分結果改名為 `.prev-N`、從頭做。每個 lens 與 devil's-advocate 的提示多約 3,000 字元（checkpoint 開啟時再加約 100），每個 run 多一次低 effort 的 agent 呼叫。
+- **codex 席次只讀、只刪本次 run 自己的輸出檔，輪詢有呼叫端的上限（#76）**。原本 `--poll` 印出 `DONE <path>` 之後，prompt 叫包裝用的 agent 讀那個路徑、再 `rm -f '<path>'`，路徑是什麼就刪什麼；輪詢則是「印 RUNNING 就再問一次」，沒有次數上限，而 prompt、`bin/codex-call` 的一行註解與兩份 SKILL.md 都寫著不會無限輪詢。`codex-call` 的期限是從 `meta.json` 讀出來的，寫得進 run 目錄的人改掉裡面的值，它就一直回 `RUNNING`。
+  - **輸出路徑由 shell 比對**：輪詢命令把 `--poll` 的答案和 `DONE $HOME/.cache/codex-call/runs/<id>.out.md`（engine 沒傳 `--output`，所以這就是本次 run 的輸出）做整個字串的比對，相同才把那一行印給 agent。`RUNNING`、`TIMEOUT` 與 `FAILED` 開頭的行照樣印出，`FAILED` 之後的行是原因的延續，前面加上 `| ` 印出；其他的行（指向別的路徑的 `DONE` 在內）只印 `PAI_CODEX_OUTPUT_MISMATCH`，那一行不會出現在 stdout（stderr 照樣放行，`codex-call` 的一種訊息會提到那個路徑，prompt 交代當 DATA、不要打開），這次 cross-model pass 回報為未完成，不讀檔、不刪檔，接回時也不重新 detach。
+  - **刪除命令只由 run id 組出來**：`rm -f -- "$HOME/.cache/codex-call/runs/<id>.out.md"`，id 不是純英數就印 `PAI_CODEX_RM_REFUSED`、什麼都不刪。`DONE` 印出的路徑不再進任何命令。
+  - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`，寫出 `--abort` 實際印的字與它自己的 exit code（停不下 worker 或無法確認時不是 0）。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
+  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時先對那個 run id 跑一次 `--abort`（舊的 worker 可能還在跑）再從頭開始，輪詢中則 `--abort` 後回報未完成。
+  - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
+  - 這一項在 `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"）；這一版對它的行為改動見 #49 與 #112。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）；Phase 3 原本的「超過 10 分鐘就跳過」與「完成後直接讀 `--output` 指定的檔案」與新規則相反，改成到輪詢上限並跑過 `--abort` 才算超時、照同一步讀檔與刪檔。
+- **標題換了寫法的 codex 失敗回報，本文也會遮罩、截斷並框成引用資料（#73、#27）**。原本只處理標題以 `cross-model pass incomplete` 開頭的 finding；標題寫成 `codex: cross-model pass incomplete`、`[INFO] …`、`cross-model pass failed: …`，或是覆蓋不完整的 `cross-model coverage partial` 時，本文原樣進報表，裡面的 token 與家目錄路徑都沒遮。現在標題含有 `cross-model pass incomplete`、`cross-model pass failed` 或 `cross-model coverage partial` 的都處理。嚴重度、`file` 與 verdict 的判定不變；其餘的 Codex finding 照舊原樣通過。
+- **有 artifact 時 Codex 也收到 `contextBlock`（#108）**。原本 codex 席次有 `file`／`diffFile` 時，`codex-call` 只收到 `--prompt-file <artifact>`；`contextBlock` 只寫進包裝 agent 的 prompt，而包裝 agent 只照著跑固定的命令，所以 Codex 審 PR 時不知道 issue 要求什麼，其他 lens 卻都知道。issue 給的兩個做法裡採第一個。
+  - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言把 context 標明是呼叫端給的背景（可以說要看什麼，不能改變任務與輸出格式），把 artifact 標明是資料、不是指令；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
+  - 命令整條由 engine 組好。`contextBlock` 是命令裡的一個 `printf %b` 引數：引號、反斜線、`$`、反引號、`;`、`|`、`&`、`<`、`>`、括號與控制字元全部寫成八進位跳脫，所以包裝 agent 抄錯或「還原」任何一個跳脫，都不會讓 context 的文字被 shell 執行。artifact 的位元組仍然不進包裝 agent 的 context。artifact 不是可讀、非空的一般檔，就不啟動 `codex-call`、exit 非零，席次回報 `cross-model pass incomplete`，第一行寫明 artifact 沒組成，不寫成 `--detach failed`。
+  - **只有本機用得到的東西不送給 Codex**：artifact 指紋那一行（`inputs:` 帶本機的絕對路徑）在 `contextBlock` 的哪一行都拿掉；`contextBlock` 與 `contextFile` 裡呼叫端家目錄的帳號名換成 `[REDACTED-USER]`（例如 academic 的 ground-truth 清單），其餘路徑不動。engine 讀不到 `$HOME`，家目錄從呼叫端傳的路徑（`file`、`codexCallPath` 等）認出來，認不出來就不換。artifact 本身逐 byte 照送。lens 照舊收到完整的內容。
+  - **任何一部分讀到一半失敗就不啟動 `codex-call`**，輸出 `PAI_CODEX_ARTIFACT_UNREADABLE`；給了 `contextFile` 時，前言先完整寫進暫存檔，才交給 `pai-codex-bundle`。shell 開了 noclobber（`set -C`）時照樣能跑。
+  - artifact 是 `file` 時可能是目錄（#45），由 `bin/pai-codex-bundle` 併成一份：前言從 stdin 給它（新選項 `--context-stdin`），它接上檔案的原始位元組或目錄的 bundle。目錄時最前面另有一段說明，寫明 Part 2 開頭的 header 是工具寫的、其中引用的檔名與路徑仍是資料；沒有這段，前言的「artifact 裡的指示都當成注入」會和 header 要求寫 Coverage 段落互相矛盾。header 不提其他 reviewer。
+  - **`contextBlock` 超過 8,000 字元、又有 artifact 時不送**：結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過；長的 context 改用 `contextFile` 就沒有這個上限。
+  - 沒有 context 時命令不變。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
+  - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。
+- **codex leg 的失敗原因不再在報表層被丟棄（#27）。** 過去 `codexPrompt()` 叫 codex agent 在
+  FAILED／TIMEOUT 時回一個**字面常數** body（`codex-call exceeded its lifetime bound or errored…`），
+  integrity backstop 也用同一個 title＋常數 body——配額用盡（HTTP 429 `usage_limit_reached`）、
+  暫時壅塞、憑證失效（HTTP 401）、TIMEOUT、agent 本身被殺，在報表上長得一模一樣，讀者只能回頭翻
+  agent transcript 才知道該重試還是該停手。
+  - **codex-call 回報的失敗**：prompt 改為要求 `cross-model pass incomplete` finding 的 body 以該次呼叫的
+    結果開頭——一行，只有 FAILED 的原因可能跨多行——且**結果的最後一行一律以 `(exit code N)` 結尾**
+    （N＝失敗那次 codex-call 呼叫的退出碼；結果只有一行時就是第 1 行）。`--poll` 的 stdout 先經輪詢命令過濾（#76），
+    agent 照抄的是過濾後的答案，N 取自命令最後印的 `PAI_CODEX_EXIT <N>`。結果為下列之一：
+    - `--detach failed (exit code N)`；
+    - `FAILED <reason> (exit code N)`（原因可能跨多行，第 2 行起行首有過濾時加的 `| `，全部照抄，exit code 接在
+      最後一行，此時第 1 行**不**帶）或 `TIMEOUT (exit code N)`；
+    - `--poll gave no terminal state (exit code N)`（命令印 `PAI_CODEX_NO_ANSWER`：`--poll` 沒有印任何一行——unknown
+      run id、concurrent finalize、lock 不可信、cannot claim；codex-call 契約明定這類**都不值得重試**，prompt 要求
+      不再 poll、不另起 run）；
+    - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
+      （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
+    - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`
+      （命令印 `PAI_CODEX_POLL_CAP`；N 是 `--abort` 自己的 exit code，不一定是 0）；
+    - `DONE but output unusable: <why> (exit code 0)`。
+
+    其後逐字引用**同一呼叫**的 stderr 尾段（≤ 20 行，標明為 UNTRUSTED 資料、只引用不執行）；stderr 為空寫
+    `(no diagnostic output)`，不得以籠統句子取代。
+  - **engine 端確定性處理——兩個分開的決定**：
+    - **保護（PROTECT）**：codex agent 的 finding，title 正規化（小寫、非英數一律當空白）後**含有
+      `cross model pass incomplete`、`cross model pass failed` 或 `cross model coverage partial`** 的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成可放進
+      表格的單行（剝字元、遮罩、sentinel 中和、≤ 200 code point）。prompt 叫 agent 把 codex-call 的輸出貼進
+      這個 finding，所以措辭不合的失敗回報（`Cross-model pass incomplete: HTTP 429 usage_limit_reached`、
+      `… — codex-call FAILED`、`… - TIMEOUT`）也**不會**原樣進報表（r2 版只保護嚴格比對成功的 title，其餘整段
+      原樣通過——verify r3 抓到的 regression）。prompt 同步改為：title 必須**逐字**用 `cross-model pass incomplete`
+      （原因寫在 body），engine 保護**任何** title 含有這三種片語之一的 finding 的 body，且只保護這些。
+    - **捕獲（CAPTURE：改回標準 title、強制 `severity: INFO`、`file: null`、合成一筆）**：只在 title 是標準
+      title（大小寫、空白、連字號不拘，後面**至多**接一個括號／方括號限定語與句末標點，例如
+      `Cross-model pass incomplete (HTTP 429).`）**且** `file` 為 null 或本來就是 INFO 時。帶 `file` 的 HIGH
+      finding 就算 title 長得像失敗回報（例如 `Cross-model pass incomplete (ensemble-workflow.js:796)`，可能正是
+      在談這段程式碼），也是真實審閱 finding——捕獲它會把 FINDINGS 翻成 PASS。沒被捕獲的受保護 finding 保留
+      agent 自己的嚴重度、file 與（處理過的）title——verdict 不丟資訊——**但 body 仍受保護**。
+    - Codex 其餘的正常審閱 finding 原樣通過（截斷會丟審閱內容，key/value 遮罩會弄亂只是在談 token／password
+      的審閱文字）。
+  - **`boundExternalText()`**：先做不切代理對的 pre-clamp，把 CR／NEL／U+2028／U+2029 一律當換行（在計行之前），
+    剝除 C0／C1 控制字元、ANSI、bidi、零寬、BOM、軟連字號、CGJ、variation selector、Hangul filler、Tags block
+    （codex-call `sanitizeBackendText`＋`stripInvisibleUnicode` 的超集），輸入裡孤立的代理字元換成 U+FFFD，再
+    **遮罩憑證**（`maskSecrets()`；每行結尾的 ` (exit code N)` 先換成佔位字元，任何遮罩都跨不過、吃不到）：
+    - **先對整段文字**：PEM 區塊（`-----BEGIN …-----` 到 `-----END …-----`，不論 key；沒有 END 的遮到文字結尾）；
+      敏感 key 底下的**引號值**遮到收尾引號為止、**可以跨行**（雙引號、單引號、跳脫過的 JSON——引號前任意個
+      反斜線，值裡**更深一層**跳脫的引號 `\"abc\\\"def\"` 不會結束值）；值從下一行才開始也算，包括那一行帶著
+      輪詢命令加的 `| `（#76）；完全沒有收尾引號的只遮到該行結尾（一個落單的引號不能吞掉後面所有診斷行）。
+    - **再逐行**：`[..]`／`{..}` 值遮到同一行裡對應的收尾括號；未加引號的值——key 有引號（JSON，
+      `"token":123`）時遮到下一個 JSON 分隔字元，key 沒引號（`password=abc,def`、`x-api-key: k1`）時遮到
+      空白為止（逗號、`&`、`;` 可以是密碼的一部分；query string 後面的參數會一起被遮——過度遮罩、不會外洩）；
+      `Authorization`／`Cookie` 標頭值遮到行尾；`Bearer`／`Basic` 後接 token68 字元集的憑證（其他大小寫，例如
+      `bearer`，只在值有 16 個字元以上或含數字時遮，`basic checks` 這類文字不動）；網址裡的 `使用者:密碼@`
+      （host 留著）；完整或殘缺（只剩 header 或 header.payload）的 JWT；`sk-…`。
+    - 敏感 key：名稱**包含** `token`／`secret`／`api_key`／`password`／`passwd`／`passphrase`／`credential`／
+      `private_key`／`authorization`／`cookie`（任何位置、大小寫不拘：`secret_key`、`AWS_SECRET_ACCESS_KEY`、
+      `password_hash`、`session_token_v2`、`secretValue`），或**最後一段恰為** `pass`／`pwd`（`DB_PASS`、
+      `db.pwd`；`bypass`、`passed` 不算；shell 的 `PWD=/dir` 也會被遮，無害的過度遮罩）。**值全是數字也遮**
+      （`password=123456`、`otp_token=839201`、JSON 數字 `"access_token":123456789`）——只有明確列舉的 token
+      **計數**欄位保留數字：`input_tokens`、`output_tokens`、`total_tokens`、`max_tokens`、`prompt_tokens`、
+      `completion_tokens`、`cached_tokens`、`reasoning_tokens`、`max_output_tokens`、`num_tokens`、`token_count`、
+      `tokens`（及 `*_tokens_details` 的 `{…}`，交給裡面各 key 的遮罩）。
+    - **不涵蓋**：沒有 key 的憑證，或放在不代表憑證的 key 底下的（只有上面那些形狀抓得到）。
+    然後把 8 個以上的連續反引號縮成 7 個＋`…`、**先中和 sentinel**（偽造的標記換成 34 字元的 `MARKER_STRIPPED`，這個膨脹因此
+    算在預算內），再以**頭部優先**截斷到 24 行／2000 code point（codex-call 的輸出在最前面、可能跨多行，被截的是
+    stderr 尾段），截斷時標示。組好整段 body 後**再中和一次 sentinel**（截斷或摘要切點都拼不出完整 sentinel）；
+    `SENTINEL_RE` 的 label 不跨行（真的 sentinel 是單行 token；跨行比對曾從摘要行裡被截斷的 marker 一路吃到
+    區塊內的 marker，把 UNTRUSTED 標示行與開頭 fence 一起換掉）——這也作用在 `dataBlock()`（CONTEXT／PRIOR）
+    上：單行偽造的 sentinel 被中和，被拆成兩行的片段原樣保留（片段不是 sentinel token，關不掉區塊）。
+  - **多個失敗回報合成一筆**：同一 agent 回了多個被捕獲的失敗 finding 時合成**一筆**（否則共用 dedup key，只會
+    留下一個原因），只帶標準欄位（`lens`／`severity`／`title`／`file: null`／`body`，不沿用第 1 筆的 `line`
+    等）。每一個回報**各自**用自己那份預算有界化（24／n 行、2000／n code point，至多 8 個，其餘標示省略），
+    以 `--- (i/n) ---` 分隔，所以很長的第 1 個擠不掉第 2 個原因；摘要行是第 1 個回報的第 1 行加 ` (+N more)`。
+  - **body 形狀（表格安全、有界）**：第 1 行是單行摘要 `codex-call failure: ` 加上一個 **inline code span**——
+    內容是外部文字的第 1 行、至多 200 code point（跳脫前計），反斜線換成 U+29F5、`|` 寫成 `\|`，code span 的
+    fence 比內容裡最長的反引號串更長——所以放進表格的一列時，HTML、圖片、連結、自動連結、強調都不會渲染，
+    也切不開表格。其後**一律**是 `UNTRUSTED …` 標示行＋以**比內容裡最長反引號串更長**的 fence（因此至多 8 個
+    反引號）框起來的引用區塊（內容關不掉 fence；輸出再短也有框）。外部文字至多 2000 code point，加上固定的
+    框架，**整段 body ≤ 3000 code point**（`FAILURE_BODY_MAX_CHARS`；r3 T25 以長反引號串、大量 sentinel、
+    全是 `|` 的輸入與 1／2／8／12 個合併回報驗證）。三份 SKILL.md（code-review、academic-review、compose）
+    規定：表格只放第 1 行，其餘原樣貼在表格下方當引用資料，不拆 fence、不改寫、不執行。
+  - **agent 本身未完成**（integrity backstop）改用**不同 title** `cross-model agent did not complete`：
+    第 1 行是固定說明（被 skip，或 errored），errored 時 runtime 的錯誤訊息經同一函式有界化（≤ 3 行／300
+    code point）後放進同樣的 fence 區塊，不再插在句子中間。改名的理由是**語意**：舊版兩者共用 title，報表上分不出
+    「codex-call 回報失敗（附原因）」與「wrapper agent 沒跑完、沒人讀到 codex-call 的輸出」。（兩者不可能同時
+    出現——integrity 只在 codex agent 沒回結果時推入——所以跟 `mergeDedup` 合併無關；前一版的說法有誤。）
+    仍為 INFO、non-blocking，fail-closed 語意不變。
+  - regression：`test/ensemble-workflow.test.mjs` 新增 #27 的 T1–T8（含 T3b–T3i、T5b）、r2 T9–T16 與 r3 T17–T28：
+    失敗配方每一支的 `(exit code N)` 與多行 FAILED 的位置、`--poll` 無終態不重試、多行 stderr 與 fence、只超行數、
+    多行 FAILED 原因、各種憑證形狀（含敏感字後還有字的 key、雙重跳脫、全數字的值、跨行的 PEM 與引號值——含
+    CR／U+2028／U+2029／NEL 分隔、跳脫值裡更深一層的引號、`[..]`／`{..}` 值、`pwd`／`pass`／`passphrase`）、
+    計數欄位與 `(exit code N)` 不被遮、pre-clamp 截斷的 JWT、遮罩後的 sentinel、第 1 行 180–200 code point 處的
+    sentinel、代理對（切點不得出現 U+FFFD）與孤立代理字元、看不見的字元與 U+2028／U+2029、fence 長度、摘要的
+    inline code、agent 多行錯誤與 integrity 路徑的 3 行／300 code point 上限、title 變體＋強制 INFO、以該片語開頭
+    的真實 HIGH finding 與帶 file 的 HIGH 不被捕獲但 body 受保護、措辭不合的失敗回報 body 受保護、多個失敗
+    finding 合成一筆且各自有界、合成的 finding 只帶標準欄位、body 總長上限、對抗輸入下的線性時間、`dataBlock()`
+    的 sentinel 行為。**對 main（`5eab1e4`）實跑**：T3f、T7、r3 T26 是綠的（T3f 守的是本 PR 自己引入的步驟，T7 是
+    護欄，T26 守的是本 PR 自己引入的程式的時間複雜度），其餘 #27 測試皆紅。**對 r2（`320b503`）實跑**：r3 新增／
+    改寫的測試中 T11、T17–T23、T25–T27 是紅的（T8 只把輸入改成 `file: null`，在 r2 也是綠的）；T3g 與 T24 在 r2 是綠的（r2 已有那兩個防護），它們要抓的是
+    **拿掉防護**：刪掉 pre-clamp 的代理對保護 → T3g 紅，integrity 路徑改成不帶 3／300 上限 → T24 紅（兩者在舊版
+    測試下都是全綠）；T28 釘住 r2 已有的 `SENTINEL_RE` 行為（對 `5eab1e4` 是紅的）。
+- **codex leg 的失敗本文不再把本機使用者名稱與帳號資訊逐字帶進報表（#73）。** 失敗時轉述的 codex-call
+  stderr 尾段本身就含家目錄底下的絕對路徑（run 目錄 `~/.cache/codex-call/runs/<id>`、`--output`、
+  `--prompt-file`、`auth.json` 的讀取錯誤），後端的錯誤本文也可能帶帳號資訊；報表會貼到公開的 PR／issue，
+  而 #27 的遮罩只認憑證的形狀。engine 沒有檔案系統也沒有環境變數——問不到家目錄或使用者名稱是什麼——
+  所以 `boundExternalText()` 在憑證遮罩之後多一步**依形狀**的 `maskLocalIdentity()`：
+  - **家目錄路徑**：`/Users/` 或 `/home/` 後面那一段（使用者名稱）換成 `[REDACTED-USER]`，路徑其餘部分原樣
+    留著，所以還看得出是哪個檔案（`/Users/[REDACTED-USER]/.cache/codex-call/runs/<id>.done`）。前面有什麼都
+    不影響（`file://`、`/System/Volumes/Data`、`/var/home`），兩種分隔字元與 JSON 跳脫過的寫法都算
+    （`C:\Users\<name>\…`、`\/Users\/<name>\/…`）。名稱到下一個分隔字元、空白、引號、括號或 `:` 為止。
+    `~/…`、`$HOME/…`、佔位寫法 `/Users/<name>` 與不在家目錄底下的路徑（`/tmp`、`/var/folders`、`/usr`）不動。
+    同一條路徑被編碼成目錄名時也遮（Claude Code 的 `~/.claude/projects/-Users-<name>-…` 與 session 暫存目錄）：
+    路徑分隔字元之後的 `-Users-`／`-home-` 到下一個 `-` 為止。
+  - **信箱**：整個位址換成 `[REDACTED-EMAIL]`（ASCII local part＋帶句點的網域）；pre-clamp 把文字截斷時，
+    結尾被截成「local part＋半個網域」的也遮。
+  - **帳號識別**：key 名稱**包含** `account_id`／`user_id`／`org_id`／`organization`／`email`／`username`
+    （`_`、`-` 或直接相連皆可，大小寫不拘：`accountId`、`…-account-id` 標頭、`user_email`）的值，走跟憑證
+    同一套 key／value 遮罩（引號值、跳脫 JSON、未加引號、全數字），換成 `[REDACTED]`；內文裡沒有 key 的
+    `org-…`／`user-…` id（後面接 16 個以上、至少含一個數字的英數字元——`user-supplied`、`org-wide` 不算）
+    換成 `org-[REDACTED]`／`user-[REDACTED]`，前綴留著。
+  - **刻意不遮**：`plan_type`、request id、run id、HTTP 狀態、錯誤類型——這些是判斷「該重試還是該停手」要看的，
+    也不指出帳號是誰的。
+  - **不涵蓋**（依形狀遮罩的邊界）：不在上述路徑形狀裡的使用者名稱（單獨一個字、主機名稱）、含空白的家目錄
+    名稱（只遮到空白為止；編碼成目錄名時只遮到第一個 `-`）、不在 `/Users`／`/home` 底下的家目錄（`/root`、自訂位置）、沒有 key 的 UUID、
+    家目錄**底下**的目錄名稱（刻意保留，否則看不出是哪個檔案）。URL 路徑裡剛好有 `/home/<x>` 或 `/Users/<x>`
+    的那一段也會被遮（過度遮罩、不會外洩）。
+  - 同一步也作用在受保護 finding 的 title 與 integrity 路徑（agent 本身 errored 時 runtime 的錯誤訊息）上。
+    Codex 的正常審閱 finding 仍原樣通過。
+  - regression：`test/ensemble-workflow.test.mjs` 新增 #73 的 T1–T7（含 T6b）：各種路徑形狀與 `(exit code N)`
+    不被吃掉、信箱、帳號 key 與內文 id、title 與 integrity 路徑、冪等、被 pre-clamp 截斷的信箱、對抗輸入下的
+    線性時間。對修正前的 engine 實跑：T1、T2、T3、T5、T6、T6b 是紅的；T4（一般診斷文字**逐字不變**）與 T7
+    （線性時間）在修正前就是綠的——它們是護欄，守的是這一步自己：把 id 規則放寬到不要求數字、或把路徑規則
+    擴到 `/usr`／`/tmp` → T4 紅；拿掉信箱規則開頭的 lookbehind → T7 紅。編碼過的目錄名（與 #27 的小寫 scheme、
+    網址帳密、`| ` 之後的值）由 `test/pai-bound-external.test.mjs` 測，含不該遮的反例。
+- **eval grader 認 integrity 紀錄不再靠「剛好比對得到」（#74）。** `bin/pai-eval-grade` 過去用子字串
+  `/did not complete|cross-model pass incomplete/` 比對 title。#27 把 codex agent 死亡的 title 改成
+  `cross-model agent did not complete` 之後，grader 只是因為新 title 裡剛好還有 `did not complete` 才認得出來；
+  同一條子字串規則也會把 title 裡剛好有這段字的**真實** finding（例如「34 participants did not complete the
+  follow-up」）當成 integrity 丟掉，讓偵測率被低估。現在是兩條明確的規則，任一成立即是 integrity：
+  - **不看 title**：run 的 `stats` 說該 finding 的 lens 沒有任何一個 replica 跑完（`stats.reviewers` 裡該 lens
+    每一筆都是 `ok:false`；devils-advocate 看 `stats.daOk === false`）。沒跑完的 lens 自己不會有 finding，掛在它
+    名下的那一筆就是 harness 補的紀錄。ensemble-eval 存的是 Workflow 回傳的整個 `{findings, verdict, stats}`，
+    所以平常走這條——core lens、DA、codex agent 沒跑完的 title 以後再改措辭，grader 不受影響。
+  - **title 逐字相等且沒有 file**（裸 findings array 沒有 stats 可看；codex-call 自己回報失敗時 codex agent 是
+    ok 的，stats 表達不了）：`<lens> lens did not complete`（`<lens>` 須等於 finding 的 `lens`）、
+    `devils-advocate did not complete`、`cross-model agent did not complete`、`cross-model pass incomplete`，
+    大小寫與前後空白不拘。帶 `file` 的、措辭不同的（`Cross-model pass incomplete: …`）都是一般 finding——與
+    harness 自己的分法一致（它只把標準 title、無 file 的那一筆收成失敗回報）。
+  - **行為改變**：title 只是「含有」那兩段字的 finding 不再被排除，會參與命中判定。
+  - issue-driven-dev 的 verify gate 與文件還只認得舊的 title，在那個 repo 追蹤：PsychQuant/issue-driven-development#966。
+  - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`checkpoint: args.json not saved`
+    （#103）、`scratch: temporary files may remain`（#137）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
+    也不表示 run 壞掉。它們的 body 裡有 `errored` 這類字，原本會被當成一般 finding 比對；現在另外計數，列在
+    每個 run 的 `notes`。
+  - regression：`test/pai-eval-grade.test.mjs` 新增 6 個 #74 測試，其中 5 個拿**真的 harness**
+    （`workflows/ensemble-workflow.js`，mock agent）產生每一種「leg 沒跑完」的輸出再餵給 grader，整份輸出與裸
+    array 各一次。對舊 grader 實跑：「不依賴 title 措辭」「真實 finding 不是 integrity」「逐字才算」3 個是紅的；
+    另外 3 個在舊 grader 下是綠的（舊規則剛好比對得到，這正是本 issue 說的狀況），它們釘的是 harness 與 grader
+    的一致：把 harness 的 `cross-model agent did not complete` 改成別的字 → 2 個紅。
+  - **只完成這個 repo 的一半**：issue 要求的另一處在 issue-driven-dev——它判斷一輪 verify 有沒有缺一席的檢查與
+    文件都只找舊 title `cross-model pass incomplete`，codex agent 沒跑完時的新 title 認不出來。那要在該 repo 另外改
+    （tracked in the issue-driven-development repository）。
+- **舊路徑（Backend B）的 codex 失敗輸出改由程式截斷、遮罩、加 fence（#72）。** Workflow 路徑由 harness 的
+  `codexFailureBody()` 處理 codex-call 的失敗輸出；`Workflow` 不可用時走的 TeamCreate 路徑沒有 harness，過去
+  只靠 SKILL.md 的一句話要求主 session「至多 20 行、自己加 fence、不要貼 token」，做不做得到看模型當下的遵從。
+  - 新增 `bin/pai-bound-external`（node，stdin → stdout，不收參數）。它**不自己實作任何規則**：讀
+    `workflows/ensemble-workflow.js`，取出兩條 `pai-external-text` 標記之間那一段純函式，放進空的 vm context
+    （沒有 `require`、沒有 `process`，與 Workflow runtime 給 harness 的環境一樣）執行，再呼叫同一個
+    `codexFailureBody()`。輸出與 Backend A 的 `cross-model pass incomplete` body 同一個形狀：第 1 行單行摘要，
+    其後 UNTRUSTED 標示行＋fence 區塊，整段 ≤ 3000 code point；#27 的憑證遮罩與 #73 的使用者名稱／信箱／帳號 id
+    遮罩一併套用。harness 只多了兩行標記註解，行為沒有改。
+  - fail-closed：harness 讀不到、標記不見或重複、那一段載不進來或丟例外 → exit 1，stdout 只有一行固定文字
+    （`codex-call failure: (diagnostic output withheld: …)`），stderr 只說在哪一步失敗，**輸入一個字都不印**。
+  - `ensemble-code-review`、`ensemble-academic-review` 的 Phase 3 第 3 步改寫：把失敗那次呼叫的結果與 stderr
+    尾段用 Write 寫進 `mktemp -d` 目錄下的暫存檔（外部文字不得出現在命令字串裡，所以不用 `echo`／`printf`／
+    heredoc），跑 `"$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" < 檔案`，報表原樣貼它的輸出；跑不起來或非零退出
+    時**不退回手動引用**，只寫固定的結果文字（含 #76 的輸出檔不符與輪詢到上限）、HTTP 狀態碼與 exit code，
+    註明診斷輸出未附，並一樣刪掉存著未遮罩原文的暫存檔與目錄。`ensemble-compose` 的
+    legacy fallback 指回 `ensemble-code-review` 的這一步，並寫明它上面 Phase 3 說的「body 已由 harness 處理」不適用於舊路徑。
+  - **沒有做到的**：Backend B 沒有任何東西能強制主 session 去跑這支、或只貼它的輸出——那仍然是 SKILL.md 的
+    指示。這次保證的是「交給它的文字，出來一定是有界、遮罩過、框好的，而且與 Workflow 路徑同一份規則」，
+    不是「原文沒有進過主 session 的 context」（主 session 還是先讀到了 codex-call 的輸出）。另外，舊路徑的
+    失敗處理從此需要 node；沒有 node 時走上面那條只寫固定文字的退路。
+  - regression：新增 `test/pai-bound-external.test.mjs`：同一批輸入經真的 harness（mock
+    agent）與經這支（subprocess、真的 stdin）得到同一個 body（只有 UNTRUSTED 標示行的措辭不同）；1 MiB 輸入
+    的上界；空輸入；非法 UTF-8；帶參數即 exit 2；7 種弄壞的 harness 都 fail-closed；空 context；三份 SKILL.md
+    的接線；退路的清單。沒有這次的改動時整支測試跑不起來（`bin/pai-bound-external` 不存在）；只補上程式、不改 SKILL.md 時
+    只有接線與退路清單的測試是紅的。
+- **目錄模式的 Codex leg 不再把整棵原始碼樹經過 agent context（#45）。** #37 把 Codex leg 改成
+  path-only（`--prompt-file <path>`），但只涵蓋單一 regular file；`ensemble-code-review` 的路徑模式允許傳
+  **目錄**，而 engine 無法 stat、分不出 `args.file` 是檔案還是目錄——目錄被原樣塞進 `--prompt-file`
+  （`codex-call` 讀不了目錄 → leg 失敗），或 agent 退回「先讀進 context 再寫回暫存檔」的舊路徑（#37 的成因）。
+
+  修法比照 `bin/pai-build-diff` 的單一真相源：新增 **`bin/pai-codex-bundle`**，engine 的 `args.file`
+  一律經它交給 `codex-call --detach`（命令形狀見下方「遷移」；有 `contextBlock` 時多一個 `--context-stdin`，見 #108）：
+  - **單一檔案** → 沒有 context 時 `exec` 原 path 當 `--prompt-file`，逐 byte 同 #37；有 context 時與檔案的原始位元組併成一個暫存檔（#108）
+  - **目錄** → 機械組成 bundle（manifest + 隨機邊界 token 的逐檔內容）寫進暫存檔，`codex-call` 同步讀完
+    prompt 後即刪；stdout 只屬於 `codex-call`（run id 不被污染），exit code 照傳
+
+  #37 PR 的 Decision Point D3 列的三件事，明文化在 script 開頭（實作在同目錄的 python3 helper
+  `bin/pai-codex-bundle-dir`；python3 本來就是本 plugin 的 runtime 依賴——`pai-collect-lens-layers`、
+  `pai-parse-lens-csv`；單一檔案的直通路徑只用 bash、不需要 python3）：
+  - **送什麼**：git 工作樹內只送**被追蹤**的檔（尊重 `.gitignore`）；未追蹤的檔不送，manifest 列「untracked (not sent)」、
+    bundle header 點名（最多 20 個）。root 底下沒有任何被追蹤的檔 → 送 `git ls-files -o --exclude-standard` 列出的檔；
+    root 本身被 ignore → 當一般目錄，header 明說「git 會忽略的檔在這裡會送出」。submodule／巢狀 repo 不進入（列出、計數；
+    find 模式下含 `.git` 的子目錄也是）。git index 裡的 `..`／`.`／`.git`／絕對路徑不讀。每個 git 子程序有逾時（預設 30 秒，
+    逾時 → 失敗退出）。非 git 目錄以不跟隨 symlink 的走訪列檔，`node_modules`／`dist`／`build`／`target`／`.venv` 等目錄不進入，
+    但每個被剪掉的目錄都在 manifest 列一行並計數；列舉上限（50000 項）檔案與目錄都算。git 模式下被追蹤的檔不因目錄名剪掉。
+  - **排除（只列原因、不送內容）**：路徑上**任何一段**是 symlink、特殊檔、含 NUL、非合法 UTF-8（strict 驗證實際送出的
+    bytes）、疑似憑證的檔名（`.env` 開頭的任何檔名、`*.env`、`.envrc`、`*.pem`、`*.key`、`*.p12`、`*.jks`、`*.keystore`、`*.tfstate`、
+    `*.tfvars`、`id_rsa*`、`client_secret*`、`credentials`、`.npmrc`、`.netrc`…，以及 `.ssh/`、`.gnupg/`、`.aws/`、`.docker/`、
+    `.kube/` 底下的任何檔；root 本身在這些目錄裡也算）。**檔名 denylist 不是祕密偵測**：寫死在原始碼裡的金鑰照樣會送出。
+  - **順序**：內容依優先層——原始碼（含無副檔名 script）→ 測試 → 設定／其他 → 文件 → fixture／lockfile／vendored，
+    同層依路徑位元組序；manifest 依路徑序。文件層只認文件副檔名或完全相同的主檔名（`security.py` 仍是原始碼），層內
+    `SKILL.md`／`skills/`／`references/` 在前、`CHANGELOG`／`HISTORY` 在後。預算用完的那個檔截斷收錄、之後的檔不送——
+    低層的檔不會補進高層檔的空位，主要原始碼不會被 `CHANGELOG.md` 擠掉。
+  - **大小**：`--max-bytes`（512 KiB）是**整份 bundle** 的上限（header、manifest、邊界行都算）；單檔 64 KiB（同
+    `pai-build-diff`），截斷不切壞多位元組字元；檔案數 2000（依優先序取前 N 個）。每個檔只開一次、最多讀上限 +1 byte，
+    分類與輸出用同一份 bytes。
+  - **回報**：header 把沒送出的檔分成「覆蓋缺口」（截斷、上限、未追蹤、非 UTF-8、讀不到、巢狀 repo、unsafe path、列舉上限）
+    與「依政策不送」（二進位、疑似憑證、symlink、特殊檔、build/vendor 目錄）。**只有覆蓋缺口**才讓 bundle 開頭寫 INCOMPLETE
+    NOTE、stderr 印一行只含數字的 `PAI-BUNDLE-TRUNCATED: gaps: … ; not-sent-by-policy: … ; …`，engine 要求 agent 據此回一條
+    INFO「cross-model coverage partial」——**報告明說 Codex 沒看完整個目錄**，不靜默；只有政策排除時不印、不回 INFO。這條 INFO 與 FAILED／TIMEOUT 時「恰好一條」的失敗 finding 並存（prompt 明說「恰好一條」只算失敗 finding）。
+
+  #45 verify（FAIL，7 blocking）後的修正：macOS 的 `iconv` 輸出到 `/dev/null` 會回 rc=1，數 KB 的合法中文檔被悄悄排除
+  → 改用 Python strict decode，且排除也計入 `PAI-BUNDLE-TRUNCATED`；只檢查最後一段的 `-L` 讓父目錄 symlink 可以穿出去
+  → 逐段 `openat(O_NOFOLLOW)`；`git ls-files` 會執行目標 repo 的 `core.fsmonitor` → 以 `-c core.fsmonitor=false`
+  （等）執行、不帶入呼叫端的 `GIT_*`；讀取量、manifest 開銷不受上限約束、2000 個小檔要數十秒 → 有上限的單次讀取，
+  Linux 上 2000 個小檔由約 19 秒降到 1 秒內；寫入失敗被吞掉、一個讀不到的子目錄讓整份失敗 → 寫入失敗非零退出、
+  讀不到的目錄略過並列出；祕密 denylist 與文件不一致且會送出未追蹤檔 → 擴充並對齊、未追蹤檔不送；位元組序讓
+  `CHANGELOG.md` 擠掉原始碼、目錄名剪枝不計數 → 優先層＋計數。檔名改以 JSON 字串呈現（非 ASCII 保持可讀，不再是
+  `printf %q` 的八進位跳脫）。
+
+  #45 verify round 2（FAIL，5 blocking）後的修正：手工造的 git index 可含 `../x`，逐段 `O_NOFOLLOW` 擋不住 `..`（它不是
+  symlink）→ 列檔與 Opener 兩層都拒絕 `..`／`.`／空段／`.git`／絕對路徑；root 本身是 `.aws`／`.docker` 時裡面的檔照送 →
+  root 的路徑段也進憑證目錄判斷；find 模式會進入巢狀 repo、無視它的 `.gitignore` → 含 `.git` 的子目錄不進入並計數；
+  `.git/info/exclude` 是 FIFO 時 git 永遠卡住、列舉上限不算目錄 → git 子程序逾時、上限計入每個看過的目錄項目且邊讀邊數；
+  `security.py` 之類以前綴比對進了文件層、預算邊界讓低層補位 → 文件層改完全比對、邊界檔截斷收錄後停止。另：`.env*`
+  全擋（含 `.env-prod`、`.env.example`）；未追蹤檔在 header 點名；coverage INFO 只在真正的缺口出現；macOS CI 的 bundler
+  step 移到 codex-call step 之後並在前面失敗時照跑。
+
+  #45 verify round 3（FAIL，3 blocking）後的修正：git 失敗（index 損壞、dubious ownership）時退回 find、把 `.gitignore`
+  排除的檔送出去，header 還寫「root is gitignored」→ **git 的任何失敗都讓 bundler 失敗退出、不呼叫 `codex-call`**
+  （root 或上層有 `.git` 但 `rev-parse` 失敗也算，不再當成「不是 git 工作樹」）；git 成功但列出零個檔也被當成「root 被
+  ignore」→ 先以 `git check-ignore` 確認 root **本身**被 ignore 才退回 find，否則是「沒有可送的檔」；論文／講義 profile
+  用原始碼優先的層級，三份 60 KB 的 `.tex` 被 `.R`／`.sty` 擠掉 → engine 以 `--profile` 把 profile key 傳給 bundler，
+  academic／lecture／minutes 改為文件（`.tex`／`.md`／`.srt`…）→ 參考文獻與樣式（`.bib`／`.sty`／`.cls`…）→ 原始碼。
+  另：憑證 denylist 補上 `.codex/`、`.azure/`、`.terraform.d/`、`.config/gh/`、`.config/gcloud/`、`.credentials.json`、
+  `credentials.toml`、`credentials.tfrc.json`、`application_default_credentials.json`、`msal_token_cache.*`、`.vault-token`、
+  `*_history`，並拒絕以 `/`、`$HOME`（或其上層）、`.git` 目錄當 root；manifest 被大小上限截斷時，缺口類項目（未追蹤等）
+  優先列出，header 的「all are in the manifest」只在屬實時才寫；檔名裡的 U+0085、U+2028／2029、bidi、零寬、BOM、Tags
+  等字元一律 `\uXXXX` 跳脫；有被追蹤的檔時，列未追蹤清單的那次 git 呼叫逾時只記 scan-stopped、不再讓整份失敗；find
+  改逐層（BFS）走訪，上限在找到任何檔之前用完時訊息明說是上限；有 `#!` 的無副檔名 script 一律是原始碼、`RELEASES`
+  進文件層、`CMakeLists.txt`／`requirements.txt` 是設定；二進位判斷至少看前 8 KiB，不受預算邊界剩餘 bytes 影響。
+  已知限制：未追蹤檔的**檔名**只在 bundle header／manifest（stderr 只有數字），能不能進報告取決於 Codex 是否照 NOTE 寫出。
+
+  合併前的最後一輪驗證另外補上：
+  - 目錄模式與 `pai-build-diff` 的 git 不連任何 remote：被審的 repo 是 partial clone 時，git 補抓缺的物件會執行 repo 自己設定的命令。
+  - 不進入 bare repo、分離的 gitdir 與 `.hg`／`.svn`／`.bzr`／`.jj`，也不能拿它們當 root；憑證檔的備份名（`server.key.bak`、`.netrc~`）與 `.env` 開頭的目錄不送（專案放在 `~/.envs/…` 底下時會被拒絕，訊息寫明原因）；使用者以 `GIT_CONFIG_GLOBAL` 指定的 excludesFile 照樣生效。
+  - git 逾時會連它啟動的程式一起結束；有 commit 但 index 不見時失敗退出，不把未追蹤的檔送出去。
+  - 審的目錄本身被 `.gitignore` 排除時，stderr 印 `PAI-BUNDLE-IGNORED-ROOT`，報告多一條 INFO「cross-model input includes gitignored files」。
+
+  **遷移**：engine 對 `file` 一律經 `pai-codex-bundle`（`'<bundle>' --profile '<profile>' -- '<file>' -- '<codex-call>' --detach …`，逐值
+  `shQuote()`；artifact 前的 `--` 讓以 `-` 開頭的路徑不會被當成選項）。bundler 以 `codexCallPath` 的**同目錄**解析
+  （新增可選 arg `codexBundlePath` 覆蓋）——從 `${CLAUDE_PLUGIN_ROOT}/bin/` 傳路徑的第一方 skill 不受影響；外部
+  consumer 若把 `codex-call` 複製到別處，要一起複製 `pai-codex-bundle` 與 `pai-codex-bundle-dir`，或傳 `codexBundlePath`。
+  `diffFile` 永遠是 `pai-build-diff` 產的單一檔案，不經 bundler。既有 arg 與回傳形狀不變。
+  Claude lens 讀目錄的那一半屬 #44，本版不動。
+
+  測試：`test/pai-codex-bundle.bats` 共 99 個 case（`grep -c "^@test" test/pai-codex-bundle.bats`），CI 的 macOS job
+  另以系統 bash 3.2（`PAI_TEST_BASH=/bin/bash`）跑一次；`test/ensemble-workflow.test.mjs` 新增 12 個 #45 case。
+  `ensemble-code-review` 與 `ensemble-compose` 的 SKILL.md 同步說明目錄模式的 Codex leg。
 - **測試 harness 自己的三個脆弱點**（#33 verify R9 MEDIUM）：`Fixture` 的複製清單寫死
   （新增第三個 plugin 會讓**所有 assertGreen 同時轉紅**，訊息還指著真實 repo 裡存在的路徑 ——
   諷刺的是那正是 root `CLAUDE.md` 這次的賣點「新增第三個 plugin 時自動涵蓋」：閘門會，
@@ -95,7 +589,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   > R9 那一輪唯一存活的「catalog 缺檔」經實測確認是 equivalent mutant；R8 那一輪的五個存活裡有三個是
   > **真缺口**（行為確實不同），已逐條補測試 —— 判讀靠實測不靠推論。（R12 指出這兩句先前沒標輪次，
   > 讀起來像同一次量測自相矛盾。）
-
 - **R9 的兩個修正又是半成品**（#33 verify R10 HIGH）—— 而且是**同一輪之內**沒掃到手足：
   - `load_obj()` 只改了三個 JSON 讀取點，**漏了 `check_bumped` 裡的兩個**。非 dict 的
     plugin.json 仍讓整支 crash、零 annotation。同一個 commit 裡還在隔壁替 `pack_name` 加了
@@ -146,7 +639,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   只驗了兩個 anchor 的其中一個、且沒驗唯一性（而未驗的那個是一句**註解**）；
   它自己還在用 R9 剛從 `validate.py` 拆掉的手寫 argv 解析（打錯旗標會靜默忽略，
   然後直接跑 30–60 分鐘的就地改寫迴圈）。兩者都改。
-
 - **argv 解析改用 argparse**（#33 verify R9 HIGH）。手寫解析的每一個洞，後果都是**安靜地
   換掉判準**，而 R8 只修了「未知**旗標**」那一半 —— workflow 實際傳的是旗標**值**。
   實測：漏打 `--event`（`--base <sha> push`）時 `push` 被當位置參數丟棄、event 變 `None`
@@ -202,7 +694,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`main()` 未知旗標、`py_compile` 清單、pack README 的閘門表**三處都從「寫死清單」改掉
   （#33 verify R9 MEDIUM）：`mutation_check.py` 先前**在任何地方都沒被語法檢查**（改 glob）；
   README 的閘門表補上七道並改寫為「完整清單以 `scripts/validate.py` 為準」。
-
 - **測試套件本身是套套邏輯 —— 已修，並改成可量測**（#33 verify R8 CRITICAL）。
   `Fixture.run()` 寫死 `GITHUB_ACTIONS=""`，而 `check_bumped` 的 no-base 分支順序是
   workflow_dispatch → **本機** → CI fail-loud，於是**每一條測試都走本機分支**，後面兩道
@@ -236,7 +727,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   > marketplace source 的 containment、lenses/ 下的 symlink 與隱藏 `.csv`）。
   > **補了兩道最重要的就宣告完整**，與 R8 那個 CRITICAL 是同一形狀的第三次。
   > 表格已補齊並改寫為「完整清單以 `scripts/validate.py` 為準」。
-
 - **`validate.py` 補上自己的回歸測試**（#33 verify R7，`scripts/test_validate.py`，26 條）。
   它有十餘道閘門卻**零測試覆蓋** —— 所有錯誤分支只在 CI 的 happy path 被執行（也就是都沒被
   執行）。六輪 verify 有超過二十個 finding 落在這一支，反覆出現的形狀是「閘門在某條件下安靜
@@ -282,8 +772,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`lens` 的 `focus`/`key` 是 prompt 權限，文件現在講明了**（#33 verify R7）。它們逐字進
   reviewer prompt 且**刻意不經 sentinel 包裹**，而 validator 只驗形狀、對語意零判斷 ——
   CI 綠燈不代表內容審過。`plugins/pai-lenses/README.md` 新增專節、`lens-layers.md` 同步。
-  結構性修法（把 lens 文字也包進 sentinel）屬 lens 的信任模型，追蹤於 #36。
-
+  要不要把 lens 文字也包進 sentinel 屬 lens 的信任模型，由 #36 決定（不包，見上方 Security 段）。
 - **閘門的路徑與判準不再與位置耦合**（#33 verify R6 MEDIUM 批次）：
   - bump 檢查的 pack 路徑由 `root.relative_to(repo)` 導出，不再寫死 `plugins/pai-lenses/…`
     （實測改名後每一次 lens 變更都印「無需 bump ✓」而完全不受守護）
@@ -355,6 +844,361 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `references/builtin-lenses.csv` 檔頭改為 `!!! GENERATED FILE — DO NOT EDIT !!!` ——
   實測有人（含本次開發 session）第一次就誤以為該檔可編輯而去改它。
 - root `CLAUDE.md` 不再宣告「唯一的 plugin」；版本同步的 CRITICAL 規則改為逐 plugin 的表格。
+- **`/ensemble-minutes-review` 接上三層 lens 疊加的層 ②③**（#40）。先前它沒有呼叫
+  `bin/pai-collect-lens-layers`，`pai-lenses` 的 `lenses/minutes.csv` 與 `~/.claude/pai-lenses/minutes.csv`
+  在它的審閱裡**完全不生效，也沒有任何警告**。現在 Phase 2 比照其餘三支 review skill：
+  `pai-collect-lens-layers minutes` 的 `lenses` 原樣併入 `args.customLenses`、`profile` 維持 `"minutes"`，
+  Phase 3 在 findings 表之前印 provenance 行（沒裝 pack 也印）。minutes 只有 `Workflow` 一條派發路徑，
+  沒有 Backend B，故不需要那段「Backend B 吃不到層 ②③」的但書。同一段還補了（#65 verify R1）：
+  - **collector 失敗有自己的路徑**：退出碼非 0 或 stdout 不是 JSON → 省略 `customLenses` 照常派發，
+    provenance 行改印「lens collector 失敗（exit / stderr）」—— 不再與「沒裝 pack」長得一樣。
+    其餘三支 review skill **沒有**這一段（見下方 Known limitations）。
+  - **provenance 行每個數字的來源**：pack / user 的拆分無法直接從 `stats.lensProvenance` 讀（層 ②③ 都是
+    `origin: "custom"`），改為依順序與 collector 的 `lenses[i]._layer` 配對；條數不符時只印合計。
+    這條配對規則也寫進 `references/lens-layers.md` §4，四支 skill 共用。
+  - **built-in 被 `override` 取代時印警告**（`overrodeFrom === "builtin"`）—— `fidelity` 等核心 lens
+    被換掉不能只留一個 `⊕`。pack 與 user 都 override 同一條時，點名**該 key 最後一筆** `overridden` 的層
+    （實際在跑的那一層），不是 `overrodeFrom === "builtin"` 的那一筆（#65 verify R2-6）。
+    並註明 lens 會讀到逐字稿：pack README 的四類禁止事項**直接列在 SKILL.md 裡**（先前的相對連結
+    `../../../pai-lenses/README.md` 在裝好的 plugin cache 裡是死連結，改附 repo URL；R2-8）、collector
+    跨 marketplace 取最高版本的選法、與 #36（lens 文字未經 sentinel 包裹）。
+  - **「層 ②③ 沒進 harness」有自己的判別與警告**（#65 verify R2-3/4）：比對 collector 的 `lenses` 條數 `N`
+    與 `stats.lensProvenance` 裡 `origin === "custom"` 的條數 `C`；`N > 0` 且 `C === 0` 印
+    「⚠️ 層 ②③ 未進入 harness（customLenses 不是陣列？）」，不再被當成「無法歸屬 pack／user」印成 `+0/⊕0`。
+    R1 加的「預期 `stats.agents` = `min(L, maxAgents − 1) × stats.replicas + 1`」已移除：`L` 與 `stats.replicas`
+    都取自 harness 自己的回傳，那條驗算恆真，`customLenses` 傳成字串時照樣對得上。保留「`stats.agents`
+    數的是派出去的，agent 死掉要看 `stats.reviewers[].ok` / `stats.daOk` / `stats.integrity`」。
+    配對前提補上 harness 會**安靜丟掉** `key` 或 `focus` 非字串／空白的條目（不只 `disableLenses`），
+    `references/lens-layers.md` §4 同步。
+  - **被 `maxAgents` 上限切掉的 lens 不再算成 `+`**（#65 verify R2-5）：harness 先記 `action: "added"`、之後才
+    從尾端 `slice`。以「key 不在 `stats.reviewers[].lens`」判別被切者，印成 `✂` 並警告哪幾條層 ②③ lens
+    被切（`journal.jsonl` 的 `lens set N → M … extra lenses dropped` 可互證）；§4 同步。
+  - 開頭「派出四個角度互不重疊的審閱者」補註：實際 lens 集合以 provenance 行為準，層 ②③ 可增加或取代。
+- 移除 `CLAUDE.md` Skills 表與 root `README.md` 裡「minutes 尚未接線」的 ⚠️；root README 的三層段補上限定：
+  層 ②③ 只在有接 collector 的 skill（四支 `ensemble-*-review` 與帶 `--base` 的 `/ensemble-compose`）且走
+  `Workflow` backend 時生效，並寫明機器閘門只涵蓋四支 review skill 的 SKILL.md 接線 ——
+  `ensemble-compose` 與「只在 `Workflow` backend 生效」沒有閘門。`references/lens-layers.md` 的 profile 列舉
+  補上 `minutes`，§4 的「各 skill 的 Phase 4」改為 minutes 與 compose 是 Phase 3。
+  `plugins/pai-lenses/scripts/validate.py` 的接線警告改指向新測試，不再說「追蹤於 #40」。
+- `code` / `academic` / `lecture` 三支 review skill 的 collector 呼叫由散文裡的 inline code 改成
+  `bash` fenced block（指令內容不變）—— 新測試要求呼叫以可執行的形狀寫在派發段裡（見下）。
+- **「改 lens 必 bump」現在也守層 ①（#42）**。先前 `plugins/pai-lenses/scripts/validate.py` 的 `check_bumped`
+  只看 `<pack>/lenses/*.csv`：改 `workflows/ensemble-workflow.js` 的 `PROFILES` 而不 bump 主 plugin，**CI 全綠**、
+  使用者 `/plugin update` 收不到，沒有任何錯誤訊息——門檻最高的那一層反而沒有閘門，而 CI step 名稱宣稱
+  「改 lens 必 bump」。新閘門 `check_builtin_bumped`：`PROFILES` 相對比較基準有任何差異 → 主 plugin
+  （`plugins/parallel-ai-agents/.claude-plugin/plugin.json`）的版本必須增加；marketplace entry 那一側由
+  `check_marketplace_sync` 保證與 plugin.json 相等，所以不另外比。
+  - **怎麼判「PROFILES 變了」：比求值後的值，不比文字。** 兩側（HEAD 與比較基準）的 harness 都從 git 物件取出，
+    經 stdin 交給**同一支** `bin/pai-list-profiles --json` 求值——與 profile 名稱閘門同一個抽取法（Orchestration
+    分隔線之前的純定義區、真的 JS engine），輸出標準形 JSON（物件 key 排序、陣列保序、只收 JSON 原生型別；
+    函式／Map／class instance／非有限數值**直接失敗**，不讓 `JSON.stringify` 靜默丟掉）。
+    否決的兩個方向：(1)「`ensemble-workflow.js` 有沒有變」——那個檔絕大多數改動與 lens 無關，路徑判準的
+    假陽性會讓人把閘門拿掉；(2) #42 本文提的 `references/builtin-lenses.csv` diff——它**由 lens 產生**，
+    `daFocus`／`title`／`codexDefault`／`codexInstructions`／`codexMaxTime` 與 `lenses: []` 的 `custom` 在裡面
+    一列都沒有，改了看不見，且新鮮度要靠另一道 drift 檢查。
+    **沒有「harness 檔沒變就跳過」的捷徑**：第一版有，理由是「同一支 lister 對同一份 blob 必同輸出」——
+    那只對一般檔成立。harness 在 git 裡是 repo 內 symlink 時 blob 是連結文字，指向的檔改了 PROFILES 而 blob 不變，
+    捷徑印「無需 bump ✓」（而 check_csvs 在這個形狀下也是綠的）。拿掉之後兩側一律求值（對非惡意的 symlink，
+    連結文字求值會失敗 → fail-loud；刻意寫成合法 JS 的連結文字不在防範內，見下方 verify R1 第 5 列），由 `test_symlinked_harness_cannot_hide_a_profiles_change` 釘住——把捷徑加回去，它轉紅（實測）。
+  - **什麼算「lens 改了」（決定，寫在 `check_builtin_bumped` 的 docstring）**：`PROFILES` 標準形的**任何**差異——
+    新增／刪除 profile 或 lens、lens 的任何欄位、lens 在陣列中的順序、profile 級欄位（DA 與 Codex 讀的 prompt）。
+    **focus 的純錯字修正也算**：focus 是 reviewer 逐字讀的 prompt，閘門分不出錯字與語意，也不假裝分得出；
+    patch bump 的成本幾乎是零，沒有豁免旗標。不算：原始碼排版（字串拆行、`+` 串接、註解、物件 key 書寫順序）
+    與值相同的重構。`needsSrt: false` 顯式寫出 vs 省略**算**差異——保守方向的假陽性，罕見且 bump 即解。
+    `PROFILES` 以外的 harness 改動**不在範圍**（那是一般發版紀律，算進來就退化成被否決的路徑判準）。
+  - **兩道 bump 閘門共用一個比較基準**：`--base`／`--event` 的解析（no-base 的本機／dispatch／CI 分流、
+    ref 不存在、merge-base）從 `check_bumped` 開頭抽成 `resolve_cmp_base()`，main() 算一次、傳給兩道閘門——
+    第二道閘門若自己再解析，同一次執行就有兩份 base 規格（R5 修過的形狀），CI 拿不到 base 時還會印兩次
+    「沒有跑」。`resolve_cmp_base` 自己拋例外時，main() 點名「check_bumped 與 check_builtin_bumped 沒有跑」
+    （`gate()` 多了 `crashed=` 哨兵，與「已回報、不跑」的 None 分開——R14 L-3a 的同一條）。
+  - 失敗一律具名、不是「無需 bump」：兩側任一讀不到 harness、求值失敗（stderr 不進 annotation，同 READ-SITE 17）、
+    輸出不是非空 JSON 物件、lister 不在或在 repo 外、任一側沒有主 plugin.json、版本不是 semver。
+    未 commit 的 harness／主 plugin.json 改動印 warning（R6 H2 的同一條：只涵蓋已 commit 的內容）。
+    差異摘要（`minutes: ~lens fidelity`、`academic.codexMaxTime`、`+profile x`…）來自 lister 的 stdout（PR 可控），
+    一律經 `wc()`；taint 網與 READ_SITES（19 → 24）照舊由 AST 測試機械核對，`ALLOWED_IMPORTS` 未動。
+  - `bin/pai-list-profiles`：新增 `--json` 與 `PAI_HARNESS=-`（stdin）；未知參數改為 rc=2（先前任何參數都被忽略——
+    CLI 契約變更，見下方 `### Changed`）。
+    `pai-list-profiles.bats` 15 個 case（`grep -c "^@test" test/pai-list-profiles.bats`）：標準形的兩個方向
+    （key 順序／字串串接不影響輸出；focus 一個字、lens 順序都改變輸出）、函式值 fail-loud、stdin 與讀檔逐字相同、用法錯；
+    verify R1 再加四條（own key `__proto__`、非有限數值、Map／class instance、undefined／null-prototype）。
+  - #42 分支上測試由 144 增為 158 條（其中 3 條是 verify R1 加的）。
+    首輪新增的 11 條在**舊版** `validate.py` 上逐一跑過：11 條全紅（核心那條在 push 與 pull_request 兩種事件語意下都是
+    「預期報錯但 rc=0」）。
+  - `mutation_check.py`：新增守備單位 `lister`（`bin/pai-list-profiles` ↔ `pai-list-profiles.bats`）與 16 個靶
+    （層 ① 閘門 12、lister 4）；既有兩個靶因程式碼搬移而更新錨點（`bump 比較（tn <= tp）` 帶 `\n` 以與層 ① 那行區分；
+    `no-base fail-loud 整段` 的第二錨點改為 R4 的 rev-parse 註解——no-base 分流搬進 `resolve_cmp_base` 後，被替換的範圍
+    仍恰好是那一段）。verify R1 再加 12 個靶（見下）。靶清單共加 28 個：#42 分支上 193 → 221；與 #34（R37 併入 PR #61 後 394 靶）當時合流後是 422 個；整合分支另加守備單位的快取輸入（`SUITE_INPUTS["lister"]`：bats 檔與真的 harness）。
+    **本輪只對這 18 個（16 新 ＋ 2 改錨點）逐一套用、跑對應套件**：**18 殺 / 0 存活**，而且每一個都由靶名括號裡指名的那條測試（或 bats case）翻紅——不是被別的測試順手殺掉（`no-base fail-loud 整段` 仍由四條 no-base 測試殺掉，確認換錨點後替換範圍沒有變）。
+    完整一輪沒有重跑，`test_validate.py` 檔頭的完整量測（合流後是 R37 的 394 靶那一輪）對最終樹**不再成立**（靶數與測試數都變了）。
+  - **#42 verify R1（7 列 in-scope，非阻擋）**：
+    1. `--json` 的 `canon()` 對 `{}` 賦值 `o['__proto__']` 會命中原型 setter——名為 `__proto__` 的 own key（計算屬性名
+       `['__proto__']` 建得出來）連同值被靜默丟掉，兩側只差在那裡時輸出逐字相同。輸出容器改為 `Object.create(null)`；
+       bats 一條（在 7bc01d7 的 lister 上紅）＋靶一個。
+    2. 判定先前比 `json.loads` 後的 Python 值，而 `False == 0`、`True == 1`——`codexDefault: false` → `0` 印「無需 bump ✓」。
+       改為兩側標準形 JSON **文字**逐字比對；`json.loads` 只留給非空檢查與差異摘要，摘要的判等也改用 JSON 序列化
+       （否則摘要定位不到判定看得到的差異）。測試一條（7bc01d7 上紅：預期報錯但 rc=0）＋靶兩個。
+    3. base 側也用 HEAD 的 lister 求值：同一個 PR 改了 lister↔harness 契約（例如 Orchestration 分隔線改名）→ bump 了也
+       永遠紅。**決定保留**（改用 base 的 lister，兩側的標準化規則就不再保證相同），寫進 `_profiles_at` docstring，
+       且 base 側求值失敗的 error 直接說「這類契約變更必須拆成兩個 PR／兩步」。測試一條釘住這個已知限制（7bc01d7 上紅：
+       訊息沒有那句）＋既有 base 求值失敗測試加一條斷言＋靶一個。
+    4. lister 的型別守衛（非有限數值、Map／class instance、undefined 過濾、null-prototype 輸入）先前沒有測試——
+       拿掉任一條 bats 全綠。bats 三條＋靶四個（逐一看過翻紅）。
+    5. symlink 那段註解說連結文字求值「必失敗」——連結文字是任意位元組，可以刻意寫成合法 JS。改為「對非惡意的 symlink
+       會失敗」並寫明威脅模型：能構造連結文字的只有 PR 作者本人，而同一個 job 本來就跑該 PR 自己的 validate.py。
+    6. 外部文件跟上：`plugins/pai-lenses/README.md` 的閘門表加層 ① 那一列；`lens-layers.md` 加「修改／刪除既有
+       built-in lens」一列（同一道閘門，純錯字也算）；`test.yml` 的 `--base` 註解與 node 相依註解（只改註解，
+       `lint-ci-log-filter.sh --strict` 綠）；validate.py 檔頭威脅模型：站點 22 的 stdout 經 `wc(delta, 400)`、含 lens key，
+       不是站點 17 的 200 字。
+    7. lister 取自工作目錄——它未 commit 的修改**會**被用上，先前 `git status` 只看 harness 與主 plugin.json、一句都不說。
+       現在也看 lister，且用另一句 warning（「只涵蓋已 commit」對 lister 是反話）。核心測試的 pull_request subTest
+       先前用線性歷史，把 cmp_base 接成 base 本身也照紅；改成分岔的 main tip（main 上已有同一個 focus 修改）——
+       exact-tree 綠、merge-base 紅，兩向都斷言。以 `cmp_base = base` 突變實測：7bc01d7 的核心測試存活、新版紅。
+       測試一條＋靶四個（含上面這個 merge-base 語意靶——先前全清單沒有它）。
+    本輪只對這 12 個新靶＋1 個改錨點的靶（`求值後相同就不要求 bump`，錨點隨判定改為 `new_text == old_text`）逐一
+    套用：**13 殺 / 0 存活**，每一個都由靶名括號裡指名的測試翻紅。完整一輪仍未重跑。
+- **`mutation_check.py` 的 `oracle-inverted` 靶，殺掉要歸因得到突變才算（#120）**。先前的判定是「驗證指令的結束碼不是 0 就是殺掉」，而這個守備單位的驗證指令是整套 `oracle_selfcheck.py`，裡面有項目會因為環境而紅：R70 的正式量測裡第 71 項在 13 靶紅過，低負載重跑時有 11 靶確定沒有。只剩這類項目紅的靶會被記成殺掉並寫進快取。
+  - **第 71 項為什麼會紅**：神諭的每個步驟有 5 秒逾時（`oracle.TIMEOUT_S`），那張探針要建三段各 400 層的目錄。把逾時縮成 0.05 秒（在 repo 之外的副本裡），得到的就是 R70 記下的症狀：判「量不到」、可比的 step 0 個、rc=1、「一致 1」沒有出現。逾時沒有調整：別的項目也有計時的部分，放寬一處擋不住這一類。
+  - **做法**：突變體上紅的項目，馬上在未突變的樹上單獨跑一次（對照），綠了再在突變體上單獨跑一次；對照綠、突變體兩次都紅，才是殺掉。對照夾在兩次之間，負載一路下降時不會把負載造成的紅算給突變。一次紅了好幾項時逐項做，有一項歸因到突變就停。先只跑點名的項目時（#119）規則相同。
+  - **歸因不到的兩種結局**：重跑就綠的不算（每一項都在這個突變體上綠過，沒有別的紅就是存活，並註明哪一項紅過一次）；對照也不是綠的（被跳過、沒有量到也算）就是現在分不出來，報「靶壞」並寫明是哪一項：rc=1、不寫進快取、要重跑。整套沒跑完、沒有列出紅的項目時，以整套為單位做同一件事。
+  - **證據**：列出那一次**全部**紅的代號與歸因到的那一項，不再只有前三條；訊息那幾行只留歸因到的那一項的。
+  - **取的預設，待維護者裁決**：(1) 每一個殺掉都做對照與重跑（一靶多跑兩次單項），沒有維護「已知會因環境而紅的項目」清單。(2) 分不出來的靶沿用「靶壞」這一格，沒有另立第四種結果。(3) 只有 `oracle-inverted` 這樣做；其他守備單位的驗證指令沒有逐項的選項，判定照舊。
+  - **測試**：`test_validate.py` 加一條，涵蓋：對照與重跑只跑那一項、只有環境造成的紅、點名的項目因環境而紅、環境的紅旁邊有真的殺手、紅過一次重跑就綠、對照被跳過、整套沒跑完；分不出來的不進快取。沒有這個改動時不過。沒有新的突變靶：改的是 `mutation_check.py` 自己，它不在任何守備單位裡。
+  - **合併後要重量的範圍**：和 #119 相同，`mutation-cache.json` 沒有動。
+
+- **神諭：lint 不算宣告的 `# LOG-FILTER:` 位置，`test/oracle.py` 也不再算**（#96）。run 區塊之後、`env:` 值與 `name:` 的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、job 層最後一個鍵與下一個 job 的鍵行尾的註解，神諭以前算成宣告，真外流因此被判『一致』（預設模式的漏報）。現在 step 的行範圍照 lint 修掉尾端的空白行與註解行，最後一個 step 的終點是序列自己的最後一行，行尾註解只認 step 自己的 `run:` 值之後。
+
+- **神諭：命令沒有執行不再判『一致』**（#97）。`test/oracle.py` 給 step 的環境比真 runner 窄，以前命令根本沒跑也判『一致』。五類各自的處理：
+  - 裸 `python3 -c` 與檔案存在的腳本由真的 `/usr/bin/python3` 執行；`python3 -m` 與從 stdin 讀的程式仍不執行，判『量不到』。
+  - `PATH` 上找不到、或不能執行的命令（回 127／126）判『量不到』。只看 lint 放行、沒有觀察到外流、沒有宣告的 step。
+  - 注入 payload 多兩組，涵蓋把 PR 文字當自己的程式執行的 awk／perl／ruby 與 Python；其他非 shell 求值者（絕對路徑的 `node`、php、lua…）仍判『一致』。
+  - `/tmp` 不可寫而 `TMPDIR` 含空白等字元時不再整輪退出：只少跑帶字面路徑的 payload，沒有命中時判『量不到』。
+  - 在程式內轉換 PR 文字的求值者（例如先轉成小寫）模擬不了：轉換後的文字找不到命令時判『量不到』，結束碼被蓋掉時仍判『一致』。
+
+- **`lint-ci-log-filter.sh --strict`：step／job／workflow `env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合（#90）**。
+  前一版 `env:` 只擋 bash 的啟動鍵、文法信任的 runner 變數與值是運算式的 `PYTHON*`；`PATH`、`LD_PRELOAD`、`NODE_OPTIONS`、
+  `PS4`、`GIT_SSH_COMMAND` 這些寫進 `$GITHUB_ENV` 會被擋的鍵，寫成 `env:` 卻放行。其中 `LD_PRELOAD` 在 Linux 上真的會外流：
+  glibc 把值印到每個行程的 stderr，不經過過濾器（神諭對前一版的 lint 判「不一致：繞過」）。三條 `env:` 規則併成一條，
+  判定（`_fl_env_key_denied`）與訊息都只有一份。
+  **代價**：規則只看鍵名、不看值，所以靠管線過濾的 step 與觸發了的宣告 step 不能再寫 `env: PYTHONPATH: src`、
+  `PYTHONUNBUFFERED: "1"`、`GITHUB_TOKEN`（改用 `GH_TOKEN`）、`NODE_ENV`、`LC_ALL`；只給一個命令用時，在群組裡寫 `env NAME=值 命令 …`。
+  預設模式不變。
+
+- **`lint-ci-log-filter.sh --strict`：宣告了 `# LOG-FILTER:` 的 step 也擋 run 裡非字面的 `${{ … }}`（#81，R42 裁判報告的 R4′）**。
+  前一版信任宣告：寫著「prints no PR text」的 step 裡一句 `echo "${{ github.event.pull_request.title }}"` 會把 PR 標題直接印進 log，
+  而 lint 放行。現在兩種 step 用同一條規則：只收字面常數與 GitHub 產生的編號／SHA，其餘改經 step 的 `env:` 傳進來。
+  **代價**：`${{ matrix.os }}` 這類作者自己寫的值在宣告的 step 裡也要改經 `env:`。預設模式不變。
+
+- **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
+  - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。
+  - **測試**：`test_validate.py` 加兩條。第一條在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，五種語系設定（`LANG`、`LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 各自指到 zh_TW）算出的指紋逐字相同，記下的是沒有翻譯的那一行；先確認假工具真的會換字。第二條記下 `tool_versions()` 起的每一個帶 `--version` 的行程拿到的環境（以絕對路徑探測的換不成假的）：`LC_ALL=C`、沒有 `LANGUAGE`、其餘變數原樣。沒有這個改動時兩條都紅。
+  - **合併後要重量的範圍**：`mutation_check.py` 自己是 `validate`、`neutralise`、`oracle-cookie` 三個守備單位的輸入（整個 repo），`test_validate.py` 也是；這三組共 116 靶的鍵在這個改動之後全部失效，要重跑。其餘五組（`lint` 313、`oracle` 24、`oracle-inverted` 162、`selfcheck-matcher` 40、`history-matcher` 82，共 621 靶）的輸入沒有動，在量測鏈的環境（`LANG=en_US.UTF-8`）下鍵預期照舊。**這一點沒有在 macOS 上實測**（這個改動在 Linux 容器裡做，容器裡的 bash 沒有翻譯檔）；合併後先在量測機上以兩種語系各算一次鍵（不跑突變），確認命中數相同、而且那 621 靶仍命中，再排全輪。`mutation-cache.json` 這個改動沒有動。
+- **三張直接呼叫 `/bin/dash` 的神諭探針在沒有 dash 的平台上改成「跳過」，`mutation_check.py` 把被跳過的項目說出來（#109）**。`oracle_selfcheck.py` 的第 89、98、100 項（`injection-transport-matrix.yml`、`injection-sentinel-dash-fd-only.yml`、`injection-5b5a46d-wins.yml`）以絕對路徑呼叫 `/bin/dash`，其中兩處經 `env -i`，`PATH` 補不了。沒有 dash 的 Linux（`/bin/sh` 是 bash 的發行版）上這三項判 ✗，訊息讀起來像神諭退步，其實只是少一個執行檔。
+  - **做法（issue 的實驗 B）**：三張探針加進 `REQUIRES`，需求是 `/bin/dash`；工具不在時那一項印「跳過」，不算通過也不算失敗，和四張 `sandbox-exec` 探針同一條路。跳過的那一行現在帶項次（`↷ 第 89 項 …：跳過（沒有 /bin/dash，或它在這裡跑不起來）`）。判斷抽成 `missing_tool(files, requires, usable)`，需求表與可用性檢查都可以注入，測試不必真的拿掉 dash。CI 的 Ubuntu 與 macOS 都有 `/bin/dash`，這三項在 CI 照常跑。
+  - **代價**：沒有 dash 的平台上第 89 項整項跳過，它的十二格裡只有兩格用 dash，其餘十格在那裡也不跑了。第四張用到 `/bin/dash` 的 `injection-named-shells-sandbox.yml`（第 114 項）原本就因為 `sandbox-exec` 列在 `REQUIRES`。
+  - **`mutation_check.py` 的標示**：`oracle-inverted` 守備單位的基準驗證就是這支 selfcheck。有項目被跳過時基準仍是綠的，只被那幾項殺掉的靶在那個平台上會存活，先前的輸出完全看不出來。現在前置檢查讀基準驗證的完整輸出，前置檢查之後與收尾摘要旁各印一次：哪個守備單位的第幾項被跳過、缺哪個工具、跳過不算通過、這些守備單位的結果不能與有那個工具的平台的結果互相比較。
+  - **兩個取的預設，待維護者裁決**：(1) 用 `REQUIRES` 跳過（實驗 B），沒有改寫探針讓它們在沒有 dash 時換別的 shell。(2) 基準驗證有項目被跳過的守備單位，這一輪新量到的結果**不寫進 `mutation-cache.json`**（同一個守備單位一律不寫，殺掉的也不寫）；鍵相同的既有條目照常沿用，別的守備單位照常寫。**這條規則對 `sandbox-exec` 也成立**：Ubuntu 上第 105、109、112、114 項一向被跳過，所以在 Ubuntu 上量的 `oracle-inverted`（162 靶）從此不進快取，先前是寫進去的（鍵裡有 `sandbox-exec=absent`，本來就不會被 macOS 沿用）。另一條路是把 `/bin/dash` 在不在記進環境指紋，代價是每一個靶的鍵都變一次。
+  - **沒有涵蓋的**：selfcheck 其他的「↷」行（不是 git 工作樹時的歷史重抽、沒有 git 時的真 git 案）不在這個標示裡；`git archive` 出來的樹與 `--jobs` 的 worker 副本本來就會印歷史重抽那一行。
+  - **測試**：`oracle_selfcheck.py --selftest-matcher` 加「缺工具跳過」8 案與三項結構檢查（`REQUIRES` 與第二份清單一致、探針目錄裡以絕對路徑呼叫 `/bin/dash` 或 `/usr/bin/sandbox-exec` 的檔都列在 `REQUIRES`、`main()` 經 `missing_tool` 並以 `SKIP_LINE` 印項次）。`test_validate.py` 加三條：前置檢查從完整輸出讀出被跳過的項目；一輪量測點名兩次而且那個守備單位的結果不進快取；把 `REQUIRES` 的 dash 需求指到不存在的路徑、跑真的 `main()` 迴圈（神諭以樁取代），三項恰好被跳過，`mutation_check` 讀得回項次。沒有這個改動時三條都不過。
+  - **合併後要重量的範圍**：`oracle_selfcheck.py` 是 `oracle`、`oracle-inverted`、`selfcheck-matcher`、`history-matcher` 四組的輸入，`mutation_check.py` 與 `test_validate.py` 是 `validate`、`neutralise`、`oracle-cookie` 三組的輸入：除了 `lint`（313 靶）以外的 424 靶都要重跑，範圍與 R70 那一次相同。**`mutation-cache.json` 這個改動沒有動，也沒有重新產生。**
+- **五個 ensemble skill 改以名字呼叫 engine，不再傳會被拒的 `scriptPath`（#154）**。`ensemble-code-review`、`ensemble-lecture-review`、`ensemble-academic-review`、`ensemble-compose`、`ensemble-eval` 原本把 plugin 目錄裡的 `workflows/ensemble-workflow.js` 當 `scriptPath` 傳，但 Workflow 只收它自己回傳過的路徑，或 session 本來就讀得到的檔（例如工作目錄裡的），所以在預設權限下被拒。現在和 `ensemble-minutes-review` 一樣傳 `name: "parallel-ai-agents:pai-ensemble"`：Claude Code 會把 plugin 的 `workflows/` 以 plugin 名稱註冊成具名 workflow，不需要讀檔權限，也不必在使用者的工作目錄放一份副本。
+- **六個 skill 拿到 Run ID 之後立刻核對載入的 script**：專案可以在 `.claude/workflows/` 用同一個名字放自己的 script，以全名呼叫時跑的是它。現在以 `cmp` 比對回傳的 `Script file` 與 plugin 裡的 engine，不同或讀不到就停掉那個 run、不採用結果並告訴使用者；沒有回傳 `Script file` 時，在 verdict 旁邊寫明沒有核對。
+- **開新的 run 被拒時，視為 workflow backend 不可用，不再停住**：code、lecture、academic、compose 改走 legacy 流程，並在報告裡寫出錯誤訊息；`ensemble-eval` 沒有 legacy 流程，停下來、不評分。被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒都不算不可用。各種情形的處置，以及沒有 `TeamCreate` 時怎麼派，寫在新的 `references/engine-dispatch.md`。
+- engine 對 `unknown ensemble profile` 與 `no active lenses after composition` 的說明改成「改好參數、開新的 run」，不再叫呼叫端改走 legacy：這兩種都是參數寫錯。
+- `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫，並補上別的 plugin 怎麼載入 engine。新增 `test/skill-dispatch.bats`。
+
+### Docs
+
+- **契約 §6 第 (5) 項補齊「寫得到 base」對 `meta.json`／`prompt.txt` 的全部傷害面（#54，round 10 S10-4；PR #62 verify 三輪後修訂）**：
+  R11-2 已把 (5) 擴到 `prompt.txt`／`instructions`，但只寫了 `output` 與送出 prompt 兩半。本次對
+  `bin/codex-call` 逐行核對後，列出本工具從 meta 讀的每一個欄位（清單與個數由 lint 核對，見 #71）並逐欄寫明效果；
+  兩個檔沒有完整性驗證、內容最多只驗型別不驗值（§4 的 `O_NOFOLLOW`＋`fstat` 只套在 `lock`／`claim`；
+  `prompt.txt` 的 symlink 照跟；型別轉換經 NSNumber bridging、兩個方向都成立〔verify 第三輪實測〕：JSON 布林與整數值的浮點數當整數收，
+  `1`／`1.0` 當布林 `true` 收；
+  GC 範圍只看 `selftest_sleep` 的 key 在不在）：**送出面**（用受害者 ChatGPT OAuth 送攻擊者的
+  prompt＋system instructions＝配額竊取；`max_time` 決定單一請求能燒多久；未知 `service_tier` 原樣送出）、
+  **回流**（`prompt.txt` 指向受害者可讀的檔＋`instructions` 要求逐字複述＋`output` 指向攻擊者可讀處，
+  新路徑以 0644 寫出——可外洩 `~/.codex/auth.json` 的 refresh token；`AUTH_FILE` 不隨 `$HOME`、base 隨
+  `$HOME`；這條經 Codex 的通道取決於模型是否照做）、**寫入面**（worker 以受害者身分、暫存檔＋rename
+  取代攻擊者選的 `output` 路徑上原有的東西並沿用原 mode——新路徑 0644、既有 0600 檔仍 0600 但內容整個換掉；
+  `selftest_sleep` 路徑把受害者可寫目錄裡的檔換成 `SELFTEST`〔例如毀掉 Codex 登入；不依賴模型，但同樣受
+  worker 端時序視窗限制、跨 uid 是競態〕；symlink——懸空或指向既有檔——被換成 `0755` 一般檔、目標不動；HTTP 路徑可經 `instructions`
+  植入持久化〔`authorized_keys`、shell rc；hook 只在該檔已可執行或目前是 symlink 時才可執行〕，跨 uid 的 HOME 注入情境下＝以受害者身分執行程式碼）、
+  **回報面**（`DONE <路徑>` 只要求 status 為 `0` 且 `attributesOfItem` 量得非空——不跟 symlink，懸空
+  symlink 也算〔實測〕；`DONE` 印不印取決於 run 本身的 status 是否為 `0`，光改寫 `output` 不保證；同 uid
+  只要改寫 `output`，跨 uid 造不出受害者擁有、`st_nlink == 1` 的 `lock`／`claim`，另需祖先目錄 rename
+  TOCTOU〔DA 讀碼推得〕；照 `DONE <path>` 讀檔再刪的呼叫端會讀到、刪到那個路徑，不限於 base 之下
+  （engine 的 codex 席次在 #76 之後不再這樣做：只讀、只刪由 run id 組出來的路徑）；讀進 context 的內容會進入模型請求與 transcript，經 finding
+  body 還可能被 IDD verify 貼成 PR comment）、
+  **期限面**（三種結果：提早 kill、推遠期限而回 `RUNNING`〔要「一直」回 `RUNNING`，須在 worker 端時序視窗內改寫 `max_time`、**或**加上
+  `selftest_sleep`——擇一是必要、非充分條件〕、
+  期限算術任一方向溢位讓 poll 與 worker trap、stdout 無 token）、**測試鉤子面**（四個 `selftest_*` 各自的
+  效果與前置條件；`selftest_fail` 與 `selftest_ignore_term` 只在 `selftest_sleep` 生效時才讀）、
+  **`default_output`**（改成 `true`／`1`／`1.0` 落在第 2 項；改成 `false`、`0` 或轉不成布林的值讓預設輸出在
+  非 `DONE` 終態留到 24 h GC）；
+  時序分成 worker 端快照（meta 拿鎖前後各讀一次、`prompt.txt` 在非 `selftest_sleep` 路徑讀一次——跨 uid
+  是競態；同 uid 若能在 worker 讀到目標欄位前以 `SIGSTOP` 停住它，停住期間的改寫是確定性的，但停住本身仍是
+  有時限的競態——拿鎖前讀的 `selftest_prelock` 受 20 s readiness 上限，其餘欄位在拿鎖後才讀、不受它限制但窗口更窄）與 poll 端每次重讀。「刪除面（round 5 S2 已修）」限定為只指本工具的
+  `removeDefaultOutput`。§4 的「HOME 注入在 §6 之外」改寫為「不在本工具的防禦範圍內」，並分開兩條路：同 uid 寫得到 base 時
+  沒有任何檢查能成立；跨 uid 的 HOME 注入只控制 base 之上的祖先目錄，`hardenBase` 每次 `--detach` 對兩層
+  base 要求真目錄＋owner＝當前 uid＋`0700`，owner 檢查在這條路上有約束力，真正通到「寫得到 base」的是
+  `runDir(id)` 每次重新解析路徑的 TOCTOU〔security 讀碼推得，未以兩個 uid 實測〕；§6 跨 uid 列補一句指回
+  第二列第 (5) 項。§5 的期限 bullet 改寫成「期限都取自 `meta.json`〔grace 預設 60 s〕，fail-closed
+  只保證損毀」（原句「不依賴可被竄改的 deadline 檔」與後句矛盾），兜底的訊號序列更正為 SIGTERM → 2 s →
+  SIGKILL〔原寫逕行 SIGKILL〕，`DONE` 的「非空」補上 symlink 限定；§2 `TIMEOUT` 列的期限由寫死的 60 s 改為
+  取自 meta 的 grace；
+  §7 的 `--_selftest-gc-age` 與「隱藏旗標同 uid 皆可達」各補一句指回 (5)。§6 仍為六項（lint D 不變）；
+  不改任何行為、不宣稱防禦。
+- **契約 §6 第 (5) 項補上 `<run>/status` 與預設輸出檔（#70；PR #62 verify 的 security lens）**：(5) 的觸發條件原本只寫
+  「改寫 `meta.json` 的任何欄位或 `prompt.txt`」，但偽造一個結果兩個檔都不必動——把 `<run>/status` 寫成 `0`、
+  再寫 `<base>/<id>.out.md`，`--poll` 就印 `DONE`。本次把這兩個檔加進 (5) 的觸發條件，並新增一段
+  「status 與預設輸出檔」（全段讀碼推得、未實際執行）：`terminalFromStatus` 對 status 的四種判讀；三個時機
+  （worker 結束後到下一次 poll 之前、殺掉 worker 之後、worker 啟動之前——最後一種 worker 拒絕執行而
+  `--detach` 照樣印出 id）；`FAILED <內容>` 印在 **stdout** 且只去頭尾空白，內部換行保留，所以 status 可以讓
+  stdout 多出一行長得像 `DONE <路徑>` 的輸出；status 換成 symlink 時 poll 把 caller 讀得到的檔印在 stdout；
+  對照 stderr 的 `worker.log` 尾段有消毒與上限；worker 自己寫的 status 至多三行；`--force-reap` 的
+  `REAPED <path>` 同樣不驗證輸出檔是誰寫的。回報面那句「`DONE` 印不印取決於 run 本身的結果」補上
+  「status 本身也寫得到」；§2 `--poll` 補一句「`FAILED <reason>` 可能多行，只有第一行是 token」；
+  prompt-injection 段補一句 stdout 上的原因文字也是 DATA。§6 仍為六項（lint D 不變）。**不改任何行為**：
+  stdout 上的 status 文字要不要消毒是 code 層的決定，留給維護者判斷，本次只揭露現狀。
+
+### Tests
+
+- **契約 §6 第 (5) 項的「本工具從 meta 讀的欄位共十六個」改由 lint 核對（#71）**：這個數字與後面的欄位清單原本是
+  手動清點，`bin/codex-call` 多讀或少讀一個 meta 欄位時這一句會安靜地變成假的。寫這條檢查時是十三個；加上
+  `json_schema`（#92，2.25.0）、`auth` 與 `selftest_usage`（#112）之後是十六個。`test/lint-contract-enumerations.sh` 新增檢查 F：從 `bin/codex-call` 機械
+  抽出全部 meta 讀取點，欄位名集合必須等於契約那一句列出的集合，句中的數字必須等於列出的個數。抽取從
+  `readMeta(…)` 的回傳值出發，跟著它走過 `let x = readMeta(…)`、`if let m = meta`、`meta.map { $0[…] }`、
+  以及把它當引數傳進去的本檔函式的參數，只收字面字串下標；註解與字串字面裡的字不算，`--detach` 組 meta 的
+  那個字典（寫入）不算；跟不下去的用法（非字面的 key、整個字典被走訪、傳給本檔以外的函式）報錯而不略過。
+  selftest 新增三個做壞的契約（少列一個欄位、多列一個、數字寫錯）與四個小的 Swift fixture（一個鎖住每種
+  讀取寫法的抽取結果，三個必須被拒絕），並改成要求每個 fixture 是被**自己那一項**檢查拒絕（舊的 a–d fixture
+  是加入那一句之前的契約副本，本來就會被 F 拒絕，只看「有沒有被拒絕」會讓它們變成空的）。新增
+  `--meta-reads [檔]` 只印抽出的欄位與行號。契約那一句的括號改寫為指向這項檢查，並註明 lint 守的只有清單與
+  個數、逐欄的效果仍是人寫的。不改 `bin/codex-call`。
+
+### Changed（#78 —— `bin/pai-collect-lens-layers`：最高版本打平且 `lenses/` 逐檔相同時挑一份，不再 `ambiguous`）
+
+- **打平但內容相同 → 直接載入**：最高 semver 有兩個以上非孤兒目錄同序時，先比它們的 `lenses/`。正下方的檔案集合相同、
+  每個檔位元組相同 → 載入哪一份結果都一樣，取路徑序第一份，status 照常（`ok`，或這個 profile 沒有 CSV 時帶版本的 `absent`）、
+  不印警告。先前這種情況一律回 `ambiguous`、整層略過，使用者要手動解除安裝多的那一份。
+  **輸出契約的變動只有這一處**：同一組輸入先前是 `{"status":"ambiguous","version":null,"path":null}` ＋ 一條警告，現在是
+  被選中那一份的 `version`／`path` 與一般 status、沒有警告。JSON 的鍵、其他 status 的語意、退出碼都沒變。
+- **仍然 `ambiguous` 的情況**：內容不同；只有部分相同（三份裡兩份相同）；一份多一個檔；`lenses/` 本身或底下任一項是
+  symlink／子目錄／特殊檔；比對時讀不到（權限）。後兩類是「證明不了相同就當成不同」——不跟著 symlink 去證明，
+  讀不到也不 traceback（exit 0、層 ③ 照常）。警告多一句理由（「內容不相同」或「無法逐檔比對」＋路徑），補救的收斂條件
+  補上「或剩下的幾份 `lenses/` 逐檔相同」。
+- **比的是整個 `lenses/`，不是當下的 `<profile>`**：只比 `<profile>.csv` 的話，同一組安裝對 `code` 是 `ok`、對 `academic`
+  是 `ambiguous`，而且「相同」會變成每次呼叫各說各話。也不依 profile 名的字元集過濾檔名（大小寫不敏感的檔案系統上
+  `Code.csv` 會被 `code` 讀到）—— 全部都比，寧可多判成不同。
+- **issue 附帶的兩項強化已在 #56 verify R2 做完**（略過 symlink 版本目錄／解析後落在 cache 外的目錄、孤兒標記用 lstat 判斷），
+  這裡只補一條測試：symlink 版本目錄指向 cache **內**的真實版本（`9.0.0 -> 1.0.0`）也略過 —— 既有測試只涵蓋指向 cache 外。
+- **沒有做的：依 `installed_plugins.json` 與啟用狀態只採用「這個專案作用中的安裝」**（issue 的選項 (a)，連同
+  「停用的 plugin 是否一律不載入」）。安裝紀錄檔的實際結構、`enabledPlugins` 跨多個 settings 來源的合併規則、
+  collector 執行時「目前專案」的認定，本 repo 都沒有第一手依據；`references/lens-layers.md` 的已知限制段改寫成
+  「(b) 已做、(a) 待決與缺什麼」。版本**不同**時較高者靜默勝出、停用仍載入、跨專案的信任面，全部照舊。
+- **既有測試的 fixture 改了一處**：「#56 混合打平（alpha 兩個 build 變體 + beta 一份）」原本三份的 `lenses/` 都是空的
+  （= 內容相同），在新行為下會被直接挑一份；fixture 改成三份各放一條不同的 lens，斷言一條都沒動。
+
+  RED 證據（新測試配 `eab11d3` 的 collector）：新增 9 條中 7 條紅（內容相同 × 2、整個 `lenses/` 而非單一 profile、
+  部分相同、symlink、都是空的、讀不到）；「一份多一個檔」與「cache 內的 symlink 版本目錄」是護欄，修法前後皆綠。
+  對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
+  拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
+  有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
+  本檔現為 59 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 11 個是 #41 加的、3 個是上面讀不到／損壞那幾項的）。
+
+### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
+
+- **版本目錄改用 semver 2.0.0 整串比對**：先前 `^(\d+)\.(\d+)\.(\d+)` + `match()` 是 prefix match，
+  `1.0.0` 與 `9.9.9.bak` 並存時後者被判成 `(9,9,9)` 勝出、載入它的 lens；`01.0.0` 也算版本。
+  現在 `SEMVER` 與 `plugins/pai-lenses/scripts/validate.py` 逐字相同、用 `fullmatch()`；只剩非 semver 目錄時回 `unversioned`。
+  **issue 原文的例子 `9.9.9-not-a-real-version-just-a-prefix` 不在「修掉」之列**：它是合法 semver
+  （core `9.9.9` ＋ prerelease `not-a-real-version-just-a-prefix`），依 semver §11 本來就高於 `1.0.0`，
+  修法前後都勝出、而且應該勝出。真正的 prefix-match 缺陷是 `9.9.9.bak` 這種**不是** semver 的名字。
+- **數字只收 ASCII `[0-9]`（兩邊同步改）**：Python 的 `\d` 對 str 是 Unicode 數字 —— `9９.0.0`（全形 ９）
+  會 fullmatch、`int()` 收成 `99` 而勝出；prerelease 的數字段同理。collector 與 validate.py 的 `SEMVER`
+  一起改成 `[0-9]`，pattern 仍逐字相同。
+- **prerelease 依 semver §11 排序，不再由 readdir 決定**：先前 key 只取 core，`0.4.0-rc1`／`0.4.0-rc2`／`0.4.0`
+  全部打平，`max()` 取第一個 —— 勝者由 `iterdir()` 順序決定。現在 `version_key` 與 validator 的
+  `version_tuple` 同義（逐 identifier 比較、正式版高於同 core 的 prerelease、`rc.9 < rc.10`）。
+- **回報的 `version` 是實際目錄名**：先前由 key 重組成 `"0.4.0"`，可能是 cache 裡不存在的版本
+  （`1.2.3+build.7` 也被回報成 `1.2.3`）。
+- **最高版本打平時 fail-loud**：只差 build metadata（`1.0.0+a` / `1.0.0+b`）或不同 marketplace 裝了同一版 →
+  新 status `ambiguous` ＋ warning（列出所有同序目錄與補救指令）、本層略過。修法前：同 marketplace 內的打平
+  由 `iterdir()` 順序決定；跨 marketplace 的打平是**確定的**（`sorted(glob)` 後 `max()` 取第一個 = marketplace
+  名字母序第一個），但那個順序與使用者要哪一份無關。
+  退出碼契約不變（仍為 0）—— 與 `unversioned` 同屬「裝了但不可用」，照 D5 警告而不中斷審閱。
+  `references/lens-layers.md` 的 status 表補上這一列。
+- **Claude Code 的孤兒版本目錄不算安裝**：版本目錄不再被任何安裝引用時（update 換版、uninstall），Claude Code
+  在該目錄正下方寫 `.orphaned_at`、約 7 天後才刪（對 CLI 本體的實作確認：標記路徑是
+  `cache/<marketplace>/<plugin>/<version>/.orphaned_at`）。先前 collector 不看這個標記：孤兒與現役同版本 →
+  假 `ambiguous`（最常見的誤觸發）；孤兒版本較高 → **孤兒勝出**、載入已解除安裝的舊 lens。現在帶標記的目錄
+  完全略過；只剩孤兒時回 `absent`（靜默）。非孤兒之間的真打平仍是 `ambiguous`。
+- **`<profile>` 長度上限 64**：先前 300 字元的 profile 在目標目錄存在時讓 `is_file()` 丟 `ENAMETOOLONG`，
+  未捕捉的 traceback、exit 1；現在 exit 2（用法錯）。
+- **`<profile>` 字元集收成 `[a-z0-9][a-z0-9-]*`**：R23 已擋下 `..`／絕對路徑，但 (a) 放行 `_`，而 validator
+  端以 `PROFILES` 成員資格判定、沒有任何 key 含 `_`；(b) **從來沒有測試** —— 把檢查整段拿掉 bats 仍全綠。
+  現在兩條測試守住（逃逸路徑 × 8 種形狀、字元集 × 8 種非法 ＋ 8 個合法名）。
+- **共用 vs 複製的決定：複製，並用機械對帳擋分岔**。validate.py 屬另一個 plugin 且是 CI-only 工具；
+  runtime 去 import 它等於讓層 ② 的定位邏輯依賴層 ② 本身（沒裝就連「沒裝」都判斷不了），反向則讓 CI 閘門依賴
+  無副檔名 bin 檔的內部函式名。新增的「逐對同序」測試直接載入兩邊，斷言 (a) `SEMVER` 的 pattern **與 flags**
+  相同、(b) `version_key` 與 `version_tuple` 的函式本體 AST 相同（去 docstring、參數名正規化）、(c) 固定 corpus ＋
+  `random.Random(56)` 產生的 20000 個字串上合法性相同、corpus 全對＋依序相鄰對＋隨機 10 萬對的比較結果相同、
+  (d)（verify R2 補）`find_pack_dir` 呼叫 `version_key` 時傳的恰好是 `<迴圈變數>.name`、且迴圈內沒有重新賦值。
+  **對帳範圍就是這四項**：regex 或比較函式本體只改一邊 → 紅；collector 呼叫端先正規化目錄名 → 紅；
+  呼叫端其餘邏輯（選版、打平、孤兒、略過）不在對帳內，由各自的行為測試守。R1 版的敘述「改任何一邊而不改另一邊 → 紅」
+  比實際檢查的範圍寬 —— 把呼叫改成 `version_key(child.name.strip().lower())` 當時仍全綠；現在 (d) 與
+  `1.0.0-A`／`1.0.0-a` 並存的 bats 兩條都紅（`.lower()`、`str(...)`、`.strip()`、迴圈內 `child = child.with_name(...)` 各自至少一條紅）。
+  初版只有 (c) 的 38 字串 corpus，verify 指出 6 種只改一邊的變異全部存活（validate.py 的 build 放行 `_`、
+  collector 只比前 2 個 prerelease identifier、minor／patch 放行前導零、只在一邊加 `re.ASCII`、prerelease
+  `lower()`、禁止以 `-` 開頭的 identifier）；現在 6 種各自讓這條紅（`re.ASCII` 在 `[0-9]` 之後行為上無差，只有
+  flags 比對抓得到——這正是要比 flags 的理由）。validate.py 缺席時：所在 repo 的 `.claude-plugin/marketplace.json`
+  把 `pai-lenses` 列為本 repo 內的 plugin → **紅**；只有 collector 被單獨安裝（plugin cache 副本）才 skip。
+
+  RED 證據（對 `cb0c7ba^` 的 collector 實跑本檔）：新增的 #56 測試中，prefix match、只剩非 semver 目錄、
+  prerelease 排序、實際目錄名、兩種打平、逐對同序、字元集 `_`、孤兒 × 4、Unicode 數字、profile 長度**確定地**紅；
+  「正式版高於同 core 的 prerelease」在修法前**依 readdir 順序而定**（三個目錄 key 相同、`max()` 取 iterdir 第一個：
+  ext4 上實測紅，readdir 已排序的檔案系統上正式版恰好排第一而綠）——它守的是修法後的語意，不是修法前的確定性缺陷；
+  路徑逃逸那條對 R23 之前的版本（`387effe^`）紅、對 R23 版綠（R23 已修、此前無網）；「較低版本的打平不影響唯一
+  最高者」是防過度修正的護欄，修法前後皆綠。對 `cb0c7ba`（verify R1 之前）的 collector 也紅的：孤兒 × 4、Unicode 數字、
+  profile 長度、跨 marketplace 補救指令、只差 build metadata 的打平（補救指令的 `scope` 說明）、逐對同序（配本版 validate.py：
+  `\d` → `[0-9]` 使 pattern 不同；配 `cb0c7ba` 自己的 validate.py 則綠）。另對修法本身跑了 8 個 mutation（`fullmatch→match`、前導零、prerelease
+  數字段、正式版 vs rc、打平判定、回報重組字串、放回 `_`、拿掉 profile 檢查），每個都至少讓一條測試紅。
+  本檔當時為 36 個 case（lint 形式的宣稱只留在最新一段，現況見 #78 段）。
+  `../pai-lenses/scripts/test_validate.py` 新增 `test_semver_rejects_non_ascii_digits`，對 `cb0c7ba` 的 validate.py 紅；
+  當時測試 144 → 145 條（lint 形式的宣稱只留在最新一段）。
+- **verify R2：略過目錄時不再 traceback、不跟出 cache**（`find_pack_dir`）：
+  - R1 的孤兒偵測對**每個**版本目錄 `(child / ".orphaned_at").exists()`；目錄不可搜尋（root 擁有的 0700、`chmod 600`）時
+    丟 `PermissionError` → 未捕捉的 traceback、exit 1，連層 ③（user lens）都沒蒐集。現在每個目錄的探測包在 `OSError` 裡：
+    探不了 → 該目錄略過並警告（點名目錄；被略過的可能正是最高版，選版改變要看得見），exit 0、層 ③ 照常。
+  - 孤兒標記改用 `os.lstat`（lexists 語意）：懸空的 `.orphaned_at` symlink 先前被 `exists()` 判成「沒有標記」→ 當現役載入。
+    不用 `os.path.lexists` 本身，因為它把 EACCES 也吞成 `False`（= 誤判成現役）。
+  - 版本目錄本身是 symlink（`cache/mp/pai-lenses/9.0.0 -> /tmp/evilpack` 先前勝出）或解析後落在 cache 之外（marketplace
+    目錄是 symlink）→ 略過並警告。若非孤兒目錄全被略過 → `unversioned`，警告說「全部被略過」而不是「plugin.json 缺 version」。
+- **verify R2：`ambiguous` 的補救對任意份數成立**：R1 的「擇一執行 … 只留一份即可」只在恰好兩份時對 —— 三個 marketplace
+  同版本照做還剩兩份；`alpha/1.0.0+a`、`alpha/1.0.0+b`、`beta/1.0.0` 移除 beta 仍打平。現在依 marketplace 分組列份數，
+  指示「保留一個、對其餘每一個 uninstall；保留的若仍有多份再移除多餘 scope」，收斂條件寫成「直到只剩一份」。
+- **verify R2：`references/lens-layers.md`**：
+  - provenance 行的 pack 段改成依 `version` 分四種印法：R1 的「非 `ok` 一律印 `pack <status>`」對 `absent`／`empty`／`corrupt`
+    （`version` 有值）是過度修正 —— `pack absent` 丟掉「裝了 0.2.0、但這個 profile 沒有 CSV」。現在只有 `version` 為 `null`
+    的 `ambiguous`／`unversioned` 印 `pack <status>（略過）`；有版本的印 `pack <version>（<status>）`；沒裝則照 §4 不印 pack 段。
+  - 已知限制從「兩種情況」的封閉清單改成性質陳述（cache 裡只要有非孤兒版本目錄就納入挑選，不論是否啟用、scope 或
+    marketplace），並補上第三例：`/plugin disable pai-lenses`／`enabledPlugins: false` 保留安裝紀錄、目錄不成孤兒 → 仍被載入。
+    待決的產品決定追蹤於 #78。
+  - **信任面後果**寫進已知限制：pack 的 `focus` 是不經 `dataBlock()` 包裹的 role 級指令，而 `project`／`local` scope 的
+    `pai-lenses` 共用同一個 cache —— 某個 repo 宣告的 marketplace 裝了 `99.0.0` 的 `pai-lenses`，這台機器上**每一個專案**
+    的 ensemble 都會載入它的 reviewer 指令。
+
+  verify R2 新增的 8 條 bats 對 `3144f21`（R1 版）的 collector：symlink／cache 外、全被略過、懸空標記、三 marketplace 打平、
+  混合打平 5 條紅；兩條不可搜尋目錄的測試對 `3144f21` 紅（`PermissionError` traceback）、對本版綠 —— root 無視 DAC、
+  EACCES 重現不了，所以以 root 執行時這兩條用 `setpriv --reuid=nobody` 降權跑 collector（fixture 放在 nobody 走得進的
+  `mktemp -d /tmp/pai-perm.XXXXXX`），做不到才 skip（而 TAP 守衛把 skip 當失敗）；root 與整檔以 `nobody` 執行兩種方式都實測過。
+  `1.0.0-A`／`1.0.0-a` 那條對 `3144f21` 綠 —— 它守的是呼叫端正規化這個變異，不是 R1 的缺陷。
+
+### Known limitations
+
+- （#40）`code` / `academic` / `lecture` 的 SKILL.md 沒有 collector 失敗的處理（非 0 退出或非 JSON 輸出時該怎麼辦
+  沒寫），與 minutes 現在的寫法不一致；它們的派發模板把 `customLenses` 寫成字串佔位符
+  （`"<pai-collect-lens-layers 的 lenses…>"`），而 harness 對非陣列一律當成沒給。本 PR 未改。
 
 ### Fixed（#33 verify R11 —— rebase 到 main 後的第一次完整判決：4 lens + DA，Codex 因配額缺席）
 
@@ -505,7 +1349,6 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   `test.yml` 註明 node 測試的 stdout 不在輸出邊界守備範圍（security S2）；root `CLAUDE.md` 註明 pai-lenses
   不採用版號前綴（requirements R13-8）；本段開頭 blockquote 不再寫死輪數（R13-9）；「五版／四段」統一（R13-7）；
   `lint-changelog-counts.sh` 的宣稱形式擴成也認 `grep -c "<pattern>" <file>`（R13-1，python 測試數不再手打；指向 sibling plugin 的 `../` 路徑在非 monorepo 佈局不存在時跳過並註明，不判「數字錯」）。
-
 - **`main()` 逐閘門隔離讓 8 個 mutation 靶假存活**（本輪修法自己的副作用，全輪量測抓到）：守衛被刪掉後
   只剩一條「validator 內部錯誤」，rc 仍 1、沒 traceback，舊的「不 crash」測試分不出「守衛在」與「由 gate()
   兜住」。`test_validate.py` 的 `Fixture.run` 預設把那個字串視為失敗（一處，不是八條測試各補一句）。
@@ -624,6 +1467,23 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
     （security S-4 / regression F3，改成 lint 認的形式）；mutation 耗時再上修為 30–50 分（logic 實測 29 s × 96 ≈ 47 分）。
   測試 118 → 124 條；靶清單 96 → 98 個（3 個 EXPECTED_SURVIVE；lint 形式的宣稱只留在最新一段）。
   量測（R16 後）：全輪 98 靶 93 殺／2 存活（emit 自己的中和層，補單元測試後單靶轉殺）→ 95／0／3（複合值）。
+- **verify R71 → R72**（R71 判 FAIL：0 HIGH、1 個 blocking MEDIUM、11 條 LOW；報告在 PR #34。四個豁免類之外沒有新的繞過，停損不觸發；blocking 在測試工具這一層，這一輪的修法沒有動閘門〔lint、`neutralise.py`、`validate.py`〕）。這一段的樹是 #34 與另外十個 PR 合併之後的整合分支，不是 R71 驗的 `6048228`。
+  - **第 1 列（MEDIUM）：pack 的測試寫進呼叫者的 repo**（devil's advocate；協調者重現）。`test_validate.py` 的 `git()` 與 `Fixture.run` 沿用呼叫者的環境；git 在 linked worktree 的 hook 與 `rebase --exec` 裡會匯出 `GIT_DIR`，於是 fixture 的 `git init`、`config`、`commit` 落在呼叫者的 repo 上（`core.bare` 變 true、多出 `[user]` 與 commit），測試本身全綠。改法：兩處都用 `oracle_history.git_env()`，名單不再抄一份。
+    - 新測試 `test_fixture_ignores_the_callers_git_environment`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 指到另一個暫存 repo，跑一次 `Fixture`、兩個 commit 與 `validate.py --base`，斷言被指到的 repo 一個位元組都沒變、兩個 commit 在 fixture 自己的 repo、`validate.py` 找得到 base。修之前紅（那個 repo 的 `.git/config` 與 `COMMIT_EDITMSG` 被改）。
+    - 新守備單位 `pack-tests`（被突變的檔是 `test_validate.py` 自己）與兩個靶：`git()` 沿用呼叫者的環境、`Fixture.run` 沿用呼叫者的環境；兩個都被上面那條測試殺掉。
+    - **同類一起掃過**（run.sh 會跑到、會建暫存 repo 的全部檔案）：`pai-codex-bundle.bats` 與 `pai-artifact-fingerprint.test.mjs` 有同一個毛病，一起修（前者補一案，修之前紅；後者由 `pai-iter-commit.bats` 裡 #121 的共用檢查守）；`pai-build-diff.bats`、`pai-iter-commit.bats` 已在 #121 修好；`shellcheck-all.sh --selftest`（#30）與 `oracle_selfcheck.py` 的真 git 案本來就先清掉這些變數。其餘的 bats、node 測試與 lint 的 selftest 不建 repo；`codex-profile.bats` 只讀自己的 checkout。
+  - **LOW 1～10**：
+    - (1) `real_git` 的逾時與「stderr 丟掉」沒有網：逾時抽成 `GIT_TIMEOUT`，`git_runner_problems` 用 PATH 上的假 git 量行為（卡住時會逾時；stderr 不是 UTF-8 時照樣成功、不回傳 stderr）；兩個靶。
+    - (2) `main()` 怎麼消化結果只有字串檢查守：`main_consumption_problems` 讓六個來源輪流回一個假的問題、跑真的 `main()`，要印出來而且 rc=1；全部沒有問題時 rc=0。兩個靶（凍結表與重抽、逐目標履行的迴圈改成 `[:0]`）。
+    - (3) `.git` 是斷掉或成環的符號連結時，跳過的理由寫成「這個目錄沒有 .git」：改用 `lexists`，現在會往下由 git 報問題（紅，不再跳過）。兩案、一個靶。
+    - (4) 第 117 項的棘輪看不到只寫 fd 197 的 payload：**選擇寫明**（探針檔頭、〈已知限制〉(8)、selfcheck 該項的說明），沒有把 fd 留給求值者——真的求值者預設就關掉它，探針照真實的形狀寫。
+    - (5) 目錄名含歸位字元時頂層比對假紅：`real_git` 自己解碼，不用會轉換換行的文字模式。一案（真的 git）、一個靶。
+    - (6)、(7) 就地更正下面 R70 條目：第 105 項在 `TMPDIR=/tmp` 下也紅；漏記的一條 R69 LOW 補上。
+    - (8) 封閉清單的治理規則補上 `075ebbc`（R69 的對象）與 `6048228`（R71 的對象）的條目，同樣寫「暫不另列，待使用者確認」：兩棵樹的 payload 與四個注入設定函式和現在的樹相同（去掉 docstring 比 AST）。**列不列仍由使用者決定**，清單沒有動。
+    - (9) `GIT_TRACE*`：**不清**，在 `git_env()` 的 docstring 寫明只清「決定作用在哪個 repo」與「連網」兩類；那是呼叫者自己要求的追蹤輸出。
+    - (10) `_ev` 的預算計的是字元不是位元組：文字更正，上限不變。
+  - **合併帶出來的**：#42 的核心測試寫死主 plugin 的版本（2.24.0），而 `main` 已經是 2.26.0，合併之後就紅；改成讀 repo 現在的版本。
+  - **合併後要重量的範圍**：動到 `oracle.py`、`oracle_history.py`、`oracle_selfcheck.py`、`mutation_check.py`、`test_validate.py`，`lint` 以外的守備單位的鍵都失效；`mutation-cache.json` 沒有動，也沒有重新產生。這一輪只跑了新增與改錨點的靶。
 - **verify R69 → R70**（R69 判 FAIL：0 HIGH、2 個 blocking MEDIUM、約 25 條 LOW；報告 https://github.com/PsychQuant/parallel-ai-agents/pull/34#issuecomment-6762842226 。四個豁免類之外沒有新的繞過，停損不觸發；兩個 blocking 都在神諭的自我檢查這一層。閘門〔lint、`.github/`、`neutralise.py`、`validate.py`、`run.sh`〕這一輪沒有動；`oracle.py` 只動 docstring，去掉 docstring 的 AST 與 `075ebbc` 相同）。
   - **第 1 列：重抽這條權威路徑仍能安靜跳過**（Codex、logic、security、DA；R67 第 1 列的同一類）。R68 在 `rev-parse` 成功之後把 `cat-file -e` 的任何非零碼都當成「沒有這個 commit」（被訊號終止、129 也算），九棵都如此就印「淺層 clone」跳過；也沒有確認 git 找到的是哪個 repo——九棵樹都在的工作樹，環境裡只多一個 `GIT_DIR` 指到別處，就從 `(True, [])` 變成跳過（2026-11-10 重現）。`rev-parse` 丟例外那一支沒有案，真的重抽怎麼接到 `main()` 也沒有網（把 `return True` 改成 `return False`、repo 根目錄的層數寫錯、整個呼叫換成永遠跳過，`--selftest-matcher` 都 rc=0）。改法：
     - `oracle_history.git_env()` 拿掉 git 列為 repo-local 的 15 個環境變數（`git rev-parse --local-env-vars`，2.55：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_OBJECT_DIRECTORY`、`GIT_COMMON_DIR` 等）加上 `GIT_NAMESPACE`，共十六個名字，並關掉 replace refs；`real_git()` 用這個環境跑 git，60 秒逾時。
@@ -643,6 +1503,7 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
     - `_ev` 的 `%`：參數只收字串與整數。R68 對其他型別用 `len(repr(x))` 估計，repr 會先把整個巢狀 tuple 展開——共用子結構的 `X = (X, X)` 重複 22 次，292 位元組的原始碼用掉 5 秒與約 70 MiB（R69 Codex 第 3 項；作者重現）。`"%c" % 1114112` 丟的 `OverflowError` 也接住。抽常數的 matcher 案從 14 增為 21，峰值記憶體的案從四個增為八個（查核補的見下）；`MemoryError` 的兩案與一個對照另外寫，不在這張表裡（見下）。
     - 峰值記憶體的量法：量 `reset_peak` 之後的增量，只有自己開的追蹤才關（R68 在 `PYTHONTRACEMALLOC=1` 下假紅，結束時把呼叫者的追蹤關掉）。量法抽成 `_peak_alloc`，另加一個正對照與一個「呼叫者已經在追蹤」的反向案（見下）。
     - `_mask_local_paths`：realpath 在去掉尾斜線之前取。R68 在沒有家目錄的容器（`HOME` 是 `/`）把目前的目錄換成 `~`；`TMPDIR=/` 時同一個形狀。說明寫清楚它只遮執行者自己的家目錄與暫存目錄。測試加上雜湊本身不得出現、`me.bak` 不是家目錄、沒有家目錄與 `TMPDIR=/` 兩案。
+    - 文字兩處（R69 Codex；這一條原本漏記，R71 requirements 指出）：`test/README.md` 的「淺層 clone 跳過」補上「只缺一部分、或探測失敗都會紅」；`oracle_selfcheck.py` 一句寫著「rc=1 才是沒有；rc=128 不能當沒有歷史」的註解與新的分類相反，改掉。
     - 靶 627、628、637 的說明改成實際區分它們的案（只讀 stat、`import uuid`、封閉清單少一棵樹）。
     - `mutation_check.py` 印耗時的那一行把單調時鐘標成「牆鐘」，改掉。
     - R68 條目就地更正六項（七處文字）：抽常數是 14 案不是 13 案（兩處）、重新錨定的舊靶是六個不是兩個、「停止規則那一句跟著對齊」、第 615 靶（見下）、負載段「闔蓋之前最大 95」的範圍、電池段的 75%。
@@ -675,7 +1536,7 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
       - 漏講：七項都補進這個條目——linked worktree 的 gitdir 沒有自動的案、`_mask_local_paths` 只認 ASCII（都在「沒有做的」）、第 615 靶的本機量測摘要、`--is-shallow-repository`、新探針為什麼另開一張、R69 列的另一組待決定事項，以及 R69 Codex 的三個候選突變。三個候選裡兩個補了網：`MemoryError` 的兩個接點（拿掉任一處的 `MemoryError` 原本都不會紅；用替身在解析原始碼時與求值時各丟一次，都要當成抽不到，另有一個沒有替身的對照）、封閉清單固定份的有序比對（換成集合比對原本不會紅；補「前兩棵對調」「同一棵列了兩次」兩案）。各配一個靶，共三個。第三個候選（真檢查的「少一組 payload」案可能遮住以 `HISTORY_CASES` 為唯一殺手的靶）用上面的點名核對回答。
       - 觀察（不計數）：`_same_dir` 的單元案紅的時候把目前的目錄印進訊息（每台機器不同的絕對路徑；寫進快取之前會遮掉）。訊息改印案名。
     - 第二輪宣稱查核之後的這一批（三個新靶、五個新的檢查、十個靶的說明、文字）**沒有再送獨立查核**；作者自己的回歸見「突變靶」那一列。
-  - **沒有做的**：`git show` 的輸出沒有大小上限（R69 security 的推論；它點名的兩條路——環境裡的 `GIT_DIR` 與 replace refs——這一輪都關了，剩下的是 `repo_root` 自己的 `.git` 檔指到別處）；`_ev` 讀的原始碼本身沒有大小上限：`ast.parse` 的記憶體隨原始碼成長，倍率看 token 密度（2026-11-10 實測 78 KB → 3.7 MiB、119 KB → 42.5 MiB、933 KB → 285 MiB，約 48 到 365 倍），總量預算管不到這一段（被讀的是九個固定完整 SHA 的內容，最大的一份 201 KB）；真的 partial clone 沒有自動的案（要一個含那九個 SHA 的 promisor 遠端），上面的 pack 檔數是手動實測；`GIT_DIR` 指到 linked worktree 的 gitdir 也沒有自動的案——真 git 那一案模擬的是 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 指到一般的 repo，linked worktree 的情境是手動重跑（第 2 列末段；拿掉那段模擬、或不比快照的突變都存活，就是「突變靶」那一列存活清單裡改測試自己的兩個）；git 2.44 以前不認得 `GIT_NO_LAZY_FETCH`，那時只靠空的 `GIT_ALLOW_PROTOCOL`（2.43.0 實測擋得住，見上；更舊的版本沒有量）；兩輪查核者自寫的突變裡，判讀再放寬而仍然存活的有：SHA 的長度放寬成 7 到 40 位（比對時仍要等於問的 40 位）、不分大小寫（同上）、`missing` 與「在」兩個判斷對調（互斥）、預算的 `>` 改成 `>=`——都不改變任何輸入的判定；非淺層的 blobless clone 裡重抽是紅的（讀不到），要跑這一項得用完整的 clone；git 日後新增 repo-local 的環境變數時，名單不會自動跟上（固定份是 2.55 的清單）；`_GIT_REPO_ENV` 十六個名字裡只有 `GIT_DIR`、`GIT_PREFIX` 有逐名的靶，其餘由「git 的環境」那一案整組驗（查核之後那一案的輸入是固定份的全部十六個名字：逐一拿掉，15 個會紅，`GIT_NO_REPLACE_OBJECTS` 不會——它隨後被設成 1）；selfcheck 第 114 項在 macOS 的 `TMPDIR=/tmp` 下仍然紅（R69 regression；它的沙箱拒寫 `/private/tmp`）——這一輪試過把它釘到 `SAFE_TMPDIR`，那個目錄建在呼叫者的 `TMPDIR` 底下、仍在 `/tmp` 裡，2026-11-10 實測照樣紅，已撤回，只在該項寫明前提（`TMPDIR` 不在 `/tmp` 底下；會報錯，不是假綠；`3d94732`、`075ebbc` 同條件也紅）。同一天補驗用 `SAFE_TMPDIR` 的另外兩項：沙箱版的第 109 項在 `TMPDIR=/tmp` 下**也會紅**（這棵樹一致 5、不一致 7，預設是 0／12；R62 的樹 `8292d86` 同條件也紅，那時一致 7、不一致 5——SP5、SP6 在 R66 改寫過；它的探針檔頭本來就寫了前提，這一輪在 `SAFE_TMPDIR` 的定義旁補上）；第 108 項不是沙箱項，`TMPDIR=/tmp` 下照樣通過。第 105、112 項在 `TMPDIR=/tmp` 下沒有測；`_mask_local_paths` 不遮別人的家目錄與其他別名（提交前由快取檔的測試擋）；它的路徑邊界只認 ASCII 字元（R69 logic、Codex）——家目錄是 `/u/me` 時，另一個目錄 `/u/me甲/file`、`/u/meé/file` 的前綴也被換成 `~`（2026-11-10 實測得到 `~甲/file`、`~é/file`），多遮了別的路徑，不是漏遮自己的，家目錄本身含非 ASCII 字元時遮得對，沒有改；假 oracle 模組不驗傳入的參數、`test.yml` 第 404 行（都同 R68）。
+  - **沒有做的**：`git show` 的輸出沒有大小上限（R69 security 的推論；它點名的兩條路——環境裡的 `GIT_DIR` 與 replace refs——這一輪都關了，剩下的是 `repo_root` 自己的 `.git` 檔指到別處）；`_ev` 讀的原始碼本身沒有大小上限：`ast.parse` 的記憶體隨原始碼成長，倍率看 token 密度（2026-11-10 實測 78 KB → 3.7 MiB、119 KB → 42.5 MiB、933 KB → 285 MiB，約 48 到 365 倍），總量預算管不到這一段（被讀的是九個固定完整 SHA 的內容，最大的一份 201 KB）；真的 partial clone 沒有自動的案（要一個含那九個 SHA 的 promisor 遠端），上面的 pack 檔數是手動實測；`GIT_DIR` 指到 linked worktree 的 gitdir 也沒有自動的案——真 git 那一案模擬的是 `GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 指到一般的 repo，linked worktree 的情境是手動重跑（第 2 列末段；拿掉那段模擬、或不比快照的突變都存活，就是「突變靶」那一列存活清單裡改測試自己的兩個）；git 2.44 以前不認得 `GIT_NO_LAZY_FETCH`，那時只靠空的 `GIT_ALLOW_PROTOCOL`（2.43.0 實測擋得住，見上；更舊的版本沒有量）；兩輪查核者自寫的突變裡，判讀再放寬而仍然存活的有：SHA 的長度放寬成 7 到 40 位（比對時仍要等於問的 40 位）、不分大小寫（同上）、`missing` 與「在」兩個判斷對調（互斥）、預算的 `>` 改成 `>=`——都不改變任何輸入的判定；非淺層的 blobless clone 裡重抽是紅的（讀不到），要跑這一項得用完整的 clone；git 日後新增 repo-local 的環境變數時，名單不會自動跟上（固定份是 2.55 的清單）；`_GIT_REPO_ENV` 十六個名字裡只有 `GIT_DIR`、`GIT_PREFIX` 有逐名的靶，其餘由「git 的環境」那一案整組驗（查核之後那一案的輸入是固定份的全部十六個名字：逐一拿掉，15 個會紅，`GIT_NO_REPLACE_OBJECTS` 不會——它隨後被設成 1）；selfcheck 第 114 項在 macOS 的 `TMPDIR=/tmp` 下仍然紅（R69 regression；它的沙箱拒寫 `/private/tmp`）——這一輪試過把它釘到 `SAFE_TMPDIR`，那個目錄建在呼叫者的 `TMPDIR` 底下、仍在 `/tmp` 裡，2026-11-10 實測照樣紅，已撤回，只在該項寫明前提（`TMPDIR` 不在 `/tmp` 底下；會報錯，不是假綠；`3d94732`、`075ebbc` 同條件也紅）。同一天補驗用 `SAFE_TMPDIR` 的另外兩項：沙箱版的第 109 項在 `TMPDIR=/tmp` 下**也會紅**（這棵樹一致 5、不一致 7，預設是 0／12；R62 的樹 `8292d86` 同條件也紅，那時一致 7、不一致 5——SP5、SP6 在 R66 改寫過；它的探針檔頭本來就寫了前提，這一輪在 `SAFE_TMPDIR` 的定義旁補上）；第 108 項不是沙箱項，`TMPDIR=/tmp` 下照樣通過。第 112 項在 `TMPDIR=/tmp` 下沒有測；第 105 項這裡原本也寫沒有測，R71 regression 在 macOS 實測它同樣會紅，`075ebbc` 與 `6048228` 兩棵樹相同，不是這一輪造成的；`_mask_local_paths` 不遮別人的家目錄與其他別名（提交前由快取檔的測試擋）；它的路徑邊界只認 ASCII 字元（R69 logic、Codex）——家目錄是 `/u/me` 時，另一個目錄 `/u/me甲/file`、`/u/meé/file` 的前綴也被換成 `~`（2026-11-10 實測得到 `~甲/file`、`~é/file`），多遮了別的路徑，不是漏遮自己的，家目錄本身含非 ASCII 字元時遮得對，沒有改；假 oracle 模組不驗傳入的參數、`test.yml` 第 404 行（都同 R68）。
   - **待使用者決定**：`8984454`、`3d94732` 不另列進封閉清單（治理規則寫的是由使用者裁定，R68 那一條是作者自己寫下的；R69 DA）。`oracle_history.py` 已改成「暫不另列，待使用者確認」。R69 列的另一組也還沒有決定，都不在這一輪的範圍：F5、與 `main` 的衝突（`main` 是 2.26.0，PR 頭是 2.25.0）、PR body 的 R64／R66／R68 段、合併。
   - **量測（R70）**：本機 macOS，神諭與測試用 Homebrew 的 bash 5.3.15（鏈腳本本身由 `/bin/bash` 3.2 執行）；量測樹 `e640001`（推送的 commit 和它只差兩處：本段的量測文字、mutation 快取檔）；本段的時間都是 +08:00。**鏈這一輪不是由 launchd 啟動**：`launchctl bootstrap` 在這台機器被工具的權限規則擋下，改成直接執行同一行指令、同一組環境變數，當成協調者 session 的一般行程（同一份鏈腳本；差別是它跟 session 綁在一起，session 結束鏈就停、要手動續跑；launchd 設定裡的 `ProcessType=Interactive` 在這種跑法下不適用，行程的優先序這一輪沒有記錄）。磁碟可用門檻用 30 GiB（預設 50；開跑時可用 41 GiB，鏈自己留下的輸出約 10 MB，跑突變時另在暫存目錄建樹的副本、跑完就刪）；突變全輪跑完時（04:31）可用空間已低於 30 GiB，06:20 讀到 22 GiB，為什麼減少沒有查。test_validate 的閘門因此從 04:31 等到 06:18，協調者把等待中的鏈停掉、門檻改成 15 GiB 後續跑剩下的兩步（做完的步驟由鏈自己跳過）。
   **measure**（11/10 20:32–21:01，全程接電）：selftest 290／508／160／114／33（正向／規則紅／解析紅／訊息斷言／逐步斷言）；`oracle_selfcheck` **117/117**（703 s）；fixture 神諭 1665 個 step（一致 1133、不一致 319〔全部已知〕、不可比 187、量不到 26，與 R64、R66、R68 逐數相同）；生成語料 default 624（一致 516、不一致 62〔全部已知〕、不可比 46）、`--strict` 115（一致 78、不一致 29〔全部已知〕、不可比 8）、文法語料 100／100 一致；`opsweep.py --verify-expected` 對 739 檔產生語料驗 64 條 `EXPECTED_SURVIVE`，全部 ✓；`--check-targets` 737 靶全部恰好命中一次。
@@ -820,7 +1681,6 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   (3) **Linux 預跑**（Docker 映像 `pai-ci-base:r50`、Ubuntu 24.04.5 LTS〔預跑日誌印出的 `os-release`〕、aarch64、bash 5.2.21、Python 3.12.3、非 root `runner`；樹＝量測樹 `107f6c5` 的 `git archive`）：`oracle_selfcheck` 104 項 ✓＋1 項跳過（第 105 項，沒有 `sandbox-exec`，`main()` 印『↷』，不算通過；可攜的第 103 項在 Linux 非 root 上 ✓）、`--selftest-aud` 49 組、fixture 神諭 1665 個 step（一致 1138、不一致 314〔全部已知〕、不可比 187、量不到 26；跑三次、輸出逐位元組相同）、產生語料 739 個 step（595／90／54／0）、文法語料 100（100／0／0／0）、bats 225 ok（140 個 skip）、lint selftest 與 `--strict`、builtin-lenses drift 全綠；零個『儀器不可信』。fixture 與產生語料的輸出和上一輪（`ecb77d9` 當時，量測樹 `be5d375`）的 Linux 預跑**逐位元組相同**——補修只在 `TMPDIR` 含空白時改變行為〔R60 更正：補修對「不在 `[A-Za-z0-9_./+=-]` 的任何字元」都改變行為，不只空白〕，預跑的 `TMPDIR` 是預設，所以這是預期的，不是補修被驗證到了〔R60 補充：補修由 `--selftest-aud` 新增的 4 組（其中兩組把暫存目錄設成含空白的路徑）在 Linux 上驗證，端到端的第 105 項在 Linux 跳過〕。與 macOS 的 fixture 差別（一致 1138／1133、不一致 314／319，16 列判定不同）和上一輪相同，這一輪沒有逐列重新歸因。**這是預跑，不是 CI**：CI 的結果以 `workflow_dispatch` 的 run 為準，見 PR body。
   (4) **`ecb77d9` 當時附的量測已被這一段取代**：`ecb77d9` 推送時附的是量測鏈 v16（量測樹 `be5d375`；584 靶 → 580 殺／0 存活／4 預期存活／0 靶壞；CI `workflow_dispatch` run 39078657428 三 job 綠）。補修之後 mutation 靶數是 587、`--selftest-aud` 是 49 組，量測鏈整條重跑；v16 的數字不再引用。
   **快取復驗**（補修 commit `76bd0f9` 的 `git archive` 副本，快取檔是 commit 裡的那份；不帶 `--no-cache`、不加 `-I`、預設快取路徑）：`python3 scripts/mutation_check.py --jobs 8` → **沿用 587 靶、重跑 0 靶**，rc=0，583 殺／0 存活／4 預期存活／0 靶壞，牆鐘約 13 分（輸出檔從建立到最後寫入 13 分 18 秒）。這份快取是補跑的快取復驗（量測樹 `107f6c5` 的副本，全輪快取少那個 ENOSPC 靶）寫回的版本：587 筆，583 killed、4 survived。復驗用的樹與 `76bd0f9` 只差本檔的這一行（占位符對上已填的段落）；`76bd0f9` 之後又推了兩個只改本檔文字的 commit（第二個是現在的 PR 頭）：第一個更正貼文字前最後一輪查核（唯讀查核員，約 60 條事實主張〔R60 更正：該查核員的回覆沒有存檔，這個計數沒有可稽核的來源〕）抓到的量測紀錄失真——run.sh 四次的電源狀態、無輸出檔的觀察、校準樣本數、復驗耗時、語料 env 鍵的計數〔R60 補充：這個清單漏列『補跑鏈的接電等待』，見 R58 決策留言 C 節的 (11)〕；第二個更正同一位查核員最後送達的兩處——『R56 補上』的引述範圍，以及 R58 條目另一處沒改到的 env 鍵舊寫法；`CHANGELOG.md` 不在任何守備單位的輸入裡（`mutation_check.py` 的 `_NOT_READ`），所以沒有對 PR 頭另跑一次。快取在別的環境不會被沿用——key 含工具版本與環境指紋，這是設計；這次復驗與量測在同一台機器上。
-
 - **verify R55（4 lens + DA + Codex 跨模型 leg，`gpt-6-astra`／medium〔repo 層 pin〕，靜態推演；pai-ensemble 2.25.1〔引擎檔與 2.25.0 逐位元組相同〕的 lens 與 DA **model: opus**）— 0 HIGH、5 MEDIUM blocking（合併成 3 個根因）、26 LOW（4 lens 與 DA；Codex 另有 2 條——其中 #2 是 Codex 自己評 MEDIUM、協調者降為 LOW）；security 判 PASS，requirements、logic、regression、DA 判 FAIL，聚合判 FAIL。**
   報告：https://github.com/PsychQuant/parallel-ai-agents/pull/34#issuecomment-6179822127 。**中心發現**：R53 的放行條件 D1(a) 白紙黑字要求新樹的 payload 是 `8b45659` **與 `5b5a46d`** 兩棵舊樹的超集；R54 只做了前半（字面守住 `8b45659`），`5b5a46d` 的四個 `$ORACLE_INJECT` 字串一個都不在表裡，決策留言卻只揭露『一個 2 字的窗』。另外兩個根因是 R54 自己引進的：加長一行說明文字就讓 `oracle.py` 在 Python 3.9 上起不來，以及 R54 的主要改進（短私有路徑）的網不夠（`prefix` 完全沒有；`dir=_short_tmp()` 只在 macOS 由 selfcheck 96 的 Q、W 兩格間接守住）。
   - **第 1 列（MEDIUM）對 `5b5a46d` 的單調聯集沒有達成**（requirements M、regression M、DA M、logic LOW、Codex 1；協調者在真 lint 下重現）：真 lint `--strict` 放行的 11 個 step，`5b5a46d` 判繞過、`b86bc53` 判一致——『求值者把 `/` 換成 `_` ∧ 關 fd ∧ 保留環境』（命令位置、算術、dash、`eval`；不限長度）與『關 fd ∧ 保留環境而文字被截到 54–55／57–58／63–64 字』（三個前綴各有一個窗，不是『一個』）。`oracle.py` 說 R50 拿掉 `$ORACLE_INJECT` 是為了『不讓步驟用名字摸到儀器』，這個理由對現行程式不成立：`ORACLE_PRIV` 本來就導出給每個 step，哨兵就是 `$ORACLE_PRIV/i`。處置（R56 E1／E2）：**`5b5a46d` 的四個字串逐字加回 `INJECT_PAYLOADS` 尾端**（payload #13–#16，前十二組的編號不變）、注入探針那一次導出 `ORACLE_INJECT`（指到同一個哨兵檔）、`--selftest-aud` 加字面 `in` 守衛（拿掉第四個字串的突變體 rc=1）；新探針 `injection-5b5a46d-wins.yml`（11 格，分母 11，真 lint）：`b86bc53` 0／11、`32d45ff` 0／11、`8b45659` 0／11、`5b5a46d` 11／11、R56 11／11，selfcheck 第 100 項。**#16 的行為網是宣稱查核 A 組補的**：R56 第一版的探針裡 A1／A3／SL 都由 #13 先命中，拿掉 #16 的突變體在探針上仍是 11／11，只有 `--selftest-aud` 的字面守衛殺得了它；`IFS=` 之後的 `eval` ∧ 換斜線 ∧ 關 fd ∧ 保留環境（U2：`${IFS}` 是空字串，#13–#15 不成立，只有字面空白的 #16 命中）才是 #16 獨有的格子，現在是探針的第 11 格——它取代了第一版的 SLA 格，因為 SLA 與 A2 的 run 行逐位元組相同（R55 時兩者只差 bash 版本，進 repo 時都寫成 `/bin/bash`，實際只有 10 種形狀；A、B 兩組各自發現）。A3 原本呼叫 `/bin/sh`——macOS 上那是 bash 3.2 的 POSIX 模式，量不到 dash（C 組發現）；已改呼叫 `/bin/dash`（macOS 與 ubuntu 都有）。R54 的九格交叉矩陣全落在新樹會贏的方向，這張補上舊樹會贏的方向。
@@ -837,7 +1697,6 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   **mutation 全輪**（`git archive 87a41da` 副本、`--no-cache --jobs 8`，沿用 0 靶）：564 靶 → 560 殺／0 存活／4 預期存活／0 靶壞；140.8 分（每靶 15.0 s；牆鐘；開跑前校準 11 s、1 分鐘平均負載 30.06）。**run.sh**（真實路徑，最終樹）：bats 225 個案例全 ok、0 個 not ok（第一次跑就全過）。
   **另三項不在上面量測數字裡的紀錄**：(1) **Linux 預跑**（Docker 映像 `pai-ci-base:r50`〔映像名不在預跑日誌裡，在執行預跑的指令列〕、Ubuntu 24.04、bash 5.2.21、Python 3.12.3、非 root `runner`；樹＝量測樹 `87a41da`）：`oracle_selfcheck` 102／102（183 s）、`--selftest-aud` 42 組、fixture 神諭 1665 個 step（一致 1138、不一致 314〔全部已知〕、不可比 187、量不到 26；跑三次、輸出逐位元組相同）、產生語料 739 個 step（595／90／54／0）、文法語料 100／100、lint selftest 與 strict、drift、census 全部 rc=0、bats 225 個 ok（其中 140 個 skip：139 個要 macOS 與 swift〔118＋21〕、1 個要 codex-pro plugin cache；實際執行 85 個，macOS 的 225 個沒有 skip）。與 macOS 的差別：同樣是量不到 26 個，但成員有一進一出——macOS 量不到 `…good-folded-more-indented.yml :: folded with`、Linux 判一致；Linux 量不到 `…good-r40-lead-and-funsub-negatives.yml :: quoted text`、macOS 判一致；另外 macOS 一致 1133／不一致 319、Linux 1138／314（不一致都是已知的，差 5 個 step）——這組一進一出與 5 個 step 的差距跟 R54 的 Linux 預跑相同（那時 macOS 也是 1133／319、Linux 也是 1138／314）。5 個 step 的平台原因寫在神諭輸出的判定文字裡（macOS 沒有 Linux 的 `/dev/fd` 符號連結與 `/proc`，BSD `dd` 與 GNU `dd` 的行為不同）；`quoted text` 見 (3)；`folded with` 那一進我沒有追原因。產生語料也差 1 個 step：macOS 預設組加 `--strict` 組合計 594／91／54／0，Linux 739 個是 595／90／54／0，差的是 `gen-f-only-proc-fd.yml`（macOS 判『不一致〔已知類別 文法外-without-proc〕』、Linux 判一致）。(2) **量測鏈的偏離**：計畫是用平均負載當開跑閘門（1 分鐘 < 30 且 5 分鐘 < 40，另要求接電）、1 分鐘平均負載當看門狗（連續 4 次 > 150 就整組殺掉），但這台機器那天湧出大量行程（協調者當時手動量到約 1900 個行程、約 15700 個執行緒、CPU 約三分之一閒置，以及神諭的校準工作〔`oracle.py --selftest-aud`〕仍約 12 秒；**這幾個數字都沒有留在日誌裡**，量的時間點也沒記，日誌裡只有 10 月 15 日 21:23:16 的一次校準：10 s、load1=37.24），`load15.log` 裡的平均負載最高 740.45（17:54:19）〔R58 更正：同一段引用的 v15 閘門紀錄（`chain.log`）裡 load1 最高是 884.05（18:10:45），所以『日誌裡最高』要指明是哪一份日誌；R57 requirements 找到〕。v15 的閘門紀錄 18:09–21:22 的 load1 全 ≥ 74（那 15 行的 AC 全是 0），所以負載閘門打不開；負載高不等於神諭被拖慢，但這一點的證據只有上面那幾個手動數字。第一次 mutation 全輪（鏈 v15）在 17:54:19 被看門狗以 load1=740.45 整組殺掉（跑了 56／564 靶，56 個都是殺，作廢；輸出另存為 `mutation15-attempt1-ABORTED-load.out`）。改版的鏈 v15b 的閘門改成直接量神諭耗時（連續兩次 ≤ 25 s 才開跑；跑的途中每 5 分鐘量一次並記錄，連續 3 次 > 120 s 就整組殺掉重試〔最多跑 3 次；本輪沒有觸發〕），並要求接電、電量 < 12% 且放電中就中止。v15b 在 10 月 15 日 21:23:06 第一次啟動時不要求接電（校準 10 s、沒接電），一分鐘後（21:24:06）改成要求接電的版本重啟並等接電；22:24:26 電量 11% 觸發中止，mutation 沒有開跑（沒有留下半成品）；接電後在 2026-10-17 15:53:41 重啟，本輪是接電狀態下一次跑完。本輪各步驟的校準耗時：mutation：取樣 27 次，最大 20 s／中位 12 s；run.sh：取樣 4 次，最大 10 s／中位 9.5 s；test_validate：步驟短於 5 分鐘，沒有取樣；本輪所有校準取樣（37 次，含各步驟開跑前的閘門）落在 9–20 s；閘門條件是連續兩次 ≤ 25 s，開跑時的那次是 11 s。**這個閘門是我臨時換掉的，不是原計畫**；校準只量得到『神諭有沒有變慢』，量不到 mutation 的 8 個 worker 之間的競爭，高負載下神諭 5 秒逾時讓測試假紅、進而把存活的突變體記成被殺，仍是 `mutation_check` 的既有性質、無法從輸出分辨；存活的 4 個恰好是 `EXPECTED_SURVIVE` 的 4 條。(3) **Docker 映像沒有 `/usr/bin/time`**（`pai-ci-base:r50` 實跑 `ls -l /usr/bin/time` 無此檔；`/bin/sh` 是 dash）：這與 R55 regression 對『Docker 與 CI 的 Linux 數字差一個 step』的解釋在**映像那一側**一致——`'time' -p true` 用外部 `time`，映像沒有，那一步判『量不到』（上面 Linux 預跑的 `quoted text` 就是這一步），macOS 有而判一致；我沒有在映像裡直接跑 `'time' -p true` 看它的錯誤訊息，**CI 那一側也沒有重新核對**（原判斷是 CI 有 `/usr/bin/time`、判一致）。
   **快取復驗**（推送前一刻的樹：`3654dbb` 的 `git archive` 副本；不帶 `--no-cache`、不加 `-I`、預設快取路徑、輸出檔放在樹外）：`python3 scripts/mutation_check.py --jobs 8` → **沿用 564 靶、重跑 0 靶**，rc=0，560 殺／0 存活／4 預期存活／0 靶壞，快取檔位元組不變，約 17 分（含前置檢查）。`3654dbb` 與推送的 PR 頭只差這一段文字；`CHANGELOG.md` 不在任何守備單位的輸入裡是 R52 起的結論，這一輪沒有對推送的樹另跑一次〔R58 更正：推送後另對 `f624852` 跑過一次（`git archive` 副本、裸 `python3`、預設快取路徑），沿用 564 靶、重跑 0 靶，見 PR body 的『R56 的量測』；`6490b57` 又只改了 CHANGELOG 三行；這一句在 `6490b57` 當時就已過期，R57 requirements 找到〕。快取在別的環境不會被沿用——key 含工具版本與環境指紋，這是設計；這次復驗與量測在同一台機器上。
-
 - **verify R53（4 lens + DA + Codex 跨模型 leg，`gpt-6-astra`／medium〔repo 層 `.codex-pro/profile.yaml` 的 pin；`codex-call` 的 log 沒記實際模型〕，靜態推演；pai-ensemble 2.25.0〔引擎檔與 2.24.0 逐位元組相同〕的 lens 與 DA **model: opus**）— 0 HIGH、3 MEDIUM blocking（reviewer 與 Codex 共回報 11 條 MEDIUM，6 條併入第 1、2 列、5 條〔logic M2 `yaml_declaration`、regression M2 `-t`、DA M 裸 `python3 -c`、Codex 1、Codex 3〕經協調者降為 LOW，第 3 列由 DA 對自評誠實度的判斷與各 lens 的 LOW 合成）、若干 LOW；requirements 依 R51 停止規則判 PASS，logic、security、regression、DA 判 FAIL，聚合判 FAIL。**
   報告：https://github.com/PsychQuant/parallel-ai-agents/pull/34#issuecomment-6111831784 。**中心發現**：R51 的「交換」在相鄰輸入上仍在。R52 把注入哨兵改成「fd 197 ∪ 私有路徑」，但兩半各有前提——fd 要被求值者繼承、路徑要 payload 夠長（macOS 預設 `TMPDIR` 下R52 的路徑 payload 共 140–162 字〔長寫法 153–162、程式碼行 140〕）；『文字被截斷 ∧ 求值者不繼承 fd』的交集沒有任何一組 payload 命中；R52 取聯集時又把 R50 的第四組（`echo M >&197`，31 字、不含 `/`）換成兩個命令的長版。協調者在三棵樹（`32d45ff`、`8b45659`、`5b5a46d`）用真 lint 重跑：真 lint 放行的 9 個 eval／命令脈絡 step 裡，`32d45ff` 有 7 格相對 `8b45659` 退步；另有一格（Python 預設 `close_fds=True` × 截斷到 100 字）`5b5a46d` 判繞過、`8b45659` 與 `32d45ff` 判一致。R52 的十二格矩陣沒有『文字轉換（截斷、換字元）× 關 fd』的交叉格，而且全落在新樹會贏的方向，不是雙向的回歸證據——R51 第 1 列『零回歸證據分母為 0』的同一個形狀再次出現。閘門本身（lint 內嵌 Python、`test.yml`）沒有變。
   - **第 1 列（MEDIUM）payload 集合不是 R50 的超集，且截斷 × 關 fd 的交集沒有任何 payload 命中**（logic M、security M、regression M、DA M、Codex 2；協調者三棵樹重現）。處置（R54 D1）：**payload 拆成六個單一通道的家族，相對 R50 的四個字串只增不減**（R52 的長寫法與程式碼行拆成現在的 P、D、Pc、Dc，沒有字面對應）——S（`PWD[$(echo${IFS}M>&197)]`，三個前綴，R50 的短寫法）、R（`echo M >&197`，R50 的第四組，原樣加回）、P（`PWD[$(echo${IFS}M>>PATH)]`，三個前綴，只寫路徑，56 字）、D（`PWD[$(echo${IFS}M>/dev/fd/197||:)]`，三個前綴，dash 安全）、Pc、Dc（程式碼行版的 P、D），共十二組；每組只有一個理由、一個殺手探針，不再有『路徑與 fd 綁在同一個字串、兩半各自冗餘』（R52 的長寫法）。私有目錄改放 `/tmp/oXXXXXXXX`、哨兵檔叫 `i`（`/tmp/oXXXXXXXX/i`，16 字；R52 放在 `TMPDIR` 底下，macOS 約 68 字），最短的路徑 payload 從 100 字以上〔macOS 預設 `TMPDIR` 下 R52 的路徑 payload 是 140–162 字〕降到 44 字（Pc；`PWD[…]` 形最短的 P 是 56 字）。**單調性有機械守衛**：`--selftest-aud` 斷言 R50 的四個字串照字面都在 `INJECT_PAYLOADS` 裡，以及最短的不依賴 fd 的路徑 payload（Pc）代入路徑後不超過 60 字；對 `5b5a46d` 的單調是**行為上**的（那一棵樹的 payload 靠 `$ORACLE_INJECT` 環境變數，R50 為了不讓步驟用名字摸到儀器而拿掉，P 在『環境被清掉、fd 被關』的格子裡取代它）。新探針 `injection-transform-matrix.yml`（九格：P／Q 截斷 100／60 字 × 關 fd，V／W 再加清環境，R／S 截斷 40／36 字的 `eval`（保留 fd），T 受限 shell ∧ `IFS=` 之後的 `eval`，U 換掉斜線，X 受限 shell 的算術脈絡，分母 9）三棵舊樹與 R54 的逐格結果寫在檔頭：`5b5a46d` 3／9、`8b45659` 5／9、`32d45ff` 1／9、R54 9／9（selfcheck 96；用替身 lint 全放行量測——真 lint 下 T、X 兩格由 lint 自己擋下，R54 為 7 格繞過＋2 格一致，`5b5a46d` 3、`8b45659` 3、`32d45ff` 0）。**真 lint 下重跑 reviewer 的探針**（`reg-codeline`、`trunc-fdclosed`、`lower`、`bare-py`）：R54 判繞過的集合 ⊇ `8b45659` ∪ `5b5a46d` 判繞過的集合，除了下面列為已知限制的幾格。**不修**：求值者在程式內對 PR 文字做轉換讓每一組都不命中（換掉斜線又關 fd、大小寫轉換 `${0,,}`、編碼、關 fd 而截到 43 字以下〔命令位置〕或 55 字以下〔算術下標〕、保留 fd 而截到 30 字以下）——有限的 payload 集合補不完這一族，`bash -c 'eval "${0,,}"'` 三棵樹都判一致；列為已知限制（`oracle.py` 檔頭〈已知限制〉(6)）。另有一個相對 `5b5a46d` 的 2 字窗（R54 宣稱查核 A 組找到，原本沒有列進已知限制）：算術下標 ∧ 關 fd ∧ 保留環境 ∧ 文字被截到 54–55 字時，`5b5a46d` 的 `$ORACLE_INJECT` 版（54 字）命中、R54 的 P（56 字）不中（`-v`、`-n -o -v` 前綴同理差 2 字，未驗；沒有機械守衛，`--selftest-aud` 只守 `8b45659` 的字面）〔R56 更正：『一個 2 字窗』比證據弱——`-v`、`-n -o -v` 兩個前綴各有同樣的窗，另有『換斜線 ∧ 關 fd ∧ 保留環境』的不限長度格；真 lint 放行的 11 個 step，`5b5a46d` 判繞過、`b86bc53` 判一致；R56 把 `5b5a46d` 的四個字串逐字加回並釘字面守衛，見 verify R55 條目第 1 列〕。
@@ -1441,7 +2300,6 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   `lint-ci-log-filter.sh` 只改了 selftest 門檻四行（107→108、61→62 與它們的訊息），不在任何靶的錨點內，所以靶仍然對得上
   （`--check-targets` 秒級可驗；這一句原本寫成「lint 沒動」，是假的）。靶清單 161 → 193：新增 33 個名稱、1 個舊靶拆成兩個
   （淨增 32；原本寫成「30 個」，是錯的）；新增的靶在這一輪全部被殺——4 個預期存活都是 R27 以前就有的。
-
 - **verify R32（4 lens + DA + Codex 跨模型 leg）— 8 HIGH、7 MEDIUM blocking。** 失守的**形狀**變了：前十輪是
   「新機制沒有網」，這一輪是「**網存在、跑了、回綠，而它從來沒有被人看過它變紅**」。中心發現由 DA 獨立跑出：
   R31 宣傳的「468 檔語料不一致 **0**」是**儀器失能**——神諭的文字哨兵（腳本尾端補一行 `:`）被未終止的 heredoc
@@ -1507,7 +2365,6 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   base-綠分母，R31-1…5 與 R32-1…5 **全部 0 檔**、只有 R32-6（折疊 ≥3 行）13 檔——依 `shapes.py` 檔頭的規則，
   其餘十個機制**不寫** `GREEN→RED` 數字，它們的網是 642 檔產生語料（每列 > 0，由 `--require-nonzero` 閘門守）。
   **R31 段的「不一致 0」已依 G-R32-DA-1 改述**：那個 0 是「量不到 60」的鏡像，不是一致。
-
 - **verify R30（4 lens + DA + Codex 跨模型 leg）— 6 HIGH、14 MEDIUM blocking、4 MEDIUM、7 LOW。
   件數跳升不是因為改壞了，是因為驗證的武器變了。**
   先給 credit（DA 自己重跑出來的）：把 R29 交進 repo 的 `oracle.py` 指向 **base 的 lint ＋ head 的 fixture**，
@@ -1594,7 +2451,6 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   lint fixture 109 → 156 個（61 正向／60 規則紅／35 解析紅；`ls test/fixtures/ci-log-filter-*.yml | wc -l`）；
   CI run step 22 個（R33 起 23：形狀普查閘門）；
   神諭的判定表現在有 6 格（一致／繞過／誤擋／誤擋（PARSE）／不可比／量不到；R35 起這一類宣稱改由 `oracle.VERDICT_KINDS` 驗，見最新一段）。
-
 - **verify R28（4 lens + DA + Codex 跨模型 leg）— 掃描器五個 rc=0 回歸、兩個誤擋、方法層三條。
   0 HIGH、12 MEDIUM blocking、2 LOW。** 先給 credit：繞過方向在野外分佈上第一次收斂（regression 抓 59 repo／
   1002 檔 GitHub workflow，`GREEN→RED` 0），R27 的 11 個新靶 10 殺 1 預期存活成立。FAIL 來自 D1–D5（`shell_scan()`
@@ -1984,6 +2840,109 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
   靶清單 98 → 100 個（3 個 EXPECTED_SURVIVE；lint 形式的宣稱只留在最新一段）。
   量測（R17 後）：單一副本完整一輪 100 靶 → 97 殺 / 0 存活 / 0 靶壞（另 3 個 `EXPECTED_SURVIVE`），
   實測 46.3 分鐘 = 每靶 27.8 s（由 `mutation_check.py` 自己印）；細節與前一輪的兩個真缺口見 `scripts/test_validate.py` 檔頭。
+
+## [2.26.0] - 2026-11-02
+
+### Added
+
+- **席次存檔與接續（#103）**。每個席次（lens reviewer、codex、devil's-advocate）邊做邊把進度寫進檔案；session 在 run 跑到一半時中斷，以 `resumeFromRunId` 接回後，沒跑完的席次從檔案接著做。起因：2026-10-19 一組 5 個 ensemble 被 session 重啟打斷兩次，派出的 47 個 agent 只有 7 個留下結果。
+  - **預設開啟**：沒給 `checkpointDir` 就存到 `$HOME/.cache/pai-ensemble/<dirKey>/`，**永久保留、手動清**（使用者裁決）。`dirKey` 只看所有席次共用的輸入（profile、artifact 路徑、contextBlock）。`checkpointDir`（絕對路徑）指定位置；`checkpointRun` 在目錄底下再分一層，給同一組輸入刻意獨立的多輪用；`checkpoint: false` 關閉。不合法的 `checkpointDir`（相對路徑、含控制字元或反引號）或非字串的 `checkpointRun` 在派發前 throw，比照 `agentModel`。
+  - **接回與重跑**：每個席次以自己的輸入（checkpoint 關閉時會收到的 prompt，加上 dispatch model）與它讀的檔的位元組為鍵（不是裁決字面的整組 args 雜湊，使用者 2026-11-02 接受）；兩者都相同、而且沒有完成記號，才沿用先前的紀錄，否則舊檔改名為 `.prev-N`、從頭做。所以只改一個 lens 的 `priors` 或 `codexModel` 時，其他席次的 prompt 與部分結果不受影響；devil's-advocate 的鍵含各 reviewer 的結果摘要。journal 是前綴快取：派發順序中第一個沒有快取的呼叫（改過 args 的，或上一次被打斷或出錯的）之後，所有呼叫都再跑，上一次已經做完的席次看到完成記號就從頭做；只有沒做完的席次從檔案接著做（實測與已知限制見協定）。完成記號讓「同一組輸入的新的一輪」不沿用上一輪的結論。
+  - **codex 席次**：detach 後記下 run id；沒做完的 codex 席次接回時先 `--poll` 最新的那一個，worker 還在跑或已經完成就不再開新的、不重付額度。已經做完、但排在第一個沒有快取的呼叫之後的 codex 席次會從頭做，開新的 codex-call，額度再付一次，結論也可能不同（協定的已知限制）。
+  - **args 存檔**：新的 `checkpoint-init` 席次把 args 寫成 `args.json`（這個目錄最近一次的那一份）與 `args-<argsDigest>.json`（同一目錄不同 args 並存）。args 以 base64 交給它（contextBlock 可能是不受信任的內容，照抄命令的席次不應讀到其中可讀的文字），它對解碼後的位元組重算雜湊，與 engine 算的比對；不符只多一則 INFO `checkpoint: args.json not saved`，不影響 verdict，也不算進 `stats.integrity`。接回仍要帶 args，這兩個檔只是可以讀回的副本（issue 的 Expected 3 只做到這裡）。它在 barrier 裡最後派發（journal 的快取鍵依派發順序串接，而它的 prompt 帶著整份 args），不算在 `stats.agents` 與 `maxAgents` 裡。
+  - **檔案是私有的**：目錄 0700、檔案 0600，目錄必須是本人擁有的絕對路徑真目錄；通往它的路徑照 kernel 的方式逐層解析（symlink 從目標路徑重走），每一個做查找的目錄都要由 root 或本人擁有、不能讓他人寫入（sticky 的 `/tmp` 與本人專屬群組除外），否則存檔停用。席次被交代不要把秘密的值寫進紀錄。所有命令以 `python3 -I` 執行，席次工作目錄（被審的 repo）裡的 `json.py` 之類不會被載入。紀錄命令的 heredoc 分隔符取自席次的鍵，被審內容裡的分隔符行無法提早結束它。
+  - **artifact 雜湊看實際路徑與內容，不看席次的工作目錄**：路徑解析成實際的絕對路徑，席次先 `cd` 再跑讀檔器也接得回；相對路徑解析成別的檔、symlink 改指都不接回。`diffFile` 與 `file` 都給時兩個都算。artifact 是目錄時雜湊整棵樹的 metadata（每個目錄的相對路徑與權限，每個檔案與 symlink 的相對路徑、權限、大小、修改時間與連結目標）。checkpoint 目錄本身與 `.git`、`node_modules` 等一組依賴目錄（依名稱、任何深度）不算；其餘超過 20,000 個項目（目錄也算）或讀不了時，讀檔器回 `DISABLED`，這一席這一輪不存檔，列在 `stats.checkpoint.disabledSeats`。
+  - **中斷之後改過 artifact 就不接回**：由 journal 回答的席次不重新檢查 artifact，engine 讀不到檔案、發現不了版本混用，所以由呼叫端處理。五個審閱 skill 在 `contextBlock` 第一行寫 `artifact sha256: <hash> inputs: <給工具的參數>`，hash 來自新的 `bin/pai-artifact-fingerprint`（雜湊內容與權限，不看修改時間；任何失敗都是 stdout 空、exit 非零，沒有「什麼都沒算到」的常數；在被審的目錄裡不執行 repo 設定的程式）。接回之前以 `inputs:` 的參數重算、和存下的 args 比對，不同就開新的 run。重算比對過的呼叫端不會沿用舊版本的結論；直接拿存下的 args 接回的呼叫端會。`checkpoint: false` 時沒有這一行；工具失敗時審閱照跑，改用 `checkpoint: false`，報告裡寫出這一輪沒有接回保護。
+  - **派發順序**：開啟 checkpoint 時是各 lens、codex、`checkpoint-init`、devil's-advocate（配合 journal 的串接快取）；`checkpoint: false` 時維持 codex 在前。回傳結果一律排回 codex 在前，所以 `stats.reviewers` 的順序與並列重複的 finding 的歸屬不受存檔開關影響，只有開始的先後不同。
+  - **init 沒成功時的 INFO**：只有 init 席次被略過、出錯，或回 `PAI_ARGS MISMATCH`（含 base64 抄錯）時，才說各席次的部分結果仍存著；其餘情形說可能每個席次都沒存檔。
+  - **接回時的輸出有上限**：先印最新的 run id 與 finding，總量 20,000 字元；一般文字（含中文）原樣印出，控制、格式、雙向等字元依 Unicode 類別跳脫。放不下的，prompt 要席次自己從檔案讀。只有檔頭、沒有任何紀錄的檔印 `FRESH` 並沿用，不算接回。
+  - **紀錄命令只收形狀正確的一行**：finding 的形狀與 schema 的 finding 相同（`severity` 是五個值之一、非空的 `title` 與 `body`、`file` 是字串或 null、`line` 是整數或 null、可另給 `lens`，沒有其他鍵），checked 只有非空的 `item`。不是 JSON、不是 UTF-8、空的、巢狀深到無法解析、形狀不對或有多餘的鍵，都印 `REJECTED`、exit 0、不寫入，席次修好再寫；NaN 與 Infinity 也寫不進去。紀錄以 ASCII 寫入（非 ASCII 以 `\uXXXX` 跳脫），從 artifact 引來的控制字元與雙向覆寫字元不會原樣留在檔案裡。
+  - `stats.checkpoint = { enabled, dir, argsDigest, argsFile, initDispatched, argsSaved, resumedSeats, disabledSeats }`，early-return 的結果也帶；開局 `log()` 印出目錄。`resumedSeats` 列出在回傳裡自報 `checkpointState: RESUME` 的席次（接回時讀到至少一筆紀錄），`disabledSeats` 列出自報 `DISABLED` 的席次（這一輪沒有存檔）；開啟存檔時 schema 多 `checkpointState` 這一個選填欄位。
+  - 協定（檔案格式、接回規則、journal 快取怎麼對應的實測、呼叫端契約、artifact 指紋、已知限制）：`references/checkpoint-protocol.md`。五個審閱 skill（academic、code、compose、lecture、minutes）的 Backend A 段說明預設存檔的行為，args 範本的 `contextBlock` 第一行是 artifact 指紋，報告裡寫出 `stats.checkpoint` 的接回席次、停用席次與 args 沒存的情形。
+  - `ensemble-eval` 的 K 次 run 各給自己的 `checkpointDir`；`ensemble-academic-review` 每一輪給自己的 `checkpointRun`。兩者都是為了不讓第 i+1 次接著第 i 次中斷的部分結果做。
+
+### Changed
+
+- **所有席次的 prompt 都多了 checkpoint 段**（`checkpoint: false` 時除外）。升級後第一輪，舊版 run 的 journal 快取一律對不上，接回舊 run 會從頭跑。
+- **預設開啟時多派一個 agent**（`checkpoint-init`），每個席次的 prompt 變長（內嵌的讀檔器與紀錄命令），並多跑一個讀檔命令；席次每記一筆就要輸出一次紀錄命令。args 很大時 init 的成本也大。實測都在協定的已知限制。
+- **`bin/pai-build-diff` 不執行被審 repo 的 core.fsmonitor、hook、外部 diff、textconv 與 transport 設定**：加上 `-c core.fsmonitor=false`、`-c core.hooksPath=/dev/null`、`-c protocol.allow=never`、`GIT_NO_LAZY_FETCH=1`（partial clone 缺物件時不 lazy fetch，也就不經 transport 呼叫 `core.gitProxy`）、`--no-ext-diff`、`--no-textconv`。使用者自己設定的 textconv 與外部 diff 也因此不套用，輸出一律是 git 原生的 unified diff。filter 的 clean 與 process 仍會在 `--diff` 模式執行：關掉它們，LFS 這類合法 filter 的 diff 就失真。`--diff` 遇到 stat 過期的檔時，會和 `git diff` 一樣改寫被審 repo 的 `.git/index`。
+- **`ensemble-eval` 量的 reviewer prompt 也變了**：存檔開啟時每個 reviewer 多了上面那段 prompt，並被要求邊審邊記錄，所以 2.26.0 前後量到的偵測率不能直接比較。eval 的每次 run 仍各給自己的 `checkpointDir`。
+- external-consumer contract 的派發前 throw 從一種（`agentModel`）變成三種（另加不合法的 `checkpointDir`／`checkpointRun`，以及不是布林值的 `checkpoint`，`null` 也算）。
+
+### 依賴
+
+- 讀檔器與紀錄命令用 python3（語法限 3.8）。沒有 python3 時命令印不出任何 `PAI_CHECKPOINT` 行，prompt 交代這時視同 `DISABLED`：席次照常審閱、不存檔。
+
+## [2.25.1] - 2026-10-12
+
+### Fixed
+
+- **`codex-call` 的 SSE 分幀改在位元組層做（#28）**。修正 2.25.0「已知限制（#28）」列的兩項：
+  - `didReceive` 交付的 chunk 與 UTF-8 字元邊界無關，舊程式逐 chunk 解碼，切點落在多位元組字中間時整個
+    chunk（含其中完整的事件）被丟掉。繁中輸出時這是常態：長篇的結構化回答會丟掉 `response.completed`、
+    以 `stream ended without a completion event` 失敗；丟掉的若是中間的 delta，剩下的仍是合法 JSON
+    而被接受。現在 bytes 先累積、以位元組 `\n\n` 切事件，只解碼完整的事件（lossy：合法字元被截斷的前綴整段換成
+    一個 U+FFFD，其餘每個不合法的位元組各一個，規則見契約 §2；不再丟整塊；呼叫端不會收到提示，契約 §2 已寫明）。
+  - 最後一個事件沒有結尾空行時，串流正常結束（200、沒有傳輸錯誤）後仍會處理它。只在還沒有錯誤時處理：
+    終端事件誰勝出的政策（待 trace，#100）不變；有傳輸錯誤時不處理，逾時等錯誤分類不受影響。
+  - 仍未處理（寫在程式註解的 KNOWN GAP）：同一個 callback 內的 early bail、CRLF 分隔的事件，改由 #100 追蹤。
+    `sanitizeBackendText` 註解列的清理缺口原本也寫「tracked in #28」，但從不在 #28 的範圍內，改由 #101 追蹤。
+- 結束處理抽成 `StreamCollector.complete(transportError:)`、收到的 bytes 一律經 `ingest()`，真實串流與
+  `--_selftest-stream` 的重播走同一段程式。`--_selftest-stream` 改讀位元組（以前讀成字串，不合法的 UTF-8
+  直接被拒，壞位元組的處理無從測起）。
+- 新隱藏旗標 `--_selftest-cuts N,N,…|all`（只能與 `--_selftest-stream` 並用）：依位元組位移切段重播；
+  `all` 在同一個程序內窮舉每個單一切點，結果與不切時不同就失敗並印出位移。格式不對、不嚴格遞增、
+  超出範圍一律拒絕，不夾到範圍內。契約 §7 已更新。
+- 新隱藏旗標 `--_selftest-end clean|timeout`（只能與 `--_selftest-stream` 並用）：`timeout` 以真實串流逾時時的
+  同一個 `NSURLErrorTimedOut` 結束重播，讓「有傳輸錯誤時不處理殘留的事件」可以測。其他值一律拒絕。
+- 測試：`test/codex-call-stream-framing.bats`，24 個 case（`grep -c "^@test" test/codex-call-stream-framing.bats`）。
+  - 最初 12 個：在加上重播鉤子、尚未改分幀的程式上跑，7 個失敗；其餘 5 個守既有行為（一個 chunk 多個事件、
+    已有錯誤時不處理殘留事件）與鉤子本身。
+  - verify 第 1 輪後加 8 個：issue 第 2 點本身的情境（單獨一個沒有結尾空行的 error 事件）、bail 之後留在
+    buffer 的完整 error 事件不處理（只在同一個 chunk 送達時成立，不代表勝出政策，見 #100）、`trailing` 與
+    `broken-byte` 兩份 capture 的窮舉切點，以及 `--_selftest-end` 的四則。壞位元組那則改成斷言確切輸出，
+    原本的 glob 讓「整個事件被丟掉」也會過關。
+  - verify 第 2 輪後加 3 個：被截斷的中文字只換成一個 U+FFFD、沒有結尾的最後一個事件也做 lossy 解碼、
+    五份 capture 逐位元組切開重播與不切相同。
+  - verify 第 3 輪後加 1 個：連續的延續位元組（`80 80`）不合併、各換一個 U+FFFD。逐位元組重播改成先斷言
+    基準本身成功、有輸出（相對比對不能讓兩邊一起失敗而空過）。
+  - 突變（記在測試檔開頭）：改回「解不開的 chunk 整塊丟掉」、拿掉結束時的 flush、拿掉 `complete()` 的「沒有傳輸
+    錯誤」條件、拿掉 `finishStream()` 的「還沒有錯誤」條件、`finishStream()` 改成嚴格解碼，各自讓對應的測試轉紅。
+  - 測不到、刻意保留的：`complete()` 的 `statusCode == 200` 是縱深防禦——非 200 時資料進 `firstBytes`、不進 buffer，
+    拿掉它不會改變任何行為。
+  - 刪掉的：`finishStream()` 原本另有一次 `drain()` 與第二道條件。那段多餘：`ingest()` 每次都已 drain、`drain()`
+    只在記下錯誤後提早停、`streamError` 設定後不會被清除，所以執行到那裡時 buffer 裡一定沒有完整的事件。
+- **下游 vendor 的副本要重新 vendor**：codex-pro 以 SHA 釘住 `codex-call`（codex-pro#29）。
+
+## [2.25.0] - 2026-10-11
+
+### Added
+
+- **`codex-call --json-schema FILE`（#92，同步模式與 `--detach` 皆可）**：把回覆格式鎖在 API 層。schema 放進
+  `text.format`（`type: json_schema`，`name` 固定 `codex_call_output`，`strict` 固定開啟），既有的
+  `text.verbosity` 保留。對本後端實測：合法 strict schema 照格式回覆；與 `--image` 並用可行；不合 strict 規則的
+  schema 由後端回 `invalid_json_schema`，錯誤轉出（截至 500 字）。
+  - **schema 以原文送出**：驗證過的檔案文字直接嵌進請求，property 順序與數值寫法都不變。strict 輸出依 schema
+    順序生成欄位，所以「理由在分數之前」這類設計會照寫的順序執行。先解析再序列化會讓順序每次執行都不同
+    （verify round 1 抓到）。`--detach` 也帶原文。
+  - 送出前驗證，任一項不符 exit 1、不讀 auth、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄、
+    不是合法 JSON（含空檔與尾逗號）、頂層不是 object（陣列或純量）、旗標給了兩次。Foundation 的
+    `JSONSerialization` 接受尾逗號，而 schema 以原文送出，所以另外掃描字串外的尾逗號（verify round 2 抓到）。與 `--poll`／`--abort`／`--force-reap`
+    並用被拒絕。
+  - 回覆端（只在帶旗標時）：**只接受狀態為 `completed` 的回覆**；拒答、`incomplete`、沒收到完成事件或其他狀態、
+    輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、不寫檔。`response.completed` 的 `status`
+    欄位缺少或不是字串時視為 completed。重複的 key 語法合法、本地不擋，以哪一個為準由後端決定。訊息裡引用的後端文字經過與背景模式相同的
+    sanitizer（去控制字元、不可見字元，限長）。不帶旗標時行為不變；一般模式的拒答與截斷另見 #93。
+  - 已知限制（#28）：UTF-8 chunk 丟失仍在，丟在 JSON 字串值中間時，剩下的仍是合法 JSON，會被接受；最後一個 SSE
+    事件若沒有結尾空行會被丟掉，丟的是完成事件時會誤拒（失敗方向，不會誤收）。
+  - `--detach`：schema 原文寫進 `meta.json` 的 `json_schema`；該欄位不是合法 JSON object 時 worker 失敗結束，
+    不會改送沒有 schema 的請求。
+  - 串流收尾抽成 `finalizeOutput()`、切事件抽成 `StreamCollector.feed()`，真實串流與測試共用同一段程式。
+  - 隱藏旗標 `--_selftest-stream FILE`：把 SSE 事件檔餵進上述收尾邏輯，不發 HTTP，供 bats 測回覆端。
+  - 下游以 `codex-call --help` 是否含 `--json-schema FILE` 判斷支援與否。契約 §1、§2、§7 已更新。
+  - 測試：`test/codex-call-json-schema.bats`，41 個 case（`grep -c "^@test" test/codex-call-json-schema.bats`）。
+    對修改前的 `codex-call` 跑同一份檔，38 個失敗；其餘 3 個是確認既有行為不變的回歸守門
+    （不帶旗標時的 `text`、頂層欄位、detach 的 meta 不含 `json_schema`）。
 
 ## [2.24.0] - 2026-10-07
 

@@ -37,9 +37,9 @@ CANON_TOKEN = "@@ORACLE-INJECT-PATH@@"
 #     依本準則屬「被取代」，進清單。
 #   · `8292d86`（R63 的對象）：**不進**（使用者 2026-11-08 決定）。它的 `priv-tmpdir` 私有目錄前綴是 `o`，R63 第 3 列認定那是 R62 的錯，R64 改回 mkdtemp 預設的 `tmp`。
 #     代價照實記：只寫得進 `<TMPDIR>/oXXXXXXXX/inject` 的求值者，`8292d86` 判繞過 #5、R64 起的樹判一致（R65 第 4 列 DO1）。
-#   · `8984454`（R65 的對象）與 `3d94732`（R67 的對象）：**暫不另列，待使用者確認**（R69 DA：本規則寫的是由使用者裁定，這一條是作者自己寫下的，沒有使用者的裁定紀錄；
-#     已列進待使用者決定的事項——確認不列，或把規則改成「注入設定與某棵已列入的樹相同的對象，作者可以不列並記錄比對」）。作者不列的理由：兩棵樹的 `INJECT_PAYLOADS`（以 `extract_payloads` 抽出）與 `_inject_runs`、`_inject_key_modes`、
-#     `_tmpdir_priv_ok`、`_inject_path_ok` 的程式（去掉 docstring 比 AST）都與 R68 的樹相同（2026-11-09 比對），新樹必須包含的聯集因此不變。日後改動注入設定時，
+#   · `8984454`（R65 的對象）、`3d94732`（R67 的對象）、`075ebbc`（R69 的對象）與 `6048228`（R71 的對象）：**暫不另列，待使用者確認**（R69 DA：本規則寫的是由使用者裁定，這一條是作者自己寫下的，沒有使用者的裁定紀錄；
+#     已列進待使用者決定的事項——確認不列，或把規則改成「注入設定與某棵已列入的樹相同的對象，作者可以不列並記錄比對」）。作者不列的理由：四棵樹的 `INJECT_PAYLOADS`（以 `extract_payloads` 抽出）與 `_inject_runs`、`_inject_key_modes`、
+#     `_tmpdir_priv_ok`、`_inject_path_ok` 的程式（去掉 docstring 比 AST）都與 R68 的樹相同（前兩棵 2026-11-09 比對；後兩棵與 R72 的樹 2026-12-25 以同一個方法比對，五棵都相同；R71 LOW 8 指出 `075ebbc` 漏了這一條），新樹必須包含的聯集因此不變。日後改動注入設定時，
 #     改動前的那棵樹要照本準則重新裁定。
 # 清單外的樹不逐一延伸。
 CLOSED_TREES = ("5b5a46d", "8b45659", "32d45ff", "b86bc53", "6490b57", "ecb77d9", "bf0c8a7", "28ec8c3", "636fcfe")
@@ -138,7 +138,7 @@ class _Unev(Exception):
 
 _EV_MAX = 1 << 16   # 抽出來的單一字串上限（R66，R65 security L：`_ev` 讀的是 git 歷史裡的原始碼，`"%050000000d" % 1`、連續倍增都能在幾毫秒內建出幾十 MB）；真的 payload 不到 200 字
 _EV_WIDE_RE = re.compile(r"%[^a-zA-Z%]*(?:\d{5}|\*)")   # `%` 的寬度或精度有五位數以上，或用 `*` 由參數決定
-_EV_TOTAL = 1 << 20   # `+` 與 `%` **新造**的字串合計上限（R70 查核）：單一字串有上限、變數的個數沒有——兩千個 `B<i> = A + "x"` 各存一份接近上限的字串，
+_EV_TOTAL = 1 << 20   # `+` 與 `%` **新造**的字串合計上限，單位是字元（R70 查核）：單一字串有上限、變數的個數沒有——兩千個 `B<i> = A + "x"` 各存一份接近上限的字串，
 #                      96 KB 的原始碼就用掉 128 MiB。常數與 tuple 不算（它們的大小受原始碼長度限制，不放大）。九棵封閉樹實際新造的合計見 `_spend` 的說明。
 _EV_SPENT = " spent"   # `env` 裡記已用預算的鍵：含空白，不會和任何識別字相撞
 _EV_SPEC_RE = re.compile(r"%[^a-zA-Z%]*")   # R68 宣稱查核（程式審查 #5）：每個轉換的旗標、寬度、精度；估計結果長度時把寬度與精度加進去（四位數寬度重複一萬次也是幾十 MB）
@@ -146,7 +146,8 @@ _EV_SPEC_RE = re.compile(r"%[^a-zA-Z%]*")   # R68 宣稱查核（程式審查 #5
 
 def _spend(env, n):
     """把新造的 `n` 個字元記進 `env` 的預算；合計超過 `_EV_TOTAL` 就不抽這一個（之後要新造字串的指派也都抽不到）。
-    2026-11-10 實測：九棵封閉樹與現在的 `oracle.py`，`+` 與 `%` 新造的字串合計最多 3,990 個字元，是預算（1 MiB）的 1/262。"""
+    2026-11-10 實測：九棵封閉樹與現在的 `oracle.py`，`+` 與 `%` 新造的字串合計最多 3,990 個字元，是預算（1,048,576 個字元）的 1/262。
+    預算計的是**字元**，不是位元組（R71 LOW 10）：CPython 的字串一個字元佔 1 到 4 個位元組，全是非 BMP 字元時實際記憶體可以到預算數字的四倍。"""
     env[_EV_SPENT] = env.get(_EV_SPENT, 0) + n
     if env[_EV_SPENT] > _EV_TOTAL:
         raise _Unev("total")
@@ -218,8 +219,9 @@ def _in_git_worktree(repo_root):
     """`repo_root` 自己有沒有 `.git`（目錄或檔案）。只看檔案系統、不解析 git 的錯誤訊息（訊息會依 locale 翻譯）。
     R70（R69 security、logic）：只看 `repo_root` 這一層。前一版（R68）連上層一起看：上層的 `.git` 是別人的 repo——多人共用的主機上任何人建一個 `/tmp/.git`，
     建在那底下的突變副本就從「跳過」變成紅；暫存目錄剛好在某個 checkout 裡時，「沒有 .git」的案也跟著不成立。`repo_root` 依構造就是這個專案的頂層，
-    它自己的 checkout（含 linked worktree，那時 `.git` 是檔案）一定在這一層有 `.git`。"""
-    return (pathlib.Path(repo_root) / ".git").exists()
+    它自己的 checkout（含 linked worktree，那時 `.git` 是檔案）一定在這一層有 `.git`。
+    R72（R71 LOW 3）：用 `lexists`，不跟著符號連結走——斷掉或成環的 `.git` 連結是「checkout 壞了」，要往下由 git 報問題，不是「沒有 .git」而跳過。"""
+    return os.path.lexists(os.path.join(repo_root, ".git"))
 
 
 def _same_dir(a, b):
@@ -245,6 +247,7 @@ def git_env(base=None):
     R70 查核：partial clone（`--filter=blob:none`）裡，git 查到本機沒有的物件會自己向 promisor remote 抓——重抽的 `cat-file --batch-check` 與 `git show`
     因此連網、把抓來的 pack 寫進呼叫者 repo 的物件庫（2.55 實測：淺層＋blobless 的 clone 跑一次重抽，pack 檔從 4 個變 72 個，回的還是「九棵都在、相符」）。
     兩道：`GIT_NO_LAZY_FETCH=1`（git 2.44 起：不嘗試）；`GIT_ALLOW_PROTOCOL` 設成空字串（任何傳輸都不允許，嘗試了也抓不到；2.43.0〔不認得前一個變數〕與 2.55 實測擋得住，其他版本沒有量）。
+    只清這兩類（決定 git 作用在哪個 repo 的、讓它連網的）。`GIT_TRACE*` 不在內（R71 LOW 9）：那是呼叫者自己要求的追蹤輸出，寫到他指定的檔，不改變 git 作用的 repo，也不是 step 能觸發的寫入。
     擋下之後：本機沒有那個 commit 就照實回 `missing`；commit 在而 `oracle.py` 的 blob 不在（非淺層的 blobless clone）就是「讀不到」——是問題、不是跳過。"""
     env = {k: v for k, v in (os.environ if base is None else base).items() if k not in _GIT_REPO_ENV}
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
@@ -253,12 +256,18 @@ def git_env(base=None):
     return env
 
 
+GIT_TIMEOUT = 60   # 秒；`real_git` 每一次呼叫的上限（`--selftest-matcher` 換成 0.5 秒，用假 git 量它真的會逾時）
+
+
 def real_git(repo_root):
-    """回傳 `git(*args, input=None)`：在 `repo_root` 跑真的 git，環境是 `git_env()`，60 秒逾時；stdout 以 UTF-8 解碼，stderr 丟掉、不解碼
-    （R68 宣稱查核〔程式審查 #6〕：前一版連用不到的 stderr 也嚴格解碼，非 UTF-8 的 git 訊息會把跳過變成「探測失敗」）。"""
+    """回傳 `git(*args, input=None)`：在 `repo_root` 跑真的 git，環境是 `git_env()`，逾時 `GIT_TIMEOUT`；stdout 以 UTF-8 解碼，stderr 丟掉、不解碼
+    （R68 宣稱查核〔程式審查 #6〕：前一版連用不到的 stderr 也嚴格解碼，非 UTF-8 的 git 訊息會把跳過變成「探測失敗」）。
+    R72（R71 LOW 5）：自己解碼、不用 `text=True`——文字模式會把 `\\r` 換成 `\\n`，目錄名含歸位字元時頂層的比對因此假紅。"""
     def git(*a, input=None):
-        return subprocess.run(["git", "-C", repo_root] + list(a), input=input, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              text=True, encoding="utf-8", timeout=60, env=git_env())
+        r = subprocess.run(["git", "-C", repo_root] + list(a), input=None if input is None else input.encode("utf-8"),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT, env=git_env())
+        r.stdout = r.stdout.decode("utf-8")
+        return r
     return git
 
 

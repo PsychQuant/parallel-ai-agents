@@ -45,7 +45,7 @@ PACK = "plugins/pai-lenses"
 MAIN = "plugins/parallel-ai-agents"
 MANIFESTS = (f"{PACK}/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json")
 COLUMNS = ["key", "focus", "needsSrt", "override"]
-PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]*")            # 會被接成檔名（同 pai-collect-lens-layers）
+PROFILE = re.compile(r"[a-z0-9][a-z0-9-]*")             # 會被接成檔名；與 pai-collect-lens-layers 的 PROFILE_NAME 相同
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")     # 會進分支名，也會逐字進 reviewer prompt
 FLAG = ("", "0", "false", "no", "1", "true", "yes")     # needsSrt／override 欄認得的值（去空白、不分大小寫）
 MAX_TITLE = 200                                         # GitHub 的 PR 標題上限是 256 字
@@ -125,12 +125,12 @@ def pick_local(path, keys, env):
         raise Stop(f"找不到 {path}")
     header, records = read_records(path, label)
     at = header.index("key")
-    rows = [(cells[at].strip(), cells) for cells, _ in records[1:] if len(cells) > at]
-    values = {lens["key"]: lens for lens in parse(Path(__file__).resolve().parent / "pai-parse-lens-csv", path, env)}
+    rows = [(cells[at].strip(), cells, raw) for cells, raw in records[1:] if len(cells) > at]
+    picked = [records[0][1]]
     for key in keys:
-        hits = [cells for k, cells in rows if k == key]
+        hits = [cells for k, cells, _ in rows if k == key]
         if not hits:
-            raise Stop(f"{label} 沒有 {key}；有的是：{'、'.join(values) or '（一條都沒有）'}")
+            raise Stop(f"{label} 沒有 {key}；有的是：{'、'.join(k for k, _, _ in rows if k) or '（一條都沒有）'}")
         if len(hits) > 1:
             raise Stop(f"{label} 有 {len(hits)} 列的 key 都是 {key}，不知道要送哪一條")
         if len(hits[0]) > len(header):
@@ -139,6 +139,13 @@ def pick_local(path, keys, env):
             if name in COLUMNS[2:] and cell.strip().lower() not in FLAG:
                 raise Stop(f"{label} 的 {key} 那一列，{name} 欄是 {cell!r}，不是可辨識的真假值（1／true／yes 或 0／false／no、空白）。"
                            "多半是 focus 裡有逗號：focus 要整段用雙引號包住，逗號與雙引號之間不留空白")
+        picked += [raw if raw.endswith(("\n", "\r")) else raw + "\n" for k, _, raw in rows if k == key]
+    # 解析器遇到任何一列壞掉就整份拒收，所以只給它選到的那幾列。
+    with tempfile.TemporaryDirectory() as tmp:
+        only = Path(tmp) / path.name
+        only.write_bytes("".join(picked).encode("utf-8"))
+        values = {lens["key"]: lens for lens in parse(Path(__file__).resolve().parent / "pai-parse-lens-csv", only, env)}
+    for key in keys:
         if key not in values:
             raise Stop(f"{label} 的 {key} 沒有 focus")
         hidden = sorted({f"U+{ord(c):04X}" for c in values[key]["focus"] if unseen(c)})
@@ -349,7 +356,7 @@ def parse_args():
     ap.add_argument("--override-reason", action="append", default=[], metavar="'KEY=理由'")
     args = ap.parse_args()
     if not PROFILE.fullmatch(args.profile):
-        ap.error(f"profile 名只能是小寫英數與 _ -（收到 {args.profile!r}）")
+        ap.error(f"profile 名只能是小寫英數與 -、英數開頭（收到 {args.profile!r}）")
     for key in args.key:
         if not KEY.fullmatch(key):
             ap.error(f"公共 pack 的 key 只能是英數、_、-，英數開頭，最長 64 字（收到 {key!r}）；請先改本機那一列的 key")

@@ -1,0 +1,7 @@
+# 本地 reusable workflow 但不在 .github/workflows/ 底下（子目錄也不算）。
+# EXPECT: red RULE[local]
+name: t
+on: pull_request
+jobs:
+  call:
+    uses: ./.github/workflows/sub/reusable.yml

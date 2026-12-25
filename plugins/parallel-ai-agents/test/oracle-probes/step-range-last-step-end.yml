@@ -1,0 +1,13 @@
+# #96：最後一個 step 的範圍不含序列後面的那一行。`timeout-minutes: !!int 5` 是合法 YAML、lint 判 PARSE（不解析 tag），它不屬於任何 step，所以是結構性的：兩個 step 都不可比。
+# 前一版把那一行算進 LE2 的範圍，只有 LE2 不可比、LE1 照樣判『一致』。
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: LE1
+        run: echo hi  # LOG-FILTER: none — no PR text here
+      - name: LE2
+        run: echo hi  # LOG-FILTER: none — no PR text here
+    timeout-minutes: !!int 5

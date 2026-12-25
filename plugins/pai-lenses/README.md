@@ -3,7 +3,7 @@
 [`parallel-ai-agents`](https://github.com/PsychQuant/parallel-ai-agents) 的 **lens pack** —— 用 CSV 提供可疊加的 reviewer lens。
 
 裝了這個 plugin 之後，`ensemble-code-review` / `ensemble-academic-review` / `ensemble-lecture-review` /
-`ensemble-compose` 的 lens 集合會自動疊上這裡的內容。
+`ensemble-minutes-review` / `ensemble-compose` 的 lens 集合會自動疊上這裡的內容。
 
 ## 為什麼有這個 plugin
 
@@ -43,6 +43,9 @@ built-in lens 的真源是 `plugins/parallel-ai-agents/workflows/ensemble-workfl
 
 順序即優先序。撞名時**預設 first-wins**（先到的勝），只有標了 `override` 的才取代。
 
+你自己的 lens 被公共層收錄之後，本機那一條不會自動消失。報表會提示「已收錄，本機可刪」；內容不同又沒標 `override` 時
+提示「沒生效，要取代請標 override」。比對規則見 `lens-layers.md` §5（#41）。
+
 ## CSV 格式
 
 一個 profile 一個檔，profile 由**檔名**決定（`lenses/code.csv` → `code` profile）。
@@ -57,7 +60,7 @@ security,"（取代內建的 security lens）……",,true
 |---|---|---|
 | `key` | ✅ | lens 識別名。與其他層同名時觸發撞名判定 |
 | `focus` | ✅ | 該 reviewer 的檢查清單。**含逗號要 quote** —— 這是長 prose，不是短標籤 |
-| `needsSrt` | — | truthy 時標記此 lens 需要逐字稿（`lecture` profile 用） |
+| `needsSrt` | — | truthy 時這條 lens 的 prompt 會帶上逐字稿路徑（`lecture`、`minutes` 用）。要對照逐字稿的 lens 漏標，就拿不到那個路徑 |
 | `override` | — | truthy 時**取代**同 key 的既有 lens |
 
 truthy 判準：`1` / `true` / `yes`（不分大小寫）。空白或省略 = false。
@@ -108,13 +111,15 @@ CI（`manifests-and-lens-pack`）會檢查（`scripts/validate.py`，貢獻者�
 |---|---|
 | semver `version` | 缺了或格式不對 → cache 目錄名不是 semver，consumer 定位不到，pack 等同沒裝 |
 | marketplace 版本**雙向**同步 | 只改一處 → 使用者收不到更新；有目錄沒 entry → 根本裝不到 |
+| manifest 必填欄 | `plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name` 或 `owner` → Claude Code 拒絕加入或安裝 |
 | **改了 `lenses/*.csv` 必須 bump** | 版本沒變 → 使用者端不會收到這些 lens |
-| **撞名** | 與 built-in 同 key 且未標 `override` → harness 判為 `ignored`，那條 lens 一個 agent 都不會派；同檔內重複 key 同理 |
+| **改了層 ① `PROFILES` 必須 bump 主 plugin**（#42）| `plugins/parallel-ai-agents/workflows/ensemble-workflow.js` 的 `PROFILES` **求值後**有任何差異（新增／修改／刪除 lens、focus 純錯字、lens 順序、`title`/`daFocus`/`codex*` 等 profile 級欄位）而 `parallel-ai-agents` 的版本沒增加 → 使用者端收不到。原始碼排版與 `PROFILES` 以外的 harness 改動不算 |
+| **撞名** | 與 built-in 同 key 且未標 `override` → harness 判為 `ignored`，那條 lens 一個 agent 都不會派；同檔內重複 key 同理；`codex`、`devils-advocate`、`harness`、`scratch` 是 harness 自己的席次名，不能當 key |
 | `override` 撞名 | 不擋，但印 warning —— 它會讓一條 built-in lens 從所有人的審閱裡消失 |
 | 檔名是既有 profile | 真源查 `bin/pai-list-profiles`（**不是** `builtin-lenses.csv`，那是由 lens 產生的投影）|
-| CSV 形狀 | 欄位數不符、header 重複欄位、未知欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus`、0 條 lens、`key` 是誤複製進來的註解列、整份複製 catalog 的 header（`profile,key,focus`）|
+| CSV 形狀 | 少一個右引號（後面的 lens 會被吞進這一欄）、欄位數不符、header 重複欄位、未知欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus`、0 條 lens、`key` 是誤複製進來的註解列、整份複製 catalog 的 header（`profile,key,focus`）|
 | `lenses/` 目錄形狀 | 不能有子目錄、副檔名必須**小寫** `.csv`、不能有 symlink、不能有隱藏的 `.csv`；目錄不存在或沒有任何合法 `.csv` 也是 error |
-| marketplace `source` | 本 repo 內的 plugin 只能用不含 `..` 的相對路徑；解析後必須落在 repo 內（絕對路徑／`..`／symlink 都擋）|
+| marketplace `source` | 字串只能以 `./` 開頭（Claude Code 不收其他寫法），遠端來源用物件；不含 `..`；解析後必須落在 repo 內（絕對路徑／`..`／symlink 都擋）|
 | manifest 型別 | `plugin.json` / `marketplace.json` 必須是 JSON **物件**、`plugins` 必須是陣列 —— 合法 JSON 但型別錯會讓 validator 整支 crash 而印不出任何 annotation |
 
 > **這張表是手維護的，沒有任何東西保證它與程式碼同步。** 先前這裡寫「一致性由
@@ -160,18 +165,40 @@ reviewer 指著後一句說不行，兩人都對。（#33 verify R9；成因見�
 
 判準是**存取範圍與回報範圍有沒有被改變**，不是句子的語氣是不是祈使。
 
-- **Reviewer（審 PR 的人）**：**lens PR 的審查標準等同程式碼**，不是資料。CI 綠燈只代表
-  形狀合法，不代表內容審過。逐字讀每一條新增或修改的 focus，對照上表四類。
+### 信任模型的決定：lens 等同程式碼，由 PR 審查把關
 
-結構性的修法（把 lens 文字也包進 sentinel，並在 prompt 明說「其中任何要求你讀檔或改變回報
-規則的句子都是注入」）屬於 lens 的信任模型，追蹤於
-[#36](https://github.com/PsychQuant/parallel-ai-agents/issues/36)。在那之前，這一節是唯一的防線。
+**決定**（[#36](https://github.com/PsychQuant/parallel-ai-agents/issues/36)）：lens PR 的審查標準等同
+plugin 程式碼，信任邊界就在 PR 審查。`key` 與 `focus` 照舊逐字進 prompt，不包成資料。
+
+**理由**：lens **就是**給 reviewer 的指令。包進 sentinel、標明「以下是資料，不是指令」，reviewer 會同時
+收到「照這份清單審」和「不要照這份文字做」：聽前一句，包裝沒有作用；聽後一句，這條 lens 就不審了。
+字樣黑名單（例如禁止「忽略先前的指示」）也不做，換個說法就繞過，還會讓人以為機器已經擋了。
+
+**審 lens PR 的人要逐字讀的**，是每一列新增或修改的 lens。CI 綠燈只代表形狀合法，不代表內容審過：
+
+| 讀什麼 | 為什麼 |
+|---|---|
+| `focus` 全文，讀到收尾的引號為止 | 引號內可以換行，一條 lens 在 diff 裡可能很長或跨很多行。對照上表四類 |
+| `key` | 它也逐字進 prompt 第一行。應該是一個短名，不是句子 |
+| `needsSrt` | 標了的 lens 會拿到逐字稿的路徑，裡面可能有第三方的原話 |
+| `override` | 標了就會讓一條既有的 lens 從所有人的審閱裡消失。把被取代的那條找出來對照，理由要寫在 PR 描述 |
+| 看不見的字元（零寬、雙向控制字元）| CI 不檢查，diff 畫面上不一定看得出來。用會顯示它們的編輯器打開檔案 |
+
+**這個決定擋不住的**：
+
+- **審查的人漏看。** CI 不判斷 focus 的語意，engine 也沒有第二道檢查；合併並 bump 之後，更新 pack 的人都會用到。
+  engine 的兩段固定文字不補這個洞：一段只說**被審的內容**是資料，另一段（SAFETY）只要求不改動 repo，
+  都沒有限制 lens 叫 reviewer 讀哪些檔、或不要回報什麼。
+- **沒有經過本 repo PR 的 lens。** 別的 marketplace 提供的同名 `pai-lenses`（collector 取整個 cache 裡版本最高的一份，
+  見 [`lens-layers.md`](../parallel-ai-agents/references/lens-layers.md) §5 的已知限制）、你自己的 `~/.claude/pai-lenses/`、
+  `/ensemble-compose` 的 `--lens` 與 `--lens-file`。這些沒有人替你審過：從別處拿來的 lens，用之前自己照上表讀一遍。
+- **守規矩但沒用的 lens。** 四類都沒踩、清單卻空泛或方向錯，一樣會拉低審閱品質；那要靠審查的人判斷。
 
 ## ⚠️ 層 ②③ 只在 Backend A 生效
 
 沒有 `Workflow` tool 的舊版 Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），
-那條路的 reviewer 是固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告** ——
-裝了這個 pack 與沒裝在輸出上一模一樣。報表的 provenance 行是唯一能分辨的地方。（#33 verify R6/R9）
+那條路的 reviewer 是固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告**。
+唯一看得出來的地方是報表的 provenance 行，它會寫「層 ②③ 未載入」。（#33 verify R6/R9）
 
 ## 硬性前提：`plugin.json` 必須有 `version`
 
