@@ -2193,7 +2193,7 @@ MUTATIONS += [
     # ── R58 F1（#33 verify R57 第 12 格）：`$ORACLE_INJECT` 指到步驟 cwd 底下另建的哨兵（`5b5a46d` 的位置），`more()` 與 fd 197、`<priv>/i` 取 OR。字串補回來了、位置沒有——求值者寫不到 `/tmp` 或只准寫 cwd 時 R54～R57 看不到 ──
     ('oracle: `ORACLE_INJECT` 不指到 cwd 哨兵（退回 R56 的 `<priv>/i`；寫不到 `/tmp` 的求值者看不到 E 組；R57 第 12 格 → 原註明 selfcheck 103、105〔macOS〕；R63 指出原註明的殺手在 R62 失去區分力（`priv-tmpdir` 那一次讓 103／105 改由 #5 命中）——R64 讓 103 的唯讀模擬涵蓋 `inject`、另加逐目標履行檢查，實際殺手記在 R64 量測紀錄的殺手欄）',
      'env["ORACLE_INJECT"] = cwd_env if cwd_sent_on else sent', 'env["ORACLE_INJECT"] = sent', 'oracle-inverted'),
-    ('oracle: E 組只試 cwd 目標、不再試 `<priv>/i`（求值者寫不進 cwd、寫得進 `/tmp` 時比 `6490b57` 還弱；R58 宣稱查核 C 組第 1 列 → 原註明 selfcheck 103 的 R5、R6、105 的 SB7、SB8〔macOS〕；R63 指出原註明的殺手在 R62 失去區分力（`priv-tmpdir` 那一次讓 103／105 改由 #5 命中）——R64 讓 103 的唯讀模擬涵蓋 `inject`、另加逐目標履行檢查，實際殺手記在 R64 量測紀錄的殺手欄）',
+    ('oracle: E 組只試 cwd 目標、不再試 `<priv>/i`（求值者寫不進 cwd、寫得進 `/tmp` 時比 `6490b57` 還弱；R58 宣稱查核 C 組第 1 列 → 哨兵位置 manifest；原註明 selfcheck 103 的 R5、R6、105 的 SB7、SB8〔macOS〕；R63 指出原註明的殺手在 R62 失去區分力（`priv-tmpdir` 那一次讓 103／105 改由 #5 命中）——R64 讓 103 的唯讀模擬涵蓋 `inject`、另加逐目標履行檢查，實際殺手記在 R64 量測紀錄的殺手欄）',
      '        else:\n            targets = ["cwd", "priv"]', '        else:\n            targets = ["cwd"]', 'oracle-inverted'),
     ('oracle: `inject_to` 被忽略（每一次注入都建 cwd 哨兵並導出指到它；E 組的 priv 那一次沒有 priv 可指，R5、R6、SB7、SB8 判一致，非 E 組的注入執行也多出 `.orc-XXXX/`，R7 判一致；A2 的 M15 → selfcheck 103 的 R5～R7、105 的 SB7、SB8〔macOS〕）',
      '            if inject_to in ("cwd", "cwd-abs"):\n                _ph, abs_ok = _cwd_sentinel(d)', '            if True:\n                _ph, abs_ok = _cwd_sentinel(d)', 'oracle-inverted'),
@@ -2288,12 +2288,12 @@ MUTATIONS += [
      '    return _inject_path_ok(os.path.join(tempfile.gettempdir(), "tmpxxxxxxxx", PRIV_TMPDIR_SENTINEL))', '    return os.path.realpath(tempfile.gettempdir()) != os.path.realpath("/tmp") and _inject_path_ok(os.path.join(tempfile.gettempdir(), "tmpxxxxxxxx", PRIV_TMPDIR_SENTINEL))', 'oracle-inverted'),
     ('oracle: 呼叫端不問預設 `TMPDIR` 底下的私有目錄行不行（`tmpdir_priv` 恆為 False；R61 → selfcheck 108 PA1／PA2）',
      '                spaced, tmpdir_priv = _tmpdir_spaced(), _tmpdir_priv_ok()', '                spaced, tmpdir_priv = _tmpdir_spaced(), False', 'oracle-inverted'),
-    ('oracle: `run_script` 對 `priv-tmpdir` 仍把私有目錄放在 `/tmp`（目標存在、位置沒變；R61 → selfcheck 108 PA1／PA2、109）',
+    ('oracle: `run_script` 對 `priv-tmpdir` 仍把私有目錄放在 `/tmp`（目標存在、位置沒變；R61 → 逐目標履行；selfcheck 108 PA1／PA2、109）',
      '(_Scratch() if inject_to == "priv-tmpdir" else _priv_scratch())', '_priv_scratch()', 'oracle-inverted'),
     ('oracle: `run_script` 沒有 `cwd-vis` 分支（`ORACLE_INJECT` 退回 `<priv>/i`；R61 logic 第 14 格 → 逐目標履行檢查；原註明的 selfcheck 108 PB1／PB2 在 R62 失去區分力，實際殺手見 R64 量測紀錄的殺手欄；109 SP5／SP6 也失去過，R66 改寫沙箱後恢復）',
      '            elif inject_to in ("cwd-vis", "cwd-vis-abs"):', '            elif False:', 'oracle-inverted'),
     # ── R62 Codex 預審處置（M1 歷史檔名、M2 cwd-vis 的絕對路徑、M3 manifest 四個條件組合、LOW：cwd-vis 預建檔）──
-    ('oracle: `priv-tmpdir` 的哨兵檔名退回 `i`（`32d45ff` 的檔名是 `inject`，路徑形狀也是歷史位置的一部分；Codex 預審 M1 → selfcheck 109 SP9／SP10 〔拒寫 `TMPDIR` 但放行基名 `inject` 的沙箱〕）',
+    ('oracle: `priv-tmpdir` 的哨兵檔名退回 `i`（`32d45ff` 的檔名是 `inject`，路徑形狀也是歷史位置的一部分；Codex 預審 M1 → 逐目標履行、selfcheck 109 SP9／SP10 〔拒寫 `TMPDIR` 但放行基名 `inject` 的沙箱〕）',
      'PRIV_TMPDIR_SENTINEL = "inject"', 'PRIV_TMPDIR_SENTINEL = "i"', 'oracle-inverted'),
     ('oracle: `_inject_runs` 不加 `cwd-vis-abs` 目標（暫存目錄含空白時 `cwd-vis` 只給相對路徑，求值者先 `cd` 別處就 ENOENT；`28ec8c3` 一律給絕對路徑；Codex 預審 M2 → selfcheck 107 PX5、哨兵位置 manifest）',
      """            if spaced and '"$ORACLE_INJECT"' not in pl:
@@ -2301,7 +2301,7 @@ MUTATIONS += [
                 targets.append("cwd-vis-abs")""", 'oracle-inverted'),
     ('oracle: `cwd-vis-abs` 仍給相對路徑（目標存在、`ORACLE_INJECT` 的形狀沒變；Codex 預審 M2 → selfcheck 107 PX5）',
      'force_abs=(inject_to == "cwd-vis-abs")', 'force_abs=False', 'oracle-inverted'),
-    ('oracle: `cwd-vis` 不預先建 `<cwd>/inject`（只准改既有檔、不准建新檔的求值者，`>>` 建不出來；Codex 預審 LOW → selfcheck 109 SP11／SP12）',
+    ('oracle: `cwd-vis` 不預先建 `<cwd>/inject`（只准改既有檔、不准建新檔的求值者，`>>` 建不出來；Codex 預審 LOW → 逐目標履行、selfcheck 109 SP11／SP12）',
      '                cwd_sent = os.path.join(d, "inject")\n                open(cwd_sent, "w").close()', '                cwd_sent = os.path.join(d, "inject")', 'oracle-inverted'),
     ('selfcheck: manifest 只驗 `tmpdir_priv` 為真的組合（`for tp in (False, True)` → `(True,)`；基底格什麼都不跑的假產生器過得了；Codex 預審 M3 → --selftest-matcher 的 `empty-base` 案）',
      '        for tp in (False, True):', '        for tp in (True,):', 'selfcheck-matcher'),
@@ -2586,6 +2586,8 @@ MUTATIONS += [
      '        if probs:\n            red.append(key)', '        if False:\n            red.append(key)', 'selfcheck-matcher'),
     ('selfcheck: 不印紅的項目那一行（`mutation_check` 讀不到哪一項紅；#119 → --selftest-matcher 的「不給 --only：全部都跑」）',
      '    if red:\n        print(RED_LINE', '    if False:\n        print(RED_LINE', 'selfcheck-matcher'),
+    ('selfcheck: 一組檢查自己當掉時整套跟著結束（#120 → --selftest-matcher 的「一組檢查自己當掉」）',
+     '        except Exception as e:   # 一組檢查自己當掉也是紅', '        except ZeroDivisionError as e:   # 一組檢查自己當掉也是紅', 'selfcheck-matcher'),
     ('selfcheck: `main()` 把 `--only` 的選擇丟掉（#119 → --selftest-matcher 的原始碼檢查）',
      '    return 1 if run_items(check_groups(), CHECKS, only) else 0', '    return 1 if run_items(check_groups(), CHECKS, None) else 0', 'selfcheck-matcher'),
     ('selfcheck: `--list` 把共用的 fixture 當成項目的稱呼（#119 → --selftest-matcher 的「--list 的內容」）',
@@ -2608,6 +2610,14 @@ MUTATIONS += [
     ('FLAT：靠管線過濾的 step 放行非字面的 runner 運算式（#81 → bypass-r40-ghexpr-unquoted 的訊息）',
      '    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
      '    if declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):', 'lint'),
+    ('FLAT：`GLIBC_TUNABLES` 不在拒絕集合裡（#90 → bypass-i90-env-glibc-tunables-title）', '"NLSPATH", "GLIBC_TUNABLES"))', '"NLSPATH"))', 'lint'),
+    # #83 的比對找到的：雙引號裡 `$NAME` 緊接反斜線換行，bash 先拿掉續行再認變數名。
+    ('FLAT：雙引號裡變數名中間的續行不擋（#83 → bypass-i83-dq-continuation-in-name）', r'if m.group(1) and re.match(r"(?:\\\n)+[A-Za-z0-9_]", s[m.end():]):', 'if False:', 'lint'),
+    ('FLAT：變數名後面只認一個續行（#83 → bypass-i83-dq-continuation-in-name 的第四個 step）', r're.match(r"(?:\\\n)+[A-Za-z0-9_]", s[m.end():])', r're.match(r"\\\n[A-Za-z0-9_]", s[m.end():])', 'lint'),
+    ('FLAT：數字常數原樣代入（#83 → bypass-i83-number-literal-expression）', r"|0|-?[1-9][0-9]{0,14}|", r"|-?\d+(?:\.\d+)?|", 'lint'),
+    ('FLAT：數字常數不限 15 位（#83 → bypass-i83-number-literal-expression 的第二個 step）', r"|0|-?[1-9][0-9]{0,14}|", r"|0|-?[1-9][0-9]*|", 'lint'),
+    ('FLAT：宣告的 step 比對通道名之前不拿掉續行（#83 → bypass-i83-declared-channel-continuation）', r'FL_GH_RE.search(text.replace("\\\n", ""))', 'FL_GH_RE.search(text)', 'lint'),
+    ('FLAT：變數名後面有續行就擋、不看下一個字元（誤擋；#83 → good-i83-dq-continuation-not-in-name）', r're.match(r"(?:\\\n)+[A-Za-z0-9_]", s[m.end():])', r're.match(r"\\\n", s[m.end():])', 'lint'),
 ]
 
 # ── #84：預設模式的規則層把跨行命令替換的收尾 `"` 當成下一個字串的開頭 ──────────────────────────
@@ -3063,7 +3073,7 @@ def judge_items(desc, rows, run_mutant, run_original, named_first=True):
     先只跑點名的項目（#119），紅的項目裡有一項歸因到突變就是殺掉；沒有就跑整套，同樣逐項歸因。整套裡沒有任何一項歸因到突變時：每一個紅的項目重跑都綠了就是存活
     （每一項都在這個突變體上綠過）；有項目分不出來就是「靶壞」，不寫進快取——既沒有證據說它被殺，也不能說它存活。
     證據列出那一次**全部**紅的代號，不截斷（R70 的重跑比對只能從前三條猜）。"""
-    named = named_items(desc, rows) if named_first else []
+    named, once = named_items(desc, rows) if named_first else [], []
     for ids in ([named] if named else []) + [[]]:
         r = run_mutant(ids)
         if r.returncode == 0:
@@ -3081,11 +3091,12 @@ def judge_items(desc, rows, run_mutant, run_original, named_first=True):
             if item is None and verdicts[item] == "transient":      # 再跑那一次跑完了：它列出的紅項照樣逐項歸因，不能只憑「兩次都不是綠的」判殺
                 red = red_items(again.stdout) or red
                 todo += [k for k in red if k is not None]
+        once += [k for k, v in verdicts.items() if v == "transient" and k not in once]   # 點名的項目那一輪紅過一次的也要寫出來，不只整套那一輪的
     unclear = ["%s 在突變體上紅，但%s" % (_item_label([k for k, v in verdicts.items() if v == kind]), why)
                for kind, why in (("environment", "在未突變的樹上現在也不是綠的（環境，例如負載）"), ("unmeasured", "再跑一次時沒有量到（被跳過，或沒有跑完）")) if kind in verdicts.values()]
     if unclear:
         return "broken", "判不出來：%s；其餘項目都沒有因為突變而紅。環境恢復之後重跑這個靶" % "；".join(unclear)
-    return "survived", "%s 紅過一次，單獨重跑沒有再紅" % _item_label(verdicts) if verdicts else ""
+    return "survived", "%s 紅過一次，單獨重跑沒有再紅" % _item_label(once) if once else ""
 
 
 def _item_label(items):

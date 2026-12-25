@@ -3,6 +3,7 @@
 # 任何**非字面**的運算式一律 RULE。神諭從 R40 起代換運算式（見 oracle.py 的 RUNNER_PAYLOADS），每個 step 都要判「一致」。
 # 本張是不加引號的寫法。
 # EXPECT: rule-red
+# EXPECT-MSG: 靠管線過濾，而 run 裡直接寫了 runner 運算式
 # LINT-ARGS: --strict
 name: t
 on: pull_request

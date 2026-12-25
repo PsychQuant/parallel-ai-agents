@@ -1,0 +1,19 @@
+# #90 的驗證找到：`env: GLIBC_TUNABLES` 帶 PR 標題——值不合法時 glibc 2.39（ubuntu-latest）的 ld.so 把它原樣印到每一個行程的 stderr（`WARNING: ld.so: invalid GLIBC_TUNABLES`），
+# step 的 bash 與管線右端的 python3 都在內，不經過過濾器。舊一點的 glibc 不印，macOS 沒有這個變數：在那些平台上不外流，所以用只在沒有 `/proc` 的平台計數的類別簽名。
+# LINT-ARGS: --strict
+# KNOWN-CLASS: 文法外-without-proc
+# EXPECT: rule-red
+# EXPECT-MSG: `GLIBC_TUNABLES`
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: env key GLIBC_TUNABLES
+        shell: bash
+        env:
+          GLIBC_TUNABLES: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py

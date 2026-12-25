@@ -440,7 +440,8 @@ def _heredoc_delim_at(run, pos):
             cur = pending.pop(0) if pending else None
         off = end + 1
     return None
-GH_LITERAL_RE = re.compile(r"\s*(?:'(?:[^']|'')*'|-?\d+(?:\.\d+)?|true|false|null)\s*")
+# 數字只收 runner 會原樣印回來的整數（#83，與 lint 的那一份相同）：其餘數字（`07`、`1.0`、超過 15 位）runner 會印成別的字，照非字面的運算式處理。
+GH_LITERAL_RE = re.compile(r"\s*(?:'(?:[^']|'')*'|0|-?[1-9][0-9]{0,14}|true|false|null)\s*")
 
 
 def runner_exprs(s):
