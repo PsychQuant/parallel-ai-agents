@@ -420,6 +420,64 @@ test('不可信的目錄：core.fsmonitor 不會被執行（同一個 repo 直�
   rmSync(d, { recursive: true, force: true })
 })
 
+// 被審的 repo 是 partial clone，.gitignore 是 skip-worktree 而且 blob 不在：git 為了讀它會自己跑
+// `git fetch origin`，而 fetch 會執行 remote.origin.uploadpack（與 pai-codex-bundle.bats 的 round4 #1 同一個設置）。
+const lazyFetchRepo = (marker) => {
+  const d = repo()
+  const blob = git(d, 'rev-parse', 'HEAD:.gitignore').trim()
+  git(d, 'update-index', '--skip-worktree', '.gitignore')
+  rmSync(join(d, '.gitignore'))
+  rmSync(join(d, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true })
+  for (const [k, v] of [
+    ['core.repositoryformatversion', '1'],
+    ['extensions.partialClone', 'origin'],
+    ['remote.origin.promisor', 'true'],
+    ['remote.origin.url', join(d, 'nowhere')],
+    ['remote.origin.uploadpack', `touch '${marker}'; false`],
+    ['protocol.file.allow', 'always'], // repo 自己的設定，蓋得過 -c protocol.allow=never
+  ]) git(d, 'config', k, v)
+  return d
+}
+
+test('不可信的目錄：partial clone 缺物件時不去抓，repo 設定的 uploadpack 不會被執行（#45）', () => {
+  const marker = join(scratch(), 'uploadpack-ran')
+  const d = lazyFetchRepo(marker)
+  // 前提：同一條命令不加防護時真的會執行。Claude Code 的 git 包裝自己就會擋下，那裡只能略過；CI 上不准略過。
+  spawnSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: d })
+  if (existsSync(marker)) {
+    rmSync(marker)
+    run([d])
+    assert.ok(!existsSync(marker), 'pai-artifact-fingerprint 讓 git 執行了 repo 設定的 uploadpack')
+  } else {
+    assert.ok(!process.env.CI, '前提不成立：直接跑 git ls-files 沒有觸發 uploadpack')
+    console.log('  略過：這個環境的 git 不會在 ls-files 時執行 uploadpack')
+  }
+  for (const x of [d, dirname(marker)]) rmSync(x, { recursive: true, force: true })
+})
+
+// PATH 上的替身 git：rev-parse 說是 work tree，ls-files 印出給定的清單；每次呼叫記下兩個環境變數。
+const withFakeGit = (names) => {
+  const stub = scratch()
+  writeFileSync(join(stub, 'list'), names.map((n) => n + '\0').join(''))
+  writeFileSync(join(stub, 'git'), `#!/bin/sh
+echo "NO_LAZY_FETCH=$GIT_NO_LAZY_FETCH ALLOW_PROTOCOL=\${GIT_ALLOW_PROTOCOL-unset}" >> '${stub}/log'
+case " $* " in *" rev-parse "*) echo true;; *" ls-files "*) cat '${stub}/list';; esac
+`)
+  chmodSync(join(stub, 'git'), 0o755)
+  return { stub, opts: { env: { ...process.env, PATH: `${stub}:${process.env.PATH}`, GIT_ALLOW_PROTOCOL: 'file' } } }
+}
+
+test('每一次呼叫 git 都帶 GIT_NO_LAZY_FETCH=1 與空的 GIT_ALLOW_PROTOCOL，環境裡原來的值蓋不過（#45）', () => {
+  const d = plainDir()
+  const { stub, opts } = withFakeGit(['a.txt'])
+  const r = run([d], opts)
+  assert.equal(r.status, 0, r.stderr)
+  const log = readFileSync(join(stub, 'log'), 'utf8').trim().split('\n')
+  assert.ok(log.length >= 2, '替身 git 沒有被呼叫')
+  assert.deepEqual([...new Set(log)], ['NO_LAZY_FETCH=1 ALLOW_PROTOCOL='])
+  for (const x of [d, stub]) rmSync(x, { recursive: true, force: true })
+})
+
 test('不可信的目錄：diff 與 filter 類的設定也不會被執行', () => {
   const d = repo()
   const marker = join(d, '..', `marker-${process.pid}-exec`)

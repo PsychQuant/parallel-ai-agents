@@ -30,7 +30,8 @@
 #
 # 被審的目錄視為不可信（設計重點，全部住這）：
 #   * git 以 argv 執行（不經 shell）、帶 -c core.fsmonitor=false、拿掉環境裡的 GIT_* 變數。
-#     git ls-files 只會被 core.fsmonitor 叫去執行別的程式（有測試）。
+#     repo 的設定能讓 git ls-files 執行別的程式的有兩處：core.fsmonitor，以及 partial clone 缺物件時的
+#     git fetch（uploadpack 之類）。後者以 GIT_NO_LAZY_FETCH 與 GIT_ALLOW_PROTOCOL='' 關掉。兩處都有測試。
 #   * python3 -I：被審目錄與工作目錄裡的 json.py 之類不會被載入。
 #   * 檔案以 O_NOFOLLOW、O_NONBLOCK 開啟，分塊讀取：FIFO 不會卡住，大檔不會整個讀進記憶體。
 #     沒有大小上限，目錄很大時就讀得久。
@@ -86,6 +87,9 @@ def content_digest(path, flags=0):
 
 def git(root, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # partial clone 缺物件時 git 會自己跑 git fetch，fetch 執行 repo 設定的 uploadpack、sshCommand（#45）。第一個讓 git
+    # 不去抓；舊版 git 不認得它，由第二個擋：空清單＝任何 transport 都不准，repo 的 protocol.*.allow 蓋不過環境變數。
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
     return subprocess.run(
         [b"git", b"-c", b"core.fsmonitor=false", b"-C", root] + list(args),
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GIT_TIMEOUT,
