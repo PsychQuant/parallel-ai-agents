@@ -267,6 +267,24 @@ test('#124 lens 失敗一次（reject 或 null）後重派成功：席次算完�
   }
 })
 
+test('#124 重派救回的席次，它的 finding 進最終結果，也進 devil\'s-advocate 的 prompt；重派不算進 stats.agents', async () => {
+  const args = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }
+  const agents = (await runEnsemble(args, allPass)).stats.agents
+  for (const err of [new Error('ECONNRESET'), null]) {
+    let calls = 0
+    let da = ''
+    const out = await runEnsemble(args, async (p, o) => {
+      if (o.label === 'devils-advocate') da = String(p)
+      if (o.label !== 'review:security') return { findings: [], saved: true }
+      if (++calls === 1) { if (err) throw err; return null }
+      return { findings: [{ severity: 'HIGH', title: '重派才找到的問題', file: null, body: 'b' }], saved: true }
+    })
+    assert.ok(out.findings.some((f) => f.lens === 'security' && f.severity === 'HIGH' && f.title === '重派才找到的問題'), JSON.stringify(out.findings))
+    assert.ok(da.includes('重派才找到的問題'), "devil's-advocate 沒有看到重派後的 finding")
+    assert.equal(out.stats.agents, agents, '重派算進了 stats.agents')
+  }
+})
+
 test('#124 lens 連續失敗兩次（reject、null 或各一次）：維持 HIGH integrity（fail-closed），只重派一次，retriedSeats 標 recovered:false', async () => {
   const boom2 = new Error('ECONNRESET')
   for (const errs of [[boom2, boom2], [null, null], [boom2, null], [null, boom2]]) {
@@ -308,11 +326,15 @@ test('#124 DA 失敗一次（reject 或 null）後重派成功；連續兩次 �
 test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯誤、codex 與雜務席次（reject 或 null）；沒有失敗時 retriedSeats 為空', async () => {
   const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
   assert.deepEqual(none.stats.retriedSeats, [])
-  for (const msg of ["You've reached your usage limit", "You've reached your Fable limit for this week. Switch models?", "You've hit your weekly limit · resets Dec 30, 3am (UTC)", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
-    "You've hit your monthly spend limit", "You've hit your weekly limit · resets Monday", "You've hit your limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
-    const m = failTimes('review:security', 2, new Error(msg))
+  const giveUp = ["You've reached your usage limit", "You've reached your Fable limit for this week. Switch models?", "You've hit your weekly limit · resets Dec 30, 3am (UTC)", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
+    "You've hit your monthly spend limit", "You've hit your weekly limit · resets Monday", "You've hit your limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits",
+    // 清單裡的每一種說法各一則，訊息裡不含別種說法
+    'budget exceeded', 'token budget is used up', 'spend limit', 'usage limit', 'session limit', 'request limit reached', 'usage credits are gone', 'insufficient_quota', 'Your credit balance is too low', 'billing problem',
+    'The model refused to answer', 'violates our usage policy', 'violates the content policy', 'content filter', 'canceled', 'interrupt']
+  for (const thrown of giveUp.flatMap((msg) => [new Error(msg), msg])) { // reject 一個字串時，字串就是訊息
+    const m = failTimes('review:security', 2, thrown)
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
-    assert.equal(m.calls.get('review:security'), 1, `「${msg}」被重派`)
+    assert.equal(m.calls.get('review:security'), 1, `「${thrown}」被重派`)
     assert.ok(o.findings.some((f) => f.lens === 'security' && f.severity === 'HIGH'))
     assert.deepEqual(o.stats.retriedSeats, [])
   }
@@ -361,13 +383,14 @@ test('#124 重派當下在執行紀錄留一行：哪一席、為什麼、使用
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
   const seen = []
   let failed = false
-  await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, async (p, o) => {
+  await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false, agentEffort: 'low' }, async (p, o) => {
     if (o.label === 'review:security') { seen.push([p, JSON.stringify(o)]); if (!failed) { failed = true; throw new Error('ECONNRESET') } }
     return { findings: [], saved: true }
   })
   assert.equal(seen.length, 2)
   assert.equal(seen[1][0], seen[0][0], '重派的 prompt 不同')
   assert.equal(seen[1][1], seen[0][1], '重派的 opts 不同')
+  assert.equal(JSON.parse(seen[1][1]).effort, 'low')
 })
 
 test('skip devils-advocate → fail-closed HIGH', async () => {
