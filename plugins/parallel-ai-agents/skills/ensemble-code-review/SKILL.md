@@ -61,6 +61,33 @@ allowed-tools:
   FILE_OR_DIR — 檔案或目錄路徑（目錄 = 讀所有原始碼檔當審閱範圍）
 ```
 
+> **目錄模式的 Codex leg（#45）**：Codex 不逐檔讀目錄，而是由 `bin/pai-codex-bundle`（目錄部分交給同目錄的 python3 helper
+> `pai-codex-bundle-dir`）機械組成**一份有上限的 bundle** 當 `--prompt-file`（bytes 不經 agent context，與 #37 的單一檔案
+> path-only 同一原則）。完整規則在 `bin/pai-codex-bundle` 開頭，重點：
+> - **送什麼**：git 工作樹內只送**被追蹤**的檔（尊重 `.gitignore`）；未追蹤的檔不送（最可能是本機草稿或祕密），
+>   但 manifest 逐一列出、bundle header 點名（最多 20 個）——Claude lens 看得到它們、Codex 看不到，報告要看得出差在哪。
+>   root 底下完全沒有被追蹤的檔（還沒 commit）→ 送 `git ls-files -o --exclude-standard` 列出的檔；`git check-ignore`
+>   確認 root **本身**被 ignore → 當一般目錄，**git 會忽略的檔在這裡會送出**（header 明說；只剩 build/vendor 剪枝與憑證
+>   denylist）；root 沒被 ignore 但裡面的檔全被 ignore → 沒有可送的檔、leg 失敗。
+>   git 不會執行目標 repo 設定的 `core.fsmonitor` 等命令，每個 git 子程序有逾時；**git 的任何失敗**（卡住、index 損壞、
+>   dubious ownership、有 `.git` 卻讀不了）→ leg 失敗、不送，不會退回一般目錄模式把被 ignore 的檔送出去。
+>   git index 裡的 `..`／`.git/`／絕對路徑一律不讀。root 是 `/`、`$HOME`（或其上層）、`.git` 目錄 → 拒絕。非 git 目錄不進入 `node_modules`／`dist`／`build`／`target`／`.venv`
+>   等目錄，也不進入含 `.git` 的子目錄（巢狀 repo），但**每一個都列在 manifest 並計數**；git 模式下被追蹤的檔不因目錄名剪掉。
+> - **不送內容、只列原因**：路徑上任何一段是 symlink、特殊檔、含 NUL、非合法 UTF-8、疑似憑證的檔名（`.env` 開頭的任何檔名、
+>   `*.pem`、`*.key`、`*.jks`、`*.tfstate`、`credentials`、`id_rsa*`、`*_history`、`.vault-token`、`.ssh/`／`.aws/`／`.docker/`／
+>   `.codex/`／`.azure/`／`.config/gh/`／`.config/gcloud/` 底下…，root 本身就是這種目錄也算）。檔名以 JSON 字串呈現，
+>   控制字元、U+2028、bidi 與零寬字元一律 `\uXXXX` 跳脫。
+>   **檔名 denylist 不是祕密偵測**：寫死在原始碼裡的金鑰照樣會送給外部模型——含祕密的目錄請先清理，或不要開 `--codex`。
+> - **順序與上限**：原始碼 → 測試 → 設定 → 文件（SKILL.md／references 在前、CHANGELOG 在後）→ fixture／lockfile
+>   （engine 把 `profile` 以 `--profile` 傳給 bundler；academic／lecture／minutes 改為文件 → `.bib`／`.sty` → 原始碼）；
+>   整份 bundle 512 KiB（含 manifest）、單檔 64 KiB、檔案數 2000。預算用完的那個檔截斷收錄，之後的檔不送（低層不補位）。
+>   **只有真正的覆蓋缺口（截斷、上限、未追蹤、非 UTF-8、讀不到、巢狀 repo、unsafe path、列舉上限）才會讓報告多一條 INFO
+>   「cross-model coverage partial」**（計數分 `gaps:` 與 `not-sent-by-policy:`）；二進位、憑證檔名、symlink、build 目錄
+>   這類依政策不送的檔只在 bundle 的 manifest 裡，不觸發 INFO。列舉上限（50000 個目錄項目）若在找到任何檔之前就用完，
+>   leg 會失敗（錯誤訊息明說是上限）。大目錄請改指更小的子目錄，或用 diff 模式。
+>   已知限制：INFO 那一行只有數字；**未追蹤檔的檔名**只在 bundle header／manifest，能不能進報告取決於 Codex 有沒有照
+>   header 的 NOTE 寫進 Coverage 段落。
+
 **B. diff**（審變更）— 擇一 flag：
 ```
   --diff           審 uncommitted 變更        → git diff HEAD
@@ -83,7 +110,7 @@ allowed-tools:
 
 ### Phase 1: 取得審閱內容 + 準備 context
 
-**路徑模式**：讀取目標（目錄則列所有原始碼檔路徑 + 內容摘要）。
+**路徑模式**：讀取目標（目錄則列所有原始碼檔路徑 + 內容摘要）。這份摘要是給主 session 判斷內容類型用的，**不要**把它或目錄內容傳給 Codex leg——Codex 由 `pai-codex-bundle` 以 path 自行組裝（見 Phase 0 的 #45 註）。
 
 **diff 模式**：依 Phase 0 的來源取 diff，**寫到 temp 檔**（大 diff 不塞 inline args —— Workflow 會把 args JSON-stringify；reviewer 用 file-read tool 讀，避開 escape 地獄 + prompt 膨脹）：
 
@@ -162,7 +189,9 @@ esac
    ```
 
    - **`checkpointRun`（路徑模式）**：審閱開始時決定一次，記在這次審閱的工作筆記；以 `resumeFromRunId` 接回時照原 args 傳同一個值。對同一個路徑重新審就換一個新值，否則會接著上一次中斷的席次做。
-   - **path 模式傳 `file`、diff 模式傳 `diffFile`（擇一，不要兩個都傳）**。harness 的 `code` lens 與 Codex 都會用 file-read tool 讀 `diffFile` 並當 diff 審；`--replicas` 帶入時覆蓋預設 1。
+   - **path 模式傳 `file`、diff 模式傳 `diffFile`（擇一，不要兩個都傳）**。harness 的 `code` lens 用 file-read tool 讀 `diffFile` 並當 diff 審；Codex 以 path 直接收 `diffFile`（`--prompt-file`，#37）；`--replicas` 帶入時覆蓋預設 1。
+   - **`file` 可以是目錄**（#45）：Codex leg 一律經 `pai-codex-bundle`（預設取 `codexCallPath` 同目錄；可用 `codexBundlePath` 覆蓋）——檔案逐 byte 直通、目錄組成有上限的 bundle。不需要也不應該自己先把目錄內容讀出來或串成暫存檔。
+   - **遷移（#45）**：`file` 模式現在依賴 `codexCallPath` 同目錄的 `pai-codex-bundle`（目錄還要 `pai-codex-bundle-dir` 與 python3）。從 `${CLAUDE_PLUGIN_ROOT}/bin/` 傳路徑就自動滿足；外部 consumer 若把 `codex-call` 複製到別處，要一起複製這兩支，或傳 `codexBundlePath`。
 
    - `codexEnabled: true` → Codex（gpt-5.x）作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 只看 artifact，結果多一則 INFO `codex: context not sent`。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast = 2.5× credit）。
@@ -386,17 +415,23 @@ Agent:
 # agent 執行四條命令，都由 engine 組好：啟動與輪詢逐值單引號化；輪詢的可變部分只有這是第幾次（<n>）與 run id；
 # 第三條是讀完後的刪除，可變部分只有 run id，DONE 印出的路徑不進任何命令（#76）；
 # 第四條是早停（context 快耗盡）或輪詢到上限時的 --abort '<id>'。
-# 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 直接以 path 當 prompt-file，
-#    bytes 不進命令列、不進 agent context。
+# 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 以 path 交給 pai-codex-bundle（#45）：
+#    檔案 → 原 path 直通當 --prompt-file；目錄 → 組成有上限的 bundle 當 --prompt-file，
+#    codex-call 讀完即刪。bytes 不進命令列、不進 agent context。bundler 自己補 --prompt-file，不要再寫。
+#    diff 模式（$ARTIFACT 是 $DIFF_FILE）也可以照用——單一檔案就是直通。
 #    Backend B 的 Codex 只收到 artifact，收不到 context。Backend A 的 engine 在 contextBlock 不超過
-#    8,000 字元時會把它（標明是資料）連同 artifact 經 stdin 交給 codex-call（#108）；那條命令由 engine
+#    8,000 字元時會把它（標明是資料）連同 artifact 交給 codex-call（#108）；那條命令由 engine
 #    組好，不要在這裡自己仿寫。
-"$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
+"$CLAUDE_PLUGIN_ROOT/bin/pai-codex-bundle" -- "$ARTIFACT" -- \
+  "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
   --model "$CODEX_MODEL" --effort "$CODEX_EFFORT" \
   --service-tier fast --max-time 600 \
-  --instructions "你是嚴謹的審閱者，用繁體中文輸出。" \
-  --prompt-file "$ARTIFACT"
+  --instructions "你是嚴謹的審閱者，用繁體中文輸出。"
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
+#   若輸出含 `PAI-BUNDLE-TRUNCATED: …`（目錄有覆蓋缺口：上限、截斷、未追蹤、非 UTF-8…；
+#   只有政策排除時不印），報告要加一條 INFO「cross-model coverage partial」並附該行——Codex 只看到
+#   部分目錄（`gaps:` 是缺口、`not-sent-by-policy:` 是無害的排除）。這條與
+#   FAILED／TIMEOUT 時的失敗 finding 並存，不互相取代。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。
 
@@ -462,7 +497,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > **注意這不是把注入禁令放寬**：傳 path 當參數安全（bytes 不會變成 shell token），把 content
 > 內插進命令（`echo` / `printf` / heredoc）仍然禁止。這條禁令管的是 agent 自己組的命令與被審的
 > artifact。engine 會把 `contextBlock` 以 `shQuote()` 包成一個單引號字放進它組好的命令（沒有 artifact
-> 時當 PROMPT 引數；有 artifact 時經 `printf` 送進 codex-call 的 stdin，#108），shell 不展開那段文字；
+> 時當 PROMPT 引數；有 artifact 時由 `printf` 經 stdin 送進 codex-call，`file` 則是送進 `pai-codex-bundle`，#108），shell 不展開那段文字；
 > artifact 的內容仍然不進任何命令。
 >
 > **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。

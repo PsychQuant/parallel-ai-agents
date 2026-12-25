@@ -591,7 +591,7 @@ Agent:
 # 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 直接以 path 當 prompt-file，
 #    bytes 不進命令列、不進 agent context。
 #    Backend B 的 Codex 只收到 artifact，收不到 context。Backend A 的 engine 在 contextBlock 不超過
-#    8,000 字元時會把它（標明是資料）連同 artifact 經 stdin 交給 codex-call（#108）；那條命令由 engine
+#    8,000 字元時會把它（標明是資料）連同 artifact 交給 codex-call（#108）；那條命令由 engine
 #    組好，不要在這裡自己仿寫。
 "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
   --model "$CODEX_MODEL" --effort "$CODEX_EFFORT" \
@@ -664,7 +664,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > **注意這不是把注入禁令放寬**：傳 path 當參數安全（bytes 不會變成 shell token），把 content
 > 內插進命令（`echo` / `printf` / heredoc）仍然禁止。這條禁令管的是 agent 自己組的命令與被審的
 > artifact。engine 會把 `contextBlock` 以 `shQuote()` 包成一個單引號字放進它組好的命令（沒有 artifact
-> 時當 PROMPT 引數；有 artifact 時經 `printf` 送進 codex-call 的 stdin，#108），shell 不展開那段文字；
+> 時當 PROMPT 引數；有 artifact 時由 `printf` 經 stdin 送進 codex-call，`file` 則是送進 `pai-codex-bundle`，#108），shell 不展開那段文字；
 > artifact 的內容仍然不進任何命令。
 >
 > **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
