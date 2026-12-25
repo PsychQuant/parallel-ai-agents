@@ -97,7 +97,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       最後一行，此時第 1 行**不**帶）或 `TIMEOUT (exit code N)`；
     - `--poll gave no terminal state (exit code N)`（命令印 `PAI_CODEX_NO_ANSWER`：`--poll` 沒有印任何一行——unknown
       run id、concurrent finalize、lock 不可信、cannot claim；codex-call 契約明定這類**都不值得重試**，prompt 要求
-      不再 poll、不另起 run）；
+      不再 poll、不另起 run；唯一的例外是席次自己抄錯了 run id，換成正確的再問同一次）。隨後那次 `--abort` 非零退出時，
+      回報最後多一行 `--abort: <stdout 或 nothing> (exit code M)`，讀者才知道 worker 可能還在用額度；
     - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
       （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
     - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`

@@ -2443,6 +2443,16 @@ test('#27／#76 提早停止、以及最後一次輪詢仍是 RUNNING，都要�
   }
 })
 
+test('#76 PAI_CODEX_NO_ANSWER 之後的 --abort 停不下 worker 時，失敗 finding 要寫出來；run id 抄錯時用正確的再問，不放棄還在跑的 run', async () => {
+  for (const args of [{}, { checkpoint: false }]) {
+    const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', ...args })
+    const has = (t) => assert.ok(p.includes(t), `prompt 沒有：${t}`)
+    has('If the --abort you ran in step 2 after `PAI_CODEX_NO_ANSWER` exited non-zero, the worker may still be running and spending quota: end the report with one more line, `--abort: <its stdout, or nothing> (exit code M)`, M being its own exit status.')
+    has('after `PAI_CODEX_NO_ANSWER` in step 2 they do when it exited non-zero')
+    has(`— unless its stderr calls the run id invalid or unknown and the \`<id>\` you filled in is not, character for character, the one step 1${args.checkpoint === false ? '' : ' (or step 0)'} printed: then run this same poll again with the right one)`)
+  }
+})
+
 test('#76 文件：兩份 SKILL.md 的 Backend B 輪詢與刪除命令與 engine 產生的相同；prompt、codex-call 的註解、SKILL.md 都不再保證不會無限輪詢', async () => {
   const root = join(__dirname, '..')
   for (const [skill, args] of [
