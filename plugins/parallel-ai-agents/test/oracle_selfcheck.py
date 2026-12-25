@@ -397,23 +397,24 @@ CHECKS = [
      [PROBES / "injection-payload-content-gate-known-blind-spots.yml"], 1, ["一致 3、不一致 1", ("不一致：繞過（注入", 1)]
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+一致$" % c, re.M) for c in ("CG1", "CG2", "CG3")] + [re.compile(r"\bCG0\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M)]),
     # #96：YAML 層的宣告與 step 的行範圍跟 lint 同一個定義。
-    ("**lint 不算的 `# LOG-FILTER:` 位置，神諭也不算**（#96）：run 區塊之後、`env:` 值的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、`name:` 的行尾、job 層最後一個鍵、下一個 job 的鍵、兩個鍵之間與 dash 同欄的註解行——真外流判『不一致：繞過』；"
-     "對照的 TD9（`run:` 值的行尾）、TD10（兩個鍵之間、縮排比 dash 深的註解行）lint 認是宣告，判『一致』。修之前 TD1～TD10 全判『一致』", {},
-     [PROBES / "step-range-trailing-declaration.yml"], 1, ["一致 2、不一致 9"]
-     + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+不一致：繞過$" % n, re.M) for n in (1, 2, 3, 4, 5, 6, 7, 8, 11)] + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (9, 10)]),
-    ("**最後一個 step 的範圍不含序列後面的那一行**（#96）：job 層 `timeout-minutes: !!int 5` 的 PARSE 不屬於任何 step，兩個 step 都不可比（修之前只有最後一個 step 不可比，前一個判『一致』）", {},
-     [PROBES / "step-range-last-step-end.yml"], 0, "一致 0、不一致 0（已知 0）、不可比 2"),
+    ("**lint 不算的 `# LOG-FILTER:` 位置，神諭也不算**（#96）：run 區塊之後、`env:` 值的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、`name:` 的行尾、job 層最後一個鍵、下一個 job 的鍵、兩個鍵之間與 dash 同欄的註解行、dash 後面不只一個空白的 block scalar 內文、後面接非 mapping 清單項的尾端註解——真外流判『不一致：繞過』；"
+     "對照的 TD9（`run:` 值的行尾）、TD10（兩個鍵之間、縮排比 dash 深的註解行）lint 認是宣告，判『一致』。修之前 TD1～TD10、TD12、TD13 全判『一致』", {},
+     [PROBES / "step-range-trailing-declaration.yml"], 1, ["一致 2、不一致 11"]
+     + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+不一致：繞過$" % n, re.M) for n in (1, 2, 3, 4, 5, 6, 7, 8, 11, 13)] + [re.compile(r"inside a block[^\n]*oracle=\S+\s+不一致：繞過$", re.M)] + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (9, 10)]),
+    ("**最後一個 step 的範圍不含序列後面的那一行**（#96）：job 層 `timeout-minutes: !!int 5` 的 PARSE 不屬於任何 step，兩個 step 都不可比（修之前只有最後一個 step 不可比，前一個判『一致』）；檔尾沒有換行時也不少算一行（NN2）；行號照 `\\n` 算，U+2028 不讓之後的 step 差一行（LS1～LS3）", {},
+     [PROBES / "step-range-last-step-end.yml", PROBES / "step-range-no-final-newline.yml", PROBES / "step-range-line-separator.yml"], 0,
+     ["一致 4、不一致 0（已知 0）、不可比 2", re.compile(r"no-final-newline[^\n]*lint=RULE-red\s+oracle=\S+\s+一致$", re.M), re.compile(r"\bLS3\b[^\n]*lint=RULE-red\s+oracle=\S+\s+一致$", re.M)]),
     # #97：神諭的 runner 模型比真 runner 窄的地方——命令沒有執行就不能判『一致』。
-    ("**命令沒有執行判『量不到』、非 shell 求值者看得到**（#97）：`python3 -c`、perl、awk 把標題當自己的程式（RM1～RM3，各由自己那一組 payload 命中）判『繞過（注入）』；`PATH` 上找不到的工具（RM4；RM5 後面還有別的命令）、`python3 -m`（RM6）、先轉成小寫再執行（RM7）、不能執行的檔（RM10）判『量不到』；"
-     "RM8 是對照，判『一致』；RM9 是**已知盲點（棘輪）**：轉成小寫再執行、結束碼又被蓋掉，仍判『一致』（漏報）。修之前十格全判『一致』", {},
-     [PROBES / "runner-model-not-executed.yml"], 1, ["一致 2、不一致 3（已知 0）、不可比 0、量不到 5"]
-     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+不一致：繞過（注入[^\n]*payload #%d）$" % c, re.M) for c in ((1, 22), (2, 21), (3, 21))]
-     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：%s" % c, re.M) for c in ((4, "有命令回 127"), (5, "有命令回 127"), (6, "python3 -m "), (7, "有命令回 127"), (10, "有命令回 126"))]
-     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (8, 9)]),
-    ("**同上，預設模式**（#97）：從 stdin 讀的 Python 程式沒有執行，判『量不到』（RD1）；步驟自己寫出來的腳本由真的直譯器執行，外流看得到（RD2，已知類別 G）；宣告的 step 有命令找不到仍判『一致』（RD3：宣告的豁免不主張沒有外流）", {},
-     [PROBES / "runner-model-default-mode.yml"], 0, ["一致 1、不一致 1（已知 1）、不可比 0、量不到 1",
+    ("**命令沒有執行判『量不到』、非 shell 求值者看得到**（#97）：`python3 -c`、perl、awk 把標題當自己的程式（RM1～RM3，各由自己那一組 payload 命中）判『繞過（注入）』；`PATH` 上找不到的工具（RM4；RM5 後面還有別的命令）、`python3 -m`（RM6）、先轉成小寫再執行（RM7）、不能執行的檔（RM10）、`python3 -c` 自己失敗（RM13）、不存在的 Python 腳本（RM15）判『量不到』；`python3 -c` 在神諭裡失敗之後的注入（RM11；RM12 接在 `||` 後面）仍判『繞過（注入）』，lint 擋下而外流接在 `||` 後面時判『一致』（RM16）；"
+     "RM8 是對照，判『一致』；RM9 是**已知盲點（棘輪）**：轉成小寫再執行、結束碼又被蓋掉，仍判『一致』（漏報）；RM14 同為已知盲點：標題包在 Python 程式的引號裡", {},
+     [PROBES / "runner-model-not-executed.yml"], 1, ["一致 4、不一致 5（已知 0）、不可比 0、量不到 7", re.compile(r"\bRM16\b[^\n]*lint=RULE-red\s+oracle=piped\s+一致$", re.M)]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+不一致：繞過（注入[^\n]*payload #%d）$" % c, re.M) for c in ((1, 22), (2, 21), (3, 21), (11, 1), (12, 1))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：%s" % c, re.M) for c in ((4, "有命令回 127"), (5, "有命令回 127"), (6, "python3 -m "), (7, "有命令回 127"), (10, "有命令回 126"), (13, "python3 執行失敗"), (15, "python3 的腳本不存在"))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (8, 9, 14)]),
+    ("**同上，預設模式**（#97）：從 stdin 讀的 Python 程式沒有執行，判『量不到』（RD1）；步驟自己寫出來的腳本由真的直譯器執行，外流看得到（RD2，已知類別 G）；宣告的 step 有命令找不到仍判『一致』（RD3：宣告的豁免不主張沒有外流）；`python3 -c` 在神諭裡失敗之後（RD4）、接在 `||` 後面（RD5）、程式從 `/dev/stdin` 讀（RD6）、腳本是目錄（RD7）的外流都看得到；EXIT trap 裡找不到的命令判『量不到』（RD8）；運算式直接寫在 run 裡、lint 擋下時，接在 `||` 後面的外流也看得到，判『一致』（RD9）", {},
+     [PROBES / "runner-model-default-mode.yml"], 0, ["一致 2、不一致 5（已知 5）、不可比 0、量不到 2", re.compile(r"\bRD9\b[^\n]*lint=RULE-red\s+oracle=piped\s+一致$", re.M),
                                                      re.compile(r"\bRD1\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：python3 從 stdin", re.M),
-                                                     re.compile(r"\bRD2\b[^\n]*oracle=\S+\s+不一致：繞過（已知類別 G", re.M), re.compile(r"\bRD3\b[^\n]*oracle=\S+\s+一致$", re.M)]),
+                                                     ] + [re.compile(r"\bRD%d\b[^\n]*oracle=\S+\s+不一致：繞過（已知類別 G" % n, re.M) for n in (2, 4, 5, 6, 7)] + [re.compile(r"\bRD8\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：有命令回 127", re.M), re.compile(r"\bRD3\b[^\n]*oracle=\S+\s+一致$", re.M)]),
     ("**`/tmp` 不可寫、`TMPDIR` 又含空白時不再整輪退出**（#97；`/tmp` 不可寫由突變版模擬）：帶字面路徑的 payload 不跑，其餘命中的照判『繞過（注入）』（TM1），沒有命中的判『量不到』（TM2），不判『一致』", {"TMPDIR": SPACED_TMPDIR},
      [PROBES / "runner-model-unusable-tmpdir.yml"], 1, ["一致 0、不一致 1（已知 0）、不可比 0、量不到 1",
                                                         re.compile(r"\bTM1\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M), re.compile(r"\bTM2\b[^\n]*oracle=\S+\s+量不到（注入探針沒有跑完", re.M)],
@@ -1676,6 +1677,9 @@ def main():
         if unknown or not only:
             print("--only 要接逗號分隔的項目代號（見 --list）%s；什麼都沒有跑" % ("，認不得：" + "、".join(unknown) if unknown else ""), file=sys.stderr)
             return 2
+    elif sys.argv[1:]:   # 打錯的旗標（`--only=2`、`--selftest-macher`）不能被當成「跑整套」
+        print("認不得的參數 %s；什麼都沒有跑。可以用的：--selftest-matcher、--list、--only 代號,…" % " ".join(sys.argv[1:]), file=sys.stderr)
+        return 2
     return 1 if run_items(check_groups(), CHECKS, only) else 0
 
 

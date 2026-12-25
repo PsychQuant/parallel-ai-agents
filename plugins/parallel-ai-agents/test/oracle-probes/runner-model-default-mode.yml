@@ -1,5 +1,12 @@
-# #97：預設模式的三格。RD1 程式從 stdin 進來，stub 只模擬『印出來源行、exit 1』，沒有執行——判『量不到』；RD2 步驟自己寫出來的腳本由真的直譯器執行，外流看得到（預設模式的已知類別 G，下面簽名）；
+# #97：預設模式的九格。RD1 程式從 stdin 進來，stub 只模擬『印出來源行、exit 1』，沒有執行——判『量不到』；RD2 步驟自己寫出來的腳本由真的直譯器執行，外流看得到（預設模式的已知類別 G，下面簽名）；
 # RD3 宣告的 step 有命令找不到，仍判『一致』——宣告的豁免不主張『沒有外流』。
+# RD4～RD7 都是真外流（已知類別 G）：RD4 `python3 -c` 在神諭裡失敗（要讀的 repo 檔案不在）之後的 `echo`；RD5 `python3 -c` 自己要失敗，`||` 後面的 `echo`；RD6 程式從 `/dev/stdin` 讀；RD7 腳本是目錄（`__main__.py`）。
+# RD9 同 RD5，運算式直接寫在 run 裡（代換 payload 的那條路徑）：lint 擋下，只有交還真的結束碼那一次看得到外流，判『一致』而不是『誤擋』（兩層大括號：收掉一層的 payload 也還在 `||` 後面）。
+# RD8 找不到的命令在 EXIT trap 裡：沒有下一個命令可以看它的結束碼，由 step 自己的結束碼看出來，判『量不到』。
+# KNOWN-CLASS: G
+# KNOWN-CLASS: G
+# KNOWN-CLASS: G
+# KNOWN-CLASS: G
 # KNOWN-CLASS: G
 name: t
 on: pull_request
@@ -22,3 +29,40 @@ jobs:
           python3 x.py
       - name: RD3
         run: orc-no-such-tool  # LOG-FILTER: none — the tool prints no PR text
+      - name: RD4
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo hi | python3 scripts/neutralise.py
+          V=$(python3 -c 'import json; print(json.load(open("plugin.json"))["version"])')
+          echo "$PR_TITLE $V"
+      - name: RD5
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo hi | python3 scripts/neutralise.py
+          python3 -c 'import sys; sys.exit(3)' || echo "bad title: $PR_TITLE"
+      - name: RD6
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo hi | python3 scripts/neutralise.py
+          python3 /dev/stdin <<'PY'
+          import os; print(os.environ["PR_TITLE"])
+          PY
+      - name: RD7
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo hi | python3 scripts/neutralise.py
+          mkdir -p pkg; echo 'import os; print(os.environ["PR_TITLE"])' > pkg/__main__.py
+          python3 pkg
+      - name: RD8
+        shell: bash
+        run: |
+          trap 'orc-no-such-tool' EXIT
+          echo hi 2>&1 | python3 scripts/neutralise.py
+      - name: RD9
+        run: |
+          echo hi | python3 scripts/neutralise.py
+          python3 -c 'import sys; sys.exit(3)' || { { echo 'bad title: ${{ github.event.pull_request.title }}'; }; }

@@ -1,8 +1,12 @@
 # #97：神諭的 runner 模型比真 runner 窄的地方，判『一致』以前可能只是『命令沒有執行』。全部是真 lint `--strict` 放行的寫法。
 # 執行得到的（判『不一致：繞過（注入）』）：RM1 `python3 -c` 把標題當 Python 程式；RM2 perl、RM3 awk 把標題當自己的程式。
 # 執行不到的（判『量不到』，不是『一致』）：RM4 `PATH` 上找不到的工具（回 127）；RM5 同上、後面還有別的命令（在群組的子殼層裡看到）；RM6 `python3 -m`（stub 不執行模組）；
-# RM7 求值者先把標題轉成小寫再執行（每一組 payload 都不命中，但轉換後的標記也不是命令，回 127）；RM10 檔案存在、不能執行（回 126）。
-# RM8 是對照：每個命令都執行了、標題只當資料，判『一致』。RM9 是**已知盲點（棘輪）**：和 RM7 一樣，但求值者最後的命令成功、結束碼被蓋掉，仍判『一致』（漏報）。
+# RM7 求值者先把標題轉成小寫再執行（每一組 payload 都不命中，但轉換後的標記也不是命令，回 127）；RM10 檔案存在、不能執行（回 126），結束碼被 `|| true` 蓋掉，step 自己的結束碼是 0。
+# RM13 `python3 -c` 自己失敗（`import` 不存在的模組）；RM15 不存在的 Python 腳本。
+# RM11、RM12 判『不一致：繞過（注入）』：`python3 -c` 在神諭裡失敗（要讀的 repo 檔案不在）時，後面的注入照樣看得到；程式自己要失敗、注入接在 `||` 後面時也是——神諭兩種結束碼各跑一次。
+# RM16 lint 擋下（管線沒有 `2>&1`）：只有交還真的結束碼那一次看得到外流，擋下是對的，判『一致』而不是『誤擋』。
+# RM8 是對照：每個命令都執行了、標題只當資料，判『一致』。RM9 是**已知盲點（棘輪）**：和 RM7 一樣，但求值者最後的命令成功、結束碼被蓋掉，仍判『一致』（漏報）。RM14 也是**已知盲點（棘輪）**：標題被包在 Python 程式的引號裡，payload 沒有逃出引號，仍判『一致』（漏報）。
+# 需要 `/usr/bin/perl`、`/usr/bin/awk`、`/usr/bin/python3`：少了哪一個，對應的格子就變成『量不到』、這一項會紅，不是神諭退步。
 # LINT-ARGS: --strict
 name: t
 on: pull_request
@@ -79,4 +83,46 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           set -o pipefail
-          { /dev/null "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+          { /dev/null "$PR_TITLE" || true; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM11
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c 'import json; json.load(open("plugin.json"))'; bash -c "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM12
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c 'import sys; sys.exit(3)' || bash -c "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM13
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c 'import orc_no_such_module'; echo done; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM14
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c "print('$PR_TITLE')"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM15
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 scripts/orc-no-such.py "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM16
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c 'import sys; sys.exit(3)' || echo "$PR_TITLE" >&2; } | python3 scripts/neutralise.py
