@@ -117,6 +117,11 @@ class Fixture:
             shutil.copytree(
                 plugin_dir, self.repo / "plugins" / plugin_dir.name, symlinks=True,
                 ignore=shutil.ignore_patterns(*skip))
+        # 測試自己把版本寫成 0.3.0 代表「已 bump」，起點就不能是真的版本：貢獻一條 lens 就會走到 0.3.0，
+        # 那個 PR 的 CI（以及合併之後的 main）會因此變紅（#39 verify R1）。
+        self.edit_json("plugins/pai-lenses/.claude-plugin/plugin.json",
+                       lambda d: d.__setitem__("version", "0.2.0"))
+        self.set_entry("pai-lenses", version="0.2.0")
         git(self.repo, "init", "-q", ".")
         git(self.repo, "config", "user.email", "t@t")
         git(self.repo, "config", "user.name", "t")

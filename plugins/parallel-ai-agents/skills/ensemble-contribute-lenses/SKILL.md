@@ -4,7 +4,7 @@ description: |
   把本機 user 層（~/.claude/pai-lenses/<profile>.csv）的 lens 備成公共 lens pack（pai-lenses）的一條驗證過的分支。
   在全新的臨時 clone 裡改 CSV、bump 版本、跑檢查；不推送、不 fork，最後給出推送與開 PR 的兩行指令。只收既有 profile。
   Use when: 自己寫的 lens 想貢獻回上游（「把這條 lens 送回去」「contribute lens」）。
-argument-hint: "<profile> <key>... [--override-reason KEY=理由]"
+argument-hint: "<profile> <key>... [--override-reason 'KEY=理由']"
 allowed-tools:
   - Read
   - Edit
@@ -20,15 +20,17 @@ allowed-tools:
 
 ## 1. 選 lens
 
-使用者沒講 profile 或 key 時，先看本機有什麼（一個 profile 一個檔，檔名就是 profile），用 `AskUserQuestion` 問要送哪幾條。一次只收一個 profile；不同 profile 分開跑。
+使用者沒講 profile 或 key 時，先看本機有什麼（一個 profile 一個檔，檔名就是 profile），用 `AskUserQuestion` 問要送哪幾條。一次只收一個 profile；不同 profile 分開跑，而且前一條合併之後，再備下一條：同時開著兩條會寫同一個版本號，後合併的那條要重備。
 
-提醒使用者：`focus` 全文與 commit 的作者（git 的 `user.name`／`user.email`）會公開。內容提到私人專案、人名、本機路徑的，先請他改本機那一列。
+提醒使用者：`focus` 全文與 commit 的作者（git 的 `user.name`／`user.email`）會公開。備好之後輸出會寫出作者是誰，給使用者確認；沒設定 email 時工具會停下，不會用帳號與主機名湊一個。內容提到私人專案、人名、本機路徑的，先請他改本機那一列。
 
 ## 2. 執行
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-contribute-lenses" <profile> <key>... [--override-reason KEY=理由]...
+python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-contribute-lenses" <profile> <key>... [--override-reason 'KEY=理由']...
 ```
+
+`KEY=理由` 一律整段用單引號包住：理由裡的反引號、`$` 與空白才不會被 shell 解讀。理由裡有單引號時寫成 `'\''`。
 
 | 退出碼 | 意思 | 你要做的 |
 |---|---|---|

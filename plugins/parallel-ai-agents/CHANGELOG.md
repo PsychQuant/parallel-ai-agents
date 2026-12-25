@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`/ensemble-contribute-lenses`（`bin/pai-contribute-lenses`）**：把 `~/.claude/pai-lenses/<profile>.csv` 裡選的 lens 備成公共 lens pack（`pai-lenses`）的一條驗證過的分支。每次都在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑 `validate.py`，全部通過才印出推送與開 PR 的兩行指令；**不推送、不 fork、不呼叫 `gh`**，不碰使用者的工作樹或既有的 clone，任何一步沒過就刪掉臨時目錄。只收既有 profile，新 profile 仍照 `references/lens-layers.md` 手動做。上游已有同名、內容不同的 lens 時要給 `--override-reason KEY=理由`；`override` 欄依上游決定，不照抄本機那一欄。測試用本機 bare repo 當上游走完整條路徑，`[39-NN]` 對應 #39 那 29 個 HIGH。需要 `python3`、`git`、`node`，而且上游的預設分支要已經有 `plugins/pai-lenses`（#39）
+- **`/ensemble-contribute-lenses`（`bin/pai-contribute-lenses`）**：把 `~/.claude/pai-lenses/<profile>.csv` 裡選的 lens 備成公共 lens pack（`pai-lenses`）的一條驗證過的分支。每次都在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑 `validate.py`，全部通過才印出推送與開 PR 的兩行指令；**不推送、不 fork、不呼叫 `gh`**，不碰使用者的工作樹或既有的 clone，任何一步沒過就刪掉臨時目錄。只收既有 profile，新 profile 仍照 `references/lens-layers.md` 手動做。上游已有同名、內容不同的 lens 時要給 `--override-reason 'KEY=理由'`；`override` 欄依上游決定，不照抄本機那一欄。focus 沒用雙引號包住而被逗號截斷、或含看不見的字元時停下，不送出殘缺的 lens；輸出寫明會公開的 commit 作者，git 沒設定 email 時停下。測試用本機 bare repo 當上游走完整條路徑，`[39-NN]` 對應 #39 那 29 個 HIGH。需要 `python3`、`git`、`node`，而且上游的預設分支要已經有 `plugins/pai-lenses`（#39）
 
 ## [2.25.0] - 2026-10-08
 
