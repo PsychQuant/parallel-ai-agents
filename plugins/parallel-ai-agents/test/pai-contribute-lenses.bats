@@ -257,14 +257,14 @@ upstream_edit() {
 }
 
 @test "取代 pack 裡既有的一條：原地換掉、不加第二列、override 欄維持空白；沒給理由 → exit 3" {
-  upstream_edit "printf 'mid,上游的,,\\ntail,尾,,\\n' >> $PACK"
+  upstream_edit "printf 'mid,上游的,,\\n\"tail\",尾,,\\n' >> $PACK"
   printf 'key,focus,needsSrt,override\nmid,我的,,true\n' > "$MINE/code.csv"
   contribute code mid
   [ "$status" -eq 3 ]
   contribute code mid --override-reason mid=更完整
   [ "$status" -eq 0 ]
   tail -2 "$(clone)/$PACK" | head -1 | grep -qx 'mid,我的,,'
-  [ "$(tail -1 "$(clone)/$PACK")" = 'tail,尾,,' ]
+  [ "$(tail -1 "$(clone)/$PACK")" = '"tail",尾,,' ]      # 不必要的引號也照留：別的列是原文，不是重寫
 }
 
 @test "給了理由但其實是新增 → 說理由沒用到，PR 描述不寫取代" {
