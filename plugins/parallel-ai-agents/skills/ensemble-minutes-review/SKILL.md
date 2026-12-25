@@ -94,7 +94,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
    （built-in 四條不受影響，不值得陪葬），並在 Phase 3 的 provenance 行改印
    `Lens 來源：built-in <n> 條 · ⚠️ lens collector 失敗（exit <rc>：<stderr 第一行>），層 ②③ 未載入`。
    這與 collector 對單一層損壞的處理（`corrupt` → 警告、略過該層、繼續）同一原則：缺席靜默、損壞出聲。
-   各層自己的損壞（`empty` / `corrupt` / `unversioned`）collector 仍是 exit 0，走 `warnings`，不走這條。
+   各層自己的損壞（`empty` / `corrupt` / `unversioned` / `ambiguous`）collector 仍是 exit 0，走 `warnings`，不走這條。
 
    > ⚠️ **層 ②③ 的 lens 會讀到本 skill 的全部輸入** —— 會議錄音逐字稿、佐證文件，以及 contextBlock
    > 裡「哪些內容是刻意不記錄的」這類敏感說明。lens 的 `focus` 逐字成為 reviewer 的角色級指令、
@@ -172,7 +172,7 @@ lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集�
 | 欄位 | 從哪裡來 |
 |---|---|
 | built-in `<n>` | `stats.lensProvenance` 中 `origin === "builtin"` 的條數 |
-| pack `<version>` | collector `layers` 中 `name === "pack"` 那筆的 `version`；其 `status` 為 `absent` 時整段省略，其他非 `ok` 狀態印 `pack（<status>）`（原因在 `warnings`）|
+| pack `<version>` | collector `layers` 中 `name === "pack"` 那筆的 `version`；`version` 為 `null` 且 `status` 為 `absent`（沒裝）時整段省略，其他非 `ok` 狀態照 lens-layers.md §5「provenance 行的 pack 段」的表（例如 `pack 0.2.0（absent）`、`pack ambiguous（略過）`；原因在 `warnings`）|
 | `+<a>` / `⊕<b>` / `✂`（pack）、`+<c>` / `⊕<d>` / `✂`（user）| harness 不知道 pack 與 user 之分 —— 兩者在 `stats.lensProvenance` 裡都是 `origin === "custom"`。**依順序配對**：第 i 筆 `origin === "custom"` 的條目對應 collector `lenses[i]`，取後者的 `_layer`；再依該條目計：`ignored` 不計入（另列，見下）；其餘 key 不在 `stats.reviewers[].lens` 裡 → `✂`；否則 `added` → `+`、`overridden` → `⊕` |
 | 被覆蓋者 | `action === "overridden"` 的條目：`<key>←<該條的 _layer>` |
 
