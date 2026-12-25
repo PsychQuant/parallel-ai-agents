@@ -4159,7 +4159,7 @@ test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、
     ['dotted domain', 'x' + AT + rep('a.')], ['dotted local', rep('a.') + AT], ['a@a. repeats', rep('a@a.')], ['org- repeats', rep('org-')],
     ['user- long', 'user-' + 'a'.repeat(N)], ['"account_id":" repeats', rep('"account_id":"')], ['email= repeats', rep('email=')],
     ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)],
-    ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'],
+    ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'], ['clipped: org- repeats', rep('org-') + U(0x2026)],
     ['credentials: then keys on the next lines', rep('token:\n"token"')]]
   })
 })
