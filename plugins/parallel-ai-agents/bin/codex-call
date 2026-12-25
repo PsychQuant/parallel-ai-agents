@@ -589,6 +589,8 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             // has yet observed how the backend actually tears down. Tracked in #100,
             // where the trace comes first and the policy second. #25 only fixes the
             // missing extraction path, which has a reproducible payload.
+            // #52: a failed response that was billed may say so where a completed one does.
+            if let u = (json["response"] as? [String: Any])?["usage"] as? [String: Any] { usage = u }
             streamError = NSError(domain: "codex-call", code: -1,
                                    userInfo: [NSLocalizedDescriptionKey: extractErrorMessage(json)])
         default:
@@ -839,9 +841,19 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
         throw NSError(domain: "codex-call", code: 408,
                       userInfo: [NSLocalizedDescriptionKey: "Hard timeout after \(maxTime)s"])
     }
-    if let err = collector.streamError { throw err }
+    if let err = collector.streamError {
+        logFailedReplyCost(collector, serviceTier: serviceTier, runDir: runDir)
+        throw err
+    }
     try finalizeOutput(collector, outputFile: outputFile, structured: jsonSchema != nil,
                        serviceTier: serviceTier, runDir: runDir)
+}
+
+// #52: a stream that failed after its usage had arrived was still paid for, so the cost is reported
+// before the error. Without usage nothing is printed: that is what a failed stream always did.
+func logFailedReplyCost(_ c: StreamCollector, serviceTier: String, runDir: String? = nil) {
+    guard c.usage != nil else { return }
+    logReplySummary(usage: c.usage, served: c.servedTier, requestedTier: serviceTier, runDir: runDir)
 }
 
 // What happens after the stream ends, shared by a live call and `--_selftest-stream` (#92).
@@ -1202,7 +1214,8 @@ func terminalFromStatus(_ done: String, meta: [String: Any]?) -> Terminal {
 }
 
 /// Record (property 2) → clean → print, in that order. Only reached with the claim held.
-func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -> Never {
+/// `killedNow`: this call stopped the worker (the wall clock of `spentLine` then ends now).
+func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal, killedNow: Bool = false) -> Never {
     if !t.isDone {   // R4-X2: surface the worker's own diagnostic before the run is gone
         let tail = tailOfFile(done + "/worker.log", maxLines: 12, maxBytes: 1200)   // R4-S6 + Codex #14
         if !tail.isEmpty { log("worker.log tail:\n" + tail) }
@@ -1211,6 +1224,8 @@ func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -
     let usageLine = t.isDone ? usageLineFromWorkerLog(done) : nil
     // #111: read again — `meta` was read when this poll started, before the worker recorded the served tier.
     let tierLine = t.isDone ? tierLineFromMeta(readMeta(done)) : nil
+    // #52: no result, but the run was paid for — same reason for reading it here.
+    let spent = t.isDone ? nil : spentLine(done, meta: meta, killedNow: killedNow)
     switch markReported(done, line: t.line) {
     case .alreadyReported:
         _ = removeRun(done)   // a leftover of an interrupted cleanup; we hold the claim, so removing it is ours to do
@@ -1225,6 +1240,7 @@ func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -
     }
     if let u = usageLine { log(u) }
     if let l = tierLine { log(l) }
+    if let c = spent { log(c) }   // last on stderr, right before the token
     print(t.line); exit(t.code)
 }
 
@@ -1291,20 +1307,42 @@ func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     return clampToBudget(stripInvisibleUnicode(sanitizeBackendText(joined)), maxBytes: maxBytes, maxLines: maxLines)
 }
 
-/// #112: the worker's own `usage …` line, for --poll to repeat when it reports DONE. Only a line of
-/// exactly the shape usageSummary() prints is repeated — worker.log also carries backend text, and
-/// nothing else from it belongs on a successful poll's stderr.
+/// #112: the worker's own `usage …` line, for --poll to repeat when it reports DONE and for spentLine
+/// (#52). Only a line of exactly the shape usageSummary() prints is repeated — worker.log also carries
+/// backend text, and nothing else from it belongs on a successful poll's stderr. Backend and model text
+/// starts at the `worker finished:` line (a failure's message, possibly several lines), so the search
+/// stops there: a usage line quoted in a failure message is not the worker's.
 func usageLineFromWorkerLog(_ dir: String) -> String? {
     let tail = tailOfFile(dir + "/worker.log", maxLines: 12, maxBytes: 1200)
     let prefix = "[codex-call] "
-    for line in tail.split(separator: "\n").reversed() {
+    for line in tail.split(separator: "\n") {
         guard line.hasPrefix(prefix) else { continue }
         let rest = String(line.dropFirst(prefix.count))
+        if rest.hasPrefix("worker finished: ") { break }
         if rest == "usage unknown" { return rest }
         if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}$",
                       options: .regularExpression) != nil { return rest }
     }
     return nil
+}
+
+/// #52: what is known of the cost of a run that ends without a delivered result (FAILED, TIMEOUT, ABORTED,
+/// swept by the GC): the wall clock from `started_at` to the end, the model and effort asked for, and the
+/// token usage if the worker logged one (it arrives with the reply's last event, so a run stopped before
+/// that has none). The run ended when the worker wrote `status`; without a status it ended now if this
+/// call killed the worker, and otherwise nobody knows. Call it before `status` is renamed.
+/// Checked arithmetic: meta.json can hold any Int (contract §6 (5)), and --abort must not trap on it.
+func spentLine(_ dir: String, meta: [String: Any]?, killedNow: Bool) -> String {
+    let finished = (try? FileManager.default.attributesOfItem(atPath: dir + "/status"))?[.modificationDate] as? Date
+    var wall = "unknown"
+    if let end = finished ?? (killedNow ? Date() : nil),
+       let ended = Int(exactly: end.timeIntervalSince1970.rounded(.down)), let started = meta?["started_at"] as? Int {
+        let (seconds, overflow) = ended.subtractingReportingOverflow(started)
+        if !overflow && seconds >= 0 { wall = "\(seconds)s" }
+    }
+    func shown(_ value: Any?) -> String { value is String ? errorFieldToken(value) : "unknown" }
+    return "spent wall_clock=\(wall) model=\(shown(meta?["model"])) effort=\(shown(meta?["effort"])) "
+        + (usageLineFromWorkerLog(dir) ?? "usage unknown")
 }
 
 /// #111: the tier line for --poll to print when it reports DONE; nil when the run asked for no tier.
@@ -1399,13 +1437,13 @@ func runWorker(id: String) -> Never {
         }
         var remaining = UInt32(max(0, s))
         while remaining > 0 { remaining = sleep(remaining) }   // EINTR: sleep the rest back, until the deadline
-        if meta["selftest_fail"] as? Bool == true { finish("9 selftest failure") }
         if meta["selftest_usage"] as? Bool == true {   // #112 hook: a usage line for --poll to repeat; #111: and a served tier
             logReplySummary(usage: ["input_tokens": 11, "output_tokens": 13,
                                     "input_tokens_details": ["cached_tokens": 5],
                                     "output_tokens_details": ["reasoning_tokens": 7]],
                             served: "priority", requestedTier: meta["service_tier"] as? String ?? "", runDir: dir)
         }
+        if meta["selftest_fail"] as? Bool == true { finish("9 selftest failure") }
         do { try writeText("SELFTEST\n", to: output) } catch { finish("1 cannot write output") }
         finish("0")
     }
@@ -1485,7 +1523,7 @@ func doPoll(id: String, wait: Int = 0) -> Never {
         if FileManager.default.fileExists(atPath: done + "/status") {
             finalize(done, id: id, meta: meta, terminalFromStatus(done, meta: meta))
         }
-        finalize(done, id: id, meta: meta, Terminal(line: "TIMEOUT", code: 3, isDone: false))
+        finalize(done, id: id, meta: meta, Terminal(line: "TIMEOUT", code: 3, isDone: false), killedNow: true)
     case .unlocked:
         break
     }
@@ -1545,6 +1583,7 @@ func doAbort(id: String) -> Never {
         log("abort: worker did not release the lock (or the lock cannot be inspected) — run left in place at \(dir)")
         print("FAILED worker did not terminate"); exit(2)
     }
+    let spent = spentLine(dir, meta: meta, killedNow: holderBefore)   // #52: before `status` is renamed
     switch markReported(dir, line: "ABORTED") {
     case .alreadyReported:
         _ = removeRun(dir)
@@ -1554,6 +1593,7 @@ func doAbort(id: String) -> Never {
     case .marked: break
     }
     removeDefaultOutput(meta, id: id)   // R3-H8
+    log(spent)
     // R3-M5 (requirements): a run dir we could not remove is not "aborted" — say so.
     guard removeRun(dir) else {
         // L-R5-7: nothing left to clean is success, not a cleanup failure.
@@ -1683,7 +1723,7 @@ func gcStaleRuns(olderThan: TimeInterval = GC_AGE_SECONDS) {
                 // Round 10 S9-3: after Stage B a finished-but-unreported run is most often one that
                 // simply was never polled; "its claimer died first" was round 8's story, told about
                 // a state that no longer distinguishes the two. Say what is known, no more.
-                log("gc: run \(stem) finished but was never reported (never polled, or its finalizer died before `reported` landed — indistinguishable) — sweeping it")
+                log("gc: run \(stem) finished but was never reported (never polled, or its finalizer died before `reported` landed — indistinguishable) — sweeping it; " + spentLine(path, meta: readMeta(path), killedNow: false))
             }
         }
         _ = removeRun(path)
@@ -2176,7 +2216,10 @@ if let capture = a.selftestStream {
         }
     }
     let collector = replay(cuts)
-    if let err = collector.streamError { die(err.localizedDescription) }
+    if let err = collector.streamError {
+        logFailedReplyCost(collector, serviceTier: a.serviceTier)
+        die(err.localizedDescription)
+    }
     do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil, serviceTier: a.serviceTier) }
     catch { die(error.localizedDescription) }
     exit(0)
