@@ -32,6 +32,7 @@
 #   * git 以 argv 執行（不經 shell）、帶 -c core.fsmonitor=false、拿掉環境裡的 GIT_* 變數。
 #     repo 的設定能讓 git ls-files 執行別的程式的有兩處：core.fsmonitor，以及 partial clone 缺物件時的
 #     git fetch（uploadpack 之類）。後者以 GIT_NO_LAZY_FETCH 與 GIT_ALLOW_PROTOCOL='' 關掉。兩處都有測試。
+#   * git index 可以手工造出 ../x 或絕對路徑：只記名字，不讀那個檔。
 #   * python3 -I：被審目錄與工作目錄裡的 json.py 之類不會被載入。
 #   * 檔案以 O_NOFOLLOW、O_NONBLOCK 開啟，分塊讀取：FIFO 不會卡住，大檔不會整個讀進記憶體。
 #     沒有大小上限，目錄很大時就讀得久。
@@ -176,6 +177,9 @@ def hash_directory(h, root, excluded):
         return True
 
     for rel in names:
+        if rel.startswith(b"/") or b".." in rel.split(b"/"):
+            entries[rel] = b"outside"
+            continue
         entries[rel] = record(os.path.join(root, rel)) if reachable(rel) else b"absent"
     for rel in subdirs:
         entries[rel] = record(os.path.join(root, rel))

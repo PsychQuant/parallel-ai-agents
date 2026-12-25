@@ -5,7 +5,7 @@
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -476,6 +476,25 @@ test('每一次呼叫 git 都帶 GIT_NO_LAZY_FETCH=1 與空的 GIT_ALLOW_PROTOCO
   assert.ok(log.length >= 2, '替身 git 沒有被呼叫')
   assert.deepEqual([...new Set(log)], ['NO_LAZY_FETCH=1 ALLOW_PROTOCOL='])
   for (const x of [d, stub]) rmSync(x, { recursive: true, force: true })
+})
+
+test('git index 裡手工造的 ../ 與絕對路徑只記名字，不讀目錄外的檔（#45）', () => {
+  const d = plainDir()
+  const outside = join(d, '..', `outside-${process.pid}.txt`)
+  writeFileSync(outside, 'one\n')
+  for (const name of [`../${basename(outside)}`, `sub/../../${basename(outside)}`, resolve(outside)]) {
+    const { stub, opts } = withFakeGit(['a.txt', name])
+    const before = run([d], opts)
+    assert.equal(before.status, 0, before.stderr)
+    writeFileSync(outside, 'two\n')
+    assert.equal(run([d], opts).stdout, before.stdout, `讀了目錄外的檔：${name}`)
+    writeFileSync(outside, 'one\n')
+    writeFileSync(join(stub, 'list'), 'a.txt\0')
+    assert.notEqual(run([d], opts).stdout, before.stdout, `index 多了這個路徑，指紋卻沒變：${name}`)
+    rmSync(stub, { recursive: true, force: true })
+  }
+  rmSync(outside, { force: true })
+  rmSync(d, { recursive: true, force: true })
 })
 
 test('不可信的目錄：diff 與 filter 類的設定也不會被執行', () => {
