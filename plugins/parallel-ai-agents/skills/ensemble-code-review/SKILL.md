@@ -152,7 +152,7 @@ esac
 先選 backend：
 
 - **`Workflow` tool 可用（預設、推薦）** → Backend A（workflow）。可大量 agent fan-out，Codex 是 barrier 內一個成員。
-- **`Workflow` tool 不存在**（舊版 Claude Code）→ fallback 到 Backend B（legacy TeamCreate + Codex Bash，下方 2a/2b）。
+- **workflow backend 不可用**（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）→ fallback 到 Backend B（legacy TeamCreate + Codex Bash，下方 2a/2b），不要停在這裡，並在報告裡寫出錯誤訊息。先讀 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)，照它的做法改走。**不算不可用、不得改走的**：被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒，處置也在那份文件。
 
 兩個 backend 產出**相同的 findings 形狀**，Phase 4 報表完全一致。
 
@@ -165,11 +165,11 @@ esac
 > - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <來源>`。路徑模式：hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR"` 的輸出，`inputs:` 寫那個路徑。diff 模式：hash 是同一個工具對 `"$DIFF_FILE"` 的輸出，`inputs:` 寫 `pai-build-diff -C <repo 的絕對路徑> <mode> <ref 或 N>`；重算時以這些參數把 diff 建到新的 `mktemp` 暫存檔（權限也算在 hash 裡）、算它的 hash、刪掉它（`pai-build-diff` 的 exit 3 表示現在沒有變更，算不同）；`$DIFF_FILE` 已經刪掉時不能接回。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
-1. 解析 harness 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js`。
+1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。
 2. **解析 codex 治理**（#23，codexEnabled=true 必經）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex（diff 模式先刪 `$DIFF_FILE`）。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
 3. 解析 wrapper 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/bin/codex-call`（**用絕對路徑**，不賭 workflow agent shell 的 PATH —— install-time PATH 注入是 version-pinned、可能 stale/不存在）。
 4. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" code` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"code"`，不可改成 `"custom"`** —— 理由（`profile.title` 無 args 覆寫路徑）在該文件。
-5. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `scriptPath`（harness 絕對路徑）+ `args`：
+5. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
 
    ```json
    {
@@ -195,7 +195,8 @@ esac
 
    - `codexEnabled: true` → Codex 作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 收不到它，結果多一則 INFO `codex: context not sent`；更長的內容寫成檔案、以 `contextFile` 給路徑，沒有長度上限（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast 的 credit 消耗較高）。
-6. Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
+6. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+7. run 完成後，Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
 
 > 跨模型獨立性由 harness 保證：codexPrompt **不**提及 Claude reviewers、**不**餵 Codex 他們的 findings；DA 則**會**讀 Claude reviewers 的完稿 findings（兩者 prompt builder 分開）。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
@@ -207,7 +208,7 @@ esac
 
 > **diff 模式時**（不只換路徑字串）：① 把下方 prompt 的 `審閱範圍：{FILE_OR_DIR}` 換成 `審閱範圍（diff）：$DIFF_FILE`；② **在每個 reviewer prompt 開頭加一句框架引導**：「以下是一份 diff，只審變更行、評估**變更的影響面與回歸風險**；需要時自行 Read 周邊原始碼補 context」——否則 teammate 會用『審整棵原始碼樹』的 mental model 看 diff（如 architecture 的『檔案組織/死碼』對著一份 diff 語意走樣）；③ TeamCreate 的 `description` 不要塞 temp 檔路徑，用「diff review」之類描述。devil's-advocate 走 SendMessage 不受影響。
 
-**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**
+**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
 **CRITICAL: Teammates 必須用 `subagent_type: "general-purpose"`。不可用 `Explore`（Explore 不會主動 SendMessage 回報結果，會直接 idle）。**
 
@@ -601,6 +602,8 @@ Phase 4 報表 render 完、確定所有 reviewer/Codex/DA 都已讀過 diff 之
 [ -n "${DIFF_FILE:-}" ] && rm -f "$DIFF_FILE"   # 路徑模式沒這個變數 → 條件自動跳過
 ```
 
+沒有走到報表就結束、而且不接回時，也要刪掉它；要接回就留著。
+
 > 為何不在 Phase 1 用 `trap … EXIT` 提前刪：workflow / teammate agent 是**非同步**讀 `$DIFF_FILE`，Phase 1 的 shell 一結束 trap 就觸發，會在 agent 還沒讀到前刪掉檔案。所以刪除排在「報表 render 完」這個確定下游都讀完的時點。
 
 ### Phase 5: 詢問下一步
@@ -648,7 +651,7 @@ node "$CODEX_SCRIPT" result $JOB_ID
 - **`git -C "$REPO"` 的 `$REPO` 先定義**（`git rev-parse --show-toplevel`），不可裸用未定義變數。
 - **`--commits N` 的 `N≥commit 總數` 用 empty tree 當 base**（`git hash-object -t tree /dev/null`），**不可** clamp 成 `HEAD~TOT`（= root 的 parent、不存在 → fatal）。`N` 排除 0。
 - **DIFF_FILE 在 ensemble 跑完後刪**（含 changed-line 祕密，別累積在 /tmp）。**不要**用 `trap ... EXIT` 提前刪 —— workflow agent 還沒讀就被刪掉。
-- **（Backend B legacy）5 個 tool calls 在同一個 message 送出**（4 Agent + 1 Bash codex）。不可分步驟。（Backend A workflow 由 harness 處理平行 + Codex barrier，不適用此條。）
+- **（Backend B legacy）5 個 tool calls 在同一個 message 送出**（4 Agent + 1 Bash codex）。不可分步驟，沒有 `TeamCreate` 時例外。（Backend A workflow 由 harness 處理平行 + Codex barrier，不適用此條。）
 - **Codex 看不到 Claude Team 的討論**。它是完全獨立的盲驗。
 - **Codex 的審稿結果原封不動呈現**，不要修改或摘要。
 - **交叉比對由主 session 的 Claude 做**，因為主 session 有完整 context。
