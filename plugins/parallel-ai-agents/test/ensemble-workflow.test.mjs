@@ -618,7 +618,7 @@ test('#48 codexModel / codexEffort args 原樣進 codex-call 命令列，service
 // #49：引擎沒有內建的 model／effort。codex 那一席開著（明說，或 profile 預設開）而少給任一個 → 派發前 throw，
 // 訊息點名缺的參數、寫出怎麼解析，不得默默換成固定值，也不得默默少跑 Codex。
 test('#49 codex 開著而沒給 codexModel／codexEffort：派發前 throw，訊息點名缺的參數與解析方式', async () => {
-  const on = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' }
+  const on = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc' }
   const refused = async (args, missing, given) => {
     let calls = 0
     const err = await runEnsemble(args, async () => { calls++; return { findings: [] } }).then(() => null, (e) => e)
