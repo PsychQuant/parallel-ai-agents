@@ -579,6 +579,12 @@ function maskQuoted(t) {
     const vs = m.index + m[0].length
     const kind = m[1] != null ? 'esc' : m[2] != null ? 'dq' : 'sq'
     const r = scanQuotedEnd(t, vs, kind, m[1] != null ? m[1].length : 0)
+    // "Invalid credentials:" ending one line and `"account_id": "…"` on the next: what the separator ran
+    // over a line break to reach is itself a key, so go back to its opening quote and match it as one.
+    if (r.closed && m[0].slice(m[0].search(/[:=]/)).includes('\n') && /^\\*["']\s*[:=]/.test(t.slice(r.end, r.end + 16))) {
+      QUOTED_OPEN_RE.lastIndex = vs - 1 - (m[1] != null ? m[1].length : 0)
+      continue
+    }
     const ve = r.closed ? r.end : lineEnd(t, vs)
     out += t.slice(last, vs) + REDACTED
     last = ve

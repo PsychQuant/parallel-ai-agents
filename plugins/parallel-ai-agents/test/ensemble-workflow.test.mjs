@@ -3076,6 +3076,20 @@ test('#27 r3 T18 跨行的憑證：PEM 區塊與跨行的引號值整段遮掉�
   assert.ok(f.body.includes('stderr line kept') && f.body.includes('(exit code 4)') && !f.body.includes('abc'), `未收尾的引號值處理錯誤：${f.body}`)
 })
 
+test('#27 r3 T18b 行尾是「敏感字＋冒號」、下一行是 JSON 的 key 時，遮的是那個 key 的值，不是 key', async () => {
+  for (const gap of ['\n', '\n| ']) {
+    for (const [pair, leak, kept] of [['"account_id": "0f1e2d3c-1111"', '0f1e2d3c', '"account_id": "[REDACTED]"'], ['"password": "hunter2"', 'hunter2', '"password": "[REDACTED]"'],
+      ["'password' = 'hunter2'", 'hunter2', "'password' = '[REDACTED]'"], ['\\"password\\": \\"hunter2\\"', 'hunter2', '\\"password\\": \\"[REDACTED]\\"']]) {
+      const lead = pair.startsWith('\\') ? '\\"credentials\\":' : 'Invalid credentials:'
+      const { f } = await failFinding(`FAILED -1 ${lead}${gap}${pair} (exit code 2)`)
+      assert.ok(!f.body.includes(leak) && f.body.includes(kept), `${JSON.stringify(gap)} ${pair}：${f.body}`)
+    }
+    // 值真的在下一行時照遮；同一行的值後面接冒號時也照遮
+    const { f } = await failFinding(`FAILED 2 "token":${gap}"hunter2" (exit code 2)\napi_key="hunter3": rejected`)
+    assert.ok(!f.body.includes('hunter2') && !f.body.includes('hunter3'), f.body)
+  }
+})
+
 test('#27 r3 T19 措辭不合的失敗回報（冒號＋原因、— codex-call FAILED、- TIMEOUT）：不捕獲，但 body 一律遮罩＋UNTRUSTED fence＋中和', async () => {
   for (const title of ['Cross-model pass incomplete: HTTP 429 usage_limit_reached', 'Cross-model pass incomplete — codex-call FAILED',
     'cross-model pass incomplete - TIMEOUT']) {
