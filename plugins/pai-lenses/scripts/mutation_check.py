@@ -45,7 +45,8 @@
    不寫進快取檔，也不能與有那個工具的平台的結果互相比較。
 
 5. **殺掉要是突變造成的，這一點只對 `oracle-inverted` 逐靶確認**（#120）。selfcheck 有項目在高負載下會紅。這個守備單位的靶，紅的項目要在未突變的樹上是綠的、
-   在突變體上再跑一次仍然紅才算殺；分不出來時報「靶壞」、不進快取、rc=1。其他守備單位仍然是「驗證指令的結束碼不是 0 就算殺」。
+   在突變體上再跑一次仍然紅才算殺；分不出來時報「靶壞」、不進快取、rc=1。其他守備單位仍然是「驗證指令的結束碼不是 0 就算殺」；其中 `oracle` 守備單位跑的也是神諭，
+   同樣有每個步驟的逾時，負載高時的紅不一定是突變造成的。
 
 ## 一個踩過的坑
 
@@ -2044,27 +2045,55 @@ MUTATIONS += [
      'if j > 0 and re.match(r"^ {%d}-\\s*(#.*)?$" % dash_col, all_lines[j - 1]):', 'if j > 0 and re.match(r"^ {%d}-\\s*$" % dash_col, all_lines[j - 1]):', 'oracle-inverted'),
     ('oracle: 往上走既不用欄位錨定、也不在鍵已在 dash 行時跳過（R52 第一版的回歸：內容行長得像 dash 被當成下一個 step 的 dash；宣稱查核 D 組 → selfcheck 97（R54 實測：兩道同時拿掉時 92、93、94 都不變，只有 plain scalar 探針翻色）。兩道防線各自單獨拿掉都不會變，只有同時拿掉才回到第一版——那個形狀的註解比 dash 深，第三道縮排條件失效）',
      '                    if not re.match(r"^ {%d}-(\\s|$)" % dash_col, all_lines[st0]):\n                        j = st0\n                        while j > 0 and re.match(r"^\\s*(#.*)?$", all_lines[j - 1]):\n                            j -= 1\n                        if j > 0 and re.match(r"^ {%d}-\\s*(#.*)?$" % dash_col, all_lines[j - 1]):\n                            st0 = j - 1\n', '                    j = st0\n                    while j > 0 and re.match(r"^\\s*(#.*)?$", all_lines[j - 1]):\n                        j -= 1\n                    if j > 0 and re.match(r"^\\s*-\\s*(#.*)?$", all_lines[j - 1]):\n                        st0 = j - 1\n', 'oracle-inverted'),
-    ('oracle: `yaml_declaration` 不要求註解行縮排比 dash 更深（宣稱查核 D 組；#96 起範圍尾端先修掉，殺手由 selfcheck 94 改成 118 的 TD11——兩個鍵之間、與 dash 同欄的註解）',
+    ('oracle: `yaml_declaration` 不要求註解行縮排比 dash 更深（宣稱查核 D 組；#96 起範圍尾端先修掉，第 94 項不再區分 → selfcheck 118 的 TD11——兩個鍵之間、與 dash 同欄的註解）',
      'LOGFILTER_RE.match(l) and (dash_col is None or len(l) - len(l.lstrip()) > dash_col):', 'LOGFILTER_RE.match(l):', 'oracle-inverted'),
     ('oracle: step 範圍尾端的註解行不修掉（#96 → selfcheck 118 的 TD1）',
-     'while end > starts[idx] and (not line_at(end).strip()', 'while False and (not line_at(end).strip()', 'oracle-inverted'),
+     'while end > starts[idx] and (not all_lines[end].strip()', 'while False and (not all_lines[end].strip()', 'oracle-inverted'),
     ('oracle: step 範圍尾端只修註解行、不修空白行（#96 → selfcheck 118 的 TD1：註解之後還有空白行時停在空白行）',
-     'while end > starts[idx] and (not line_at(end).strip() or (end not in bodies', 'while end > starts[idx] and ((end not in bodies', 'oracle-inverted'),
+     'while end > starts[idx] and (not all_lines[end].strip() or (end not in bodies', 'while end > starts[idx] and ((end not in bodies', 'oracle-inverted'),
     ('oracle: 最後一個 step 的範圍含序列後面的那一行（#96 → selfcheck 119）',
      '                    seq_end -= 1\n', '                    pass\n', 'oracle-inverted'),
+    ('oracle: 檔尾沒有換行、flow 序列時，最後一個 step 的範圍也退一行（#96 → selfcheck 119 的 NN2）',
+     'if not text[:sv.end_mark.index].rpartition("\\n")[2].strip():', 'if True:', 'oracle-inverted'),
+    ('oracle: 行號照 PyYAML 的 `mark.line` 算，U+2028 也算換行（#96 → selfcheck 119 的 LS1～LS3）',
+     'return lambda mark: bisect.bisect_left(nl, mark.index)', 'return lambda mark: mark.line', 'oracle-inverted'),
+    ('oracle: 不是 mapping 的清單項不佔位置，前一個 step 的範圍跨過它（#96 → selfcheck 118 的 TD13）',
+     'sibs = sv.value      #', 'sibs = [st for st in sv.value if isinstance(st, yaml.MappingNode)]      #', 'oracle-inverted'),
+    ('oracle: block scalar 的內文不算內文（#96 → selfcheck 118 的 TD12）',
+     'if not isinstance(t, yaml.ScalarToken) or t.style is None:', 'if not isinstance(t, yaml.ScalarToken) or t.style not in ("\'", \'"\'):', 'oracle-inverted'),
     ('oracle: `run: |` 標頭上的註解算成宣告（#96 → selfcheck 118 的 TD3）',
-     'run_tail = "" if run.style in ("|", ">") else line_at(run.end_mark.line)[run.end_mark.column:]',
-     'run_tail = (line_at(run.start_mark.line)[run.start_mark.column + 1:] if run.style in ("|", ">") else line_at(run.end_mark.line)[run.end_mark.column:])', 'oracle-inverted'),
+     'run_tail = "" if run.style in ("|", ">") else text[run.end_mark.index:].partition("\\n")[0]',
+     'run_tail = (text[run.start_mark.index + 1:].partition("\\n")[0] if run.style in ("|", ">") else text[run.end_mark.index:].partition("\\n")[0])', 'oracle-inverted'),
     ('oracle: 範圍內任何鍵的行尾註解都算宣告（#96 → selfcheck 118 的 TD2、TD5、TD6）',
      'return bool(LOGFILTER_RE.match(run_tail))', 'return bool(LOGFILTER_RE.match(run_tail)) or any(re.search(r"\\s#\\s*LOG-FILTER:", l) for i, l in enumerate(lines[a:b + 1], a) if i not in body_lines)', 'oracle-inverted'),
     ('oracle: `run:` 值的行尾註解不算宣告（#96 → selfcheck 118 的 TD9）',
      'return bool(LOGFILTER_RE.match(run_tail))', 'return False', 'oracle-inverted'),
     ('oracle: 跨行引號純量的續行不算內文（#96 → selfcheck 118 的 TD4）',
-     'if isinstance(t, yaml.ScalarToken) and t.style in ("\'", \'"\'):', 'if False:', 'oracle-inverted'),
+     'if not isinstance(t, yaml.ScalarToken) or t.style is None:', 'if not isinstance(t, yaml.ScalarToken) or t.style not in ("|", ">"):', 'oracle-inverted'),
     ('oracle: stub python3 的 `-c` 不執行程式碼（#97 → selfcheck 99、120 的 RM1）',
      'c) mode=code; break 2;;', 'c) mode=drain; break 2;;', 'oracle-inverted'),
     ('oracle: stub python3 不執行檔案存在的腳本（#97 → selfcheck 121 的 RD2）',
-     'if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -f "$1" ]; }; then', 'if [ "$mode" = code ]; then', 'oracle-inverted'),
+     'if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -e "$1" ]; }; then', 'if [ "$mode" = code ]; then', 'oracle-inverted'),
+    ('oracle: stub python3 只執行一般檔案，`/dev/stdin` 與目錄不執行（#97 → selfcheck 121 的 RD6、RD7）',
+     '[ "$mode" = drain ] && [ -e "$1" ]; }; then', '[ "$mode" = drain ] && [ -f "$1" ]; }; then', 'oracle-inverted'),
+    ('oracle: python3 失敗時第一次就交還結束碼，errexit 讓 step 停在那裡（#97 → selfcheck 120 的 RM11、121 的 RD4）',
+     '  [ -z "${ORACLE_PY_RC-}" ] || exit "$rc"\n', '  exit "$rc"\n', 'oracle-inverted'),
+    ('oracle: python3 失敗時從不交還真的結束碼（#97 → selfcheck 120 的 RM12、121 的 RD5）',
+     '  [ -z "${ORACLE_PY_RC-}" ] || exit "$rc"\n', '', 'oracle-inverted'),
+    ('oracle: python3 執行失敗不記事件（#97 → selfcheck 120 的 RM12、RM13）',
+     '  echo "N python3 執行失敗（可能是神諭沒有它要的檔案或模組）" 2>/dev/null >&198 || :\n', '', 'oracle-inverted'),
+    ('oracle: 不存在的 Python 腳本沒有執行卻不記事件（#97 → selfcheck 120 的 RM15）',
+     'echo "N python3 的腳本不存在，沒有執行"', 'echo "X python3 的腳本不存在，沒有執行"', 'oracle-inverted'),
+    ('oracle: 注入探針不以 python3 真的結束碼再跑一輪（#97 → selfcheck 120 的 RM12）',
+     'hit = next((pl for env in envs for mode', 'hit = next((pl for env in envs[:1] for mode', 'oracle-inverted'),
+    ('oracle: python3 失敗時不看交還真的結束碼那一次的外流（#97 → selfcheck 121 的 RD5）',
+     'if (j2[0].startswith("不一致：繞過") and select_most_severe', 'if (False and select_most_severe', 'oracle-inverted'),
+    ('oracle: lint 擋下時不看交還真的結束碼那一次的外流（#97 → selfcheck 120 的 RM16）',
+     'else j2[0].startswith("一致") and not verdict.startswith("一致")):', 'else False):', 'oracle-inverted'),
+    ('oracle: 運算式直接寫在 run 裡時，python3 失敗不再跑第二種結束碼（#97 → selfcheck 121 的 RD9）',
+     'if PY_FAILED in cands[-1][5]["unrun"]:', 'if False:', 'oracle-inverted'),
+    ('oracle: 不看 step 自己的結束碼 126／127（#97 → selfcheck 121 的 RD8）',
+     'if complete and p.returncode in (126, 127):', 'if False:', 'oracle-inverted'),
     ('oracle: stub python3 的 `-m` 沒有執行卻不記事件（#97 → selfcheck 120 的 RM6）',
      'm) mode=module; break 2;;', 'm) mode=drain; break 2;;', 'oracle-inverted'),
     ('oracle: 從 stdin 讀的 Python 程式沒有執行卻不記事件（#97 → selfcheck 121 的 RD1）',
@@ -2846,6 +2875,8 @@ def main():
     withheld = {}
     for i, (kind, why) in fresh.items():
         results[i] = (kind, why, False)
+        if kind == "broken" and i in keys:
+            merged.pop(keys[i], None)            # #120：判不出來時舊結果也不留——留著的話，照訊息重跑這個靶會直接沿用它
         if use_cache and i in keys and kind != "broken":
             # #109：守備單位的基準驗證有項目因為缺平台工具被跳過時，它這一輪新量到的結果不寫進快取檔——「存活」可能只是因為殺它的那一項沒跑，
             # 而鍵裡沒有記「哪些項目被跳過」（指紋有 `sandbox-exec` 的狀態，沒有 `/bin/dash` 在不在），寫進去之後可能在有那個工具的平台上被當成同一個答案沿用。同一個守備單位一律不寫（殺掉的也不寫：規則只有一條，不必逐筆判斷是哪一項殺的）。
@@ -2857,7 +2888,7 @@ def main():
     if use_cache and (len(fresh) > sum(withheld.values()) or merged != stored):
         save_cache(cache_path, merged, fp_now)
     killed = [MUTATIONS[i][0] for i in sel if results[i][0] == "killed"]
-    survived = [MUTATIONS[i][0] for i in sel if results[i][0] == "survived"]
+    survived = [(MUTATIONS[i][0], results[i][1]) for i in sel if results[i][0] == "survived"]
     broken = [(MUTATIONS[i][0], results[i][1]) for i in sel if results[i][0] == "broken"]
     if args.worker:
         return 1 if broken else 0
@@ -2987,23 +3018,31 @@ def named_items(desc, rows):
 
 
 # ── 殺掉要歸因到突變（#120）────────────────────────────────────────────────────────────
-# selfcheck 有項目會因為環境而紅：神諭的步驟有 5 秒逾時（`oracle.TIMEOUT_S`），機器忙的時候第 71 項的深目錄樹建不完，那一格變成「量不到（逾時）」、可比的 step 不足、項目紅，與突變無關。
+# selfcheck 有項目會因為環境而紅：神諭的步驟有 5 秒逾時（`oracle.TIMEOUT_S`），機器忙的時候最可能是第 71 項的深目錄樹先建不完（R70 的正式量測裡紅過的就是它），那一格變成「量不到（逾時）」、可比的 step 不足、項目紅，與突變無關。
 # 基準驗證擋不到：它只在開跑時驗一次，負載是之後才上來的。所以一項在突變體上紅了之後，馬上在**未突變**的樹上單獨跑它（對照），綠了再在突變體上單獨跑一次，仍然紅才算是突變造成的。
 # 對照夾在兩次之間，不是排在最後：負載一路下降時，「紅、紅、對照綠」會把負載造成的紅算給突變。這裡不維護「已知會因環境而紅的項目」清單——那份清單要靠人補，漏一項就回到原樣。
 def attribute_red(item, run_mutant, run_original):
-    """突變體上紅了的一項是不是突變造成的：`"mutation"`（對照綠、突變體再跑一次仍紅）、`"transient"`（突變體再跑一次就綠了，那一次的紅與突變無關）、
-    `"environment"`（對照不是綠的，或再跑的那一次沒有跑完：現在分不出來）。`item` 是代號；`None` 是整套（整套沒跑完、沒有列出紅的項目時）。
-    單獨跑一項時被跳過（rc=0，沒有量到；`sandbox-exec` 的可用性檢查在高負載下會逾時）不算綠。"""
-    ids = [] if item is None else [item]
+    """突變體上紅了的一項是不是突變造成的，回 `(判定, 突變體再跑的那一次)`：`"mutation"`（對照綠、突變體再跑一次仍紅）、`"transient"`（突變體再跑一次就沒有再紅）、
+    `"environment"`（對照不是綠的）、`"unmeasured"`（對照綠，但再跑的那一次沒有量到這一項：被跳過，或沒有跑完）。
+    單獨跑一項時被跳過（rc=0，沒有量到；`sandbox-exec` 的可用性檢查在高負載下會逾時）不算綠。
+    `item` 是代號；`None` 是整套（沒跑完、沒有列出紅的項目時）——這時比的是「有沒有跑完」，不是「是不是全綠」：對照跑完了、突變體兩次都沒跑完，差別就來自突變，
+    對照裡有沒有別的項目因為負載而紅不相干。再跑那一次跑完了就是 `"transient"`，由呼叫端看它列出的紅項。"""
+    if item is None:
+        def finished(r):
+            return r.returncode == 0 or bool(red_items(r.stdout))
+        if not finished(run_original([])):
+            return "environment", None
+        again = run_mutant([])
+        return ("transient" if finished(again) else "mutation"), again
 
     def green(r):
-        return r.returncode == 0 and (item is None or not skipped_items(r.stdout))
-    if not green(run_original(ids)):
+        return r.returncode == 0 and not skipped_items(r.stdout)
+    if not green(run_original([item])):
         return "environment", None
-    again = run_mutant(ids)
+    again = run_mutant([item])
     if green(again):
         return "transient", again
-    return ("mutation" if item is None or item in red_items(again.stdout) else "environment"), again
+    return ("mutation" if item in red_items(again.stdout) else "unmeasured"), again
 
 
 def judge_items(desc, rows, run_mutant, run_original, named_first=True):
@@ -3018,17 +3057,22 @@ def judge_items(desc, rows, run_mutant, run_original, named_first=True):
             red = []
         else:
             red = red_items(r.stdout) or ([] if ids else [None])    # 點名的那幾項沒跑完：不採用，交給整套
-        verdicts = {}
-        for item in red:
+        verdicts, todo = {}, list(red)
+        while todo:
+            item = todo.pop(0)
             verdicts[item], again = attribute_red(item, run_mutant, run_original)
             if verdicts[item] == "mutation":
                 scope = "只跑了點名的 %s" % "、".join(named) if ids else ("點名的 %s 沒有殺掉它，跑了整套" % "、".join(named) if named else "跑了整套")
                 return "killed", "%s：紅 %s；%s未突變時綠、突變後兩次都紅 ‖ %s" % (
                     scope, _item_label(red), "" if item is None else item + " ", _killer_evidence(again.stdout, again.stderr))
-    unclear = [k for k, v in verdicts.items() if v == "environment"]
+            if item is None and verdicts[item] == "transient":      # 再跑那一次跑完了：它列出的紅項照樣逐項歸因，不能只憑「兩次都不是綠的」判殺
+                red = red_items(again.stdout) or red
+                todo += [k for k in red if k is not None]
+    unclear = ["%s 在突變體上紅，但%s" % (_item_label([k for k, v in verdicts.items() if v == kind]), why)
+               for kind, why in (("environment", "在未突變的樹上現在也不是綠的（環境，例如負載）"), ("unmeasured", "再跑一次時沒有量到（被跳過，或沒有跑完）")) if kind in verdicts.values()]
     if unclear:
-        return "broken", "判不出來：%s 在突變體上紅，但在未突變的樹上現在也不是綠的（環境，例如負載）；其餘項目都沒有因為突變而紅。環境恢復之後重跑這個靶" % _item_label(unclear)
-    return "survived", "%s 紅過一次，重跑就綠了，不是突變造成的" % _item_label(verdicts) if verdicts else ""
+        return "broken", "判不出來：%s；其餘項目都沒有因為突變而紅。環境恢復之後重跑這個靶" % "；".join(unclear)
+    return "survived", "%s 紅過一次，單獨重跑沒有再紅" % _item_label(verdicts) if verdicts else ""
 
 
 def _item_label(items):
@@ -3153,13 +3197,13 @@ def report(killed, survived, broken, elapsed, jobs, n_rerun=None):
         print(f"\n本輪實測耗時：{elapsed/60:.1f} 分鐘 / {n_run} 靶 = 每靶 {elapsed/n_run:.1f} s"
               + (f"（--jobs {jobs}，單調時鐘，機器睡眠期間不計）" if jobs > 1 else "")
               + "（把這個數字填回 CHANGELOG 的量測段，不要沿用舊區間；不要填進 test_validate.py 檔頭——R50 起檔頭不抄量測數字）")
-    expected = [n for n in survived if n in EXPECTED_SURVIVE]
-    survived = [n for n in survived if n not in EXPECTED_SURVIVE]
+    expected = [n for n, _why in survived if n in EXPECTED_SURVIVE]
+    survived = [(n, why) for n, why in survived if n not in EXPECTED_SURVIVE]
     print(f"\n殺掉 {len(killed)} / 存活 {len(survived)} / 預期存活 {len(expected)} / 靶壞 {len(broken)}")
     if survived:
         print("\n存活（可能缺測試，也可能是 equivalent mutant —— 逐條判讀）：")
-        for n in survived:
-            print("  -", n)
+        for n, why in survived:
+            print("  - " + n + (" | " + why if why else ""))     # 紅過一次的要看得出來（#120）：時紅時綠的突變也落在這一格
     if expected:
         print("\n預期存活（列在 EXPECTED_SURVIVE；每輪仍需確認理由是否成立 —— 這個集合是可以藏東西的，R13 DA-5）：")
         for n in expected:
