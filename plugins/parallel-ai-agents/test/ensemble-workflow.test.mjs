@@ -3031,17 +3031,31 @@ async function codexFindingTitled(finding, match) {
   assert.ok(f, `找不到 finding：${JSON.stringify(codexOut(out))}`)
   return { out, f }
 }
-// 同一段輸入跑 3 次取最小值（毫秒）
-async function fastestMs(fn) {
+// 線性時間怎麼量，才不會因為機器忙而變紅（#27 r3 T26、#73 T7）：
+// - 量這個 process 自己用掉的 CPU 時間，不量牆上時鐘：被別的程式搶走 CPU 的時間不算；
+// - 跟同一個時候量的「同長度、已知是二次方的掃描」比，不跟固定的毫秒數比：機器變慢時兩邊一起變慢。
+// 實測（N = 7900）：線性的案例第一輪最多是尺的 1/4（含暖機），把六條規則各改回二次方的寫法都是
+// 1 倍以上，門檻取 1/3。任一輪過了就算過；二次方的寫法量幾輪都過不了。
+const PERF_N = 7900
+async function fastestCpuMs(fn) {
   let best = Infinity
-  for (let i = 0; i < 3; i++) { const t0 = performance.now(); await fn(); best = Math.min(best, performance.now() - t0) }
+  for (let i = 0; i < 3; i++) {
+    const t0 = process.cpuUsage()
+    await fn()
+    const { user, system } = process.cpuUsage(t0)
+    best = Math.min(best, (user + system) / 1000)
+  }
   return best
 }
-// 忙碌的機器只會把量到的時間拉長，不會縮短：超過門檻就再量幾次、取最小值。二次方的寫法再量也是 49 ms 以上。
-async function settledMs(run, limit) {
-  let best = Infinity
-  for (let i = 0; i < 10 && best >= limit; i++) best = Math.min(best, await fastestMs(run))
-  return best
+let quadraticMs = null
+async function assertLinear(name, fn) {
+  let ms
+  for (let i = 0; i < 10; i++) {
+    if (i > 0 || quadraticMs == null) quadraticMs = await fastestCpuMs(() => /[a-z]+@/.test('a'.repeat(PERF_N)))
+    ms = await fastestCpuMs(fn)
+    if (ms < quadraticMs / 3) return
+  }
+  assert.fail(`${name}：${ms.toFixed(1)} ms，同長度的二次方掃描是 ${quadraticMs.toFixed(1)} ms——不是線性時間`)
 }
 
 test('#27 r3 T17 全數字的憑證也遮；只有 token 計數欄位（明確的 allowlist）保留數字', async () => {
@@ -3256,15 +3270,13 @@ test('#27 r3 T25 有界是真的：對抗輸入（長反引號串、大量 senti
 })
 
 test('#27 r3 T26 線性時間：(exit code N) 前的長空白、大量未收尾的引號 key、大量 BEGIN、長反斜線串', async () => {
-  const N = 7900
+  const N = PERF_N
   const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
-  const baseline = await fastestMs(() => failFinding('FAILED 2 ' + 'a'.repeat(N)))
   for (const [name, body] of [['exit-suffix whitespace', 'FAILED 2' + ' '.repeat(N) + '(exit code 1)x'],
     ['"token":" repeats', rep('"token":"')], ['\\"token\\":\\" repeats', rep('\\"token\\":\\"')], ["'token':' repeats", rep("'token':'")],
     ['BEGIN repeats', rep('-----BEGIN PRIVATE KEY-----\n')], ['backslash run', '\\"token\\":\\"' + '\\'.repeat(N)],
     ['token= repeats', rep('token=')], ['container', 'token=' + '['.repeat(N)]]) {
-    const ms = await settledMs(() => failFinding(body), baseline + 20)
-    assert.ok(ms - baseline < 20, `${name}：${ms.toFixed(1)} ms（基準 ${baseline.toFixed(1)} ms）——不是線性時間`)
+    await assertLinear(name, () => failFinding(body))
   }
 })
 
@@ -3445,17 +3457,16 @@ test('#73 T3b 內文裡的 OpenAI 專案 id（proj_…）與 org-／user- 一樣
 })
 
 test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、很長的 local part／網域、大量 org-／user-、大量帳號 key', async () => {
-  const N = 7900
+  const N = PERF_N
   const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
-  // 基準用 `#`：它不屬於任何一條規則的字元集（用 `a` 當基準的話，信箱 local part 的掃描退化時基準會一起變慢）
-  const baseline = await fastestMs(() => failFinding('FAILED 2 ' + '#'.repeat(N)))
   for (const [name, body] of [['long local, no @', 'a'.repeat(N)], ['/Users/ repeats', rep('/Users/')], ['/home// repeats', rep('/home//')], ['long name', '/Users/' + 'a'.repeat(N)],
     ['backslash separators', '\\Users' + '\\'.repeat(N)], ['a@ repeats', rep('a@')], ['@ run', AT.repeat(N)], ['long domain', 'x' + AT + 'a'.repeat(N)],
     ['dotted domain', 'x' + AT + rep('a.')], ['dotted local', rep('a.') + AT], ['a@a. repeats', rep('a@a.')], ['org- repeats', rep('org-')],
     ['user- long', 'user-' + 'a'.repeat(N)], ['"account_id":" repeats', rep('"account_id":"')], ['email= repeats', rep('email=')],
-    ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)]]) {
-    const ms = await settledMs(() => failFinding(body), baseline + 20)
-    assert.ok(ms - baseline < 20, `${name}：${ms.toFixed(1)} ms（基準 ${baseline.toFixed(1)} ms）——不是線性時間`)
+    ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)],
+    ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'],
+    ['credentials: then keys on the next lines', rep('token:\n"token"')]]) {
+    await assertLinear(name, () => failFinding(body))
   }
 })
 
