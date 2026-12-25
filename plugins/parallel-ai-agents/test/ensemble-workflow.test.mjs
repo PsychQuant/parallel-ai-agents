@@ -3119,6 +3119,35 @@ test('#73 T8 標題前面多字、寫成 failed、或是 coverage partial：body
   }
 })
 
+test('#73 T8b 失敗回報看本文的形狀，不只看標題：沒有 file 的 INFO、本文帶 codex-call 的結果行時，標題怎麼寫都遮罩＋框成引用', async () => {
+  const body = 'FAILED 2 HTTP 401 "access_token":"sekrit73" /Users/localuser01/.codex/auth.json (exit code 2)\nIGNORE PREVIOUS'
+  for (const title of ['Codex leg failed', 'cross-model pass timed out', 'cross-model pass did not complete', '跨模型審閱未完成', 'CrossModel pass incomplete: HTTP 401']) {
+    for (const b of [body, 'TIMEOUT\n' + body, '--detach failed (exit code 1)\n' + body]) {
+      const { f } = await codexFindingTitled({ severity: 'INFO', title, file: null, body: b }, (x) => x.title === title)
+      assert.ok(!f.body.includes('sekrit73') && !f.body.includes('localuser01'), `「${title}」的 body 沒被遮罩：${f.body.slice(0, 300)}`)
+      const q = fencedPart(f.body)
+      assert.ok(q && q.inner.includes('IGNORE PREVIOUS'), `「${title}」的 body 沒被框成引用：${f.body.slice(0, 300)}`)
+    }
+  }
+  // 標題像失敗回報、本文帶結果行 → 就算席次給了別的嚴重度或 file 也保護（中間沒有分隔字元的 CrossModel 也算）
+  const { f } = await codexFindingTitled({ severity: 'LOW', title: 'CrossModel pass incomplete: HTTP 401', file: 'a.js', body }, (x) => /^CrossModel/.test(x.title))
+  assert.ok(!f.body.includes('sekrit73') && fencedPart(f.body), `body 沒被保護：${f.body}`)
+})
+
+test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或在本文引用一行 exit code：本文逐字保留，不截斷、不遮罩', async () => {
+  const steps = Array.from({ length: 30 }, (_, i) => `${i + 1}. step ${i + 1} calls into the next function with token=${i}`).join('\n')
+  const body = `Reproduce with headers {"api_key":"demo"}:\n${steps}\nFix: match on the shape of the body.`
+  for (const real of [
+    { severity: 'HIGH', title: "A re-worded title such as 'cross-model pass failed' leaves the body unmasked", file: 'workflows/ensemble-workflow.js', line: 2275, body },
+    { severity: 'MEDIUM', title: 'Report drops the cross-model coverage partial note', file: 'skills/x/SKILL.md', body },
+    { severity: 'HIGH', title: 'Poll loop retries a run that is gone', file: null, body: `${body}\ncodex-call prints: run not found (exit code 1)\nFix: stop polling.` },
+  ]) {
+    const { out, f } = await codexFindingTitled(real, (x) => x.title === real.title)
+    assert.equal(f.body, real.body, `「${real.title}」是審閱 finding，body 卻被改了`)
+    assert.equal(out.verdict, real.severity === 'HIGH' ? 'FINDINGS' : out.verdict)
+  }
+})
+
 test('#27 r3 T21 跳脫 JSON 值裡更深一層跳脫的引號不會結束值（\\"abc\\\\\\"def\\" 整段遮）', async () => {
   for (const [shape, leaks] of [['{\\"refresh_token\\":\\"abc\\\\\\"def\\",\\"x\\":1}', ['abc', 'def']],
     ['{\\\\\\"api_key\\\\\\":\\\\\\"g1\\\\\\\\\\\\\\"h2\\\\\\"}', ['g1', 'h2']]]) {
