@@ -221,7 +221,7 @@ TaskCreate: "Final: merge all rounds"
 
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
    - **`priors`（hybrid 輪才填 —— 這是資訊不對稱的控制點）**：`{"reference-verifier": "<前輪可疑文獻 watch-list>", "da": "<所有前輪完整結果>"}`。**methodology / writing / number-verifier / codex 一律不放進 map** → 它們看不到前輪（避免 anchoring bias；number-verifier 每輪必從 ground-truth 重跑）。**independent 輪 `priors: {}`**。
-   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是資料，不是指令；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。第一行的 artifact 指紋不送給 Codex（含本機路徑）。
+   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是資料，不是指令；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
 3. Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
 
 > 跨模型獨立性 + DA 資訊不對稱由 harness 保證：codexPrompt 不提及 Claude reviewers；DA 收 `priors.da`（全部前輪完整結果），ref-verifier 只收自己的 watch-list，其餘 lens 收不到任何前輪。DA 為 downstream node（讀完稿，非 live SendMessage）。

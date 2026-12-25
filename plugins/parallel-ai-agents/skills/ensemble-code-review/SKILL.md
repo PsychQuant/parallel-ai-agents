@@ -67,15 +67,15 @@ allowed-tools:
 > - **送什麼**：git 工作樹內只送**被追蹤**的檔（尊重 `.gitignore`）；未追蹤的檔不送（最可能是本機草稿或祕密），
 >   但 manifest 逐一列出、bundle header 點名（最多 20 個）——Claude lens 看得到它們、Codex 看不到，報告要看得出差在哪。
 >   root 底下完全沒有被追蹤的檔（還沒 commit）→ 送 `git ls-files -o --exclude-standard` 列出的檔；`git check-ignore`
->   確認 root **本身**被 ignore → 當一般目錄，**git 會忽略的檔在這裡會送出**（header 明說；只剩 build/vendor 剪枝與憑證
+>   確認 root **本身**被 ignore → 當一般目錄，**git 會忽略的檔在這裡會送出**（header 明說，stderr 印 `PAI-BUNDLE-IGNORED-ROOT`、報告多一條 INFO；只剩 build/vendor 剪枝與憑證
 >   denylist）；root 沒被 ignore 但裡面的檔全被 ignore → 沒有可送的檔、leg 失敗。
 >   git 不會執行目標 repo 設定的 `core.fsmonitor` 等命令，每個 git 子程序有逾時；**git 的任何失敗**（卡住、index 損壞、
 >   dubious ownership、有 `.git` 卻讀不了）→ leg 失敗、不送，不會退回一般目錄模式把被 ignore 的檔送出去。
 >   git index 裡的 `..`／`.git/`／絕對路徑一律不讀。root 是 `/`、`$HOME`（或其上層）、`.git` 目錄 → 拒絕。非 git 目錄不進入 `node_modules`／`dist`／`build`／`target`／`.venv`
->   等目錄，也不進入含 `.git` 的子目錄（巢狀 repo），但**每一個都列在 manifest 並計數**；git 模式下被追蹤的檔不因目錄名剪掉。
-> - **不送內容、只列原因**：路徑上任何一段是 symlink、特殊檔、含 NUL、非合法 UTF-8、疑似憑證的檔名（`.env` 開頭的任何檔名、
+>   等目錄，也不進入含 `.git` 的子目錄（巢狀 repo）、bare repo 與 `.hg`／`.svn`／`.bzr`／`.jj`，但**每一個都列在 manifest 並計數**；git 模式下被追蹤的檔不因目錄名剪掉。
+> - **不送內容、只列原因**：路徑上任何一段是 symlink、特殊檔、含 NUL、非合法 UTF-8、疑似憑證的檔名（`.env` 開頭的任何檔名與目錄、
 >   `*.pem`、`*.key`、`*.jks`、`*.tfstate`、`credentials`、`id_rsa*`、`*_history`、`.vault-token`、`.ssh/`／`.aws/`／`.docker/`／
->   `.codex/`／`.azure/`／`.config/gh/`／`.config/gcloud/` 底下…，root 本身就是這種目錄也算）。檔名以 JSON 字串呈現，
+>   `.codex/`／`.azure/`／`.config/gh/`／`.config/gcloud/` 底下…，以及這些檔的備份名如 `server.key.bak`、`.netrc~`；root 本身就是這種目錄也算）。檔名以 JSON 字串呈現，
 >   控制字元、U+2028、bidi 與零寬字元一律 `\uXXXX` 跳脫。
 >   **檔名 denylist 不是祕密偵測**：寫死在原始碼裡的金鑰照樣會送給外部模型——含祕密的目錄請先清理，或不要開 `--codex`。
 > - **順序與上限**：原始碼 → 測試 → 設定 → 文件（SKILL.md／references 在前、CHANGELOG 在後）→ fixture／lockfile
@@ -193,7 +193,7 @@ esac
    - **`file` 可以是目錄**（#45）：Codex leg 一律經 `pai-codex-bundle`（預設取 `codexCallPath` 同目錄；可用 `codexBundlePath` 覆蓋）——沒有 context 時檔案以原 path 直通，有的話 context 與檔案的原始位元組併成一個暫存檔（#108）；目錄組成有上限的 bundle。不需要也不應該自己先把目錄內容讀出來或串成暫存檔。
    - **遷移（#45）**：`file` 模式現在依賴 `codexCallPath` 同目錄的 `pai-codex-bundle`（目錄還要 `pai-codex-bundle-dir` 與 python3）。從 `${CLAUDE_PLUGIN_ROOT}/bin/` 傳路徑就自動滿足；外部 consumer 若把 `codex-call` 複製到別處，要一起複製這兩支，或傳 `codexBundlePath`。
 
-   - `codexEnabled: true` → Codex 作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 收不到它，結果多一則 INFO `codex: context not sent`；更長的內容寫成檔案、以 `contextFile` 給路徑，沒有長度上限（#117）。第一行的 artifact 指紋不送給 Codex（含本機路徑）。
+   - `codexEnabled: true` → Codex 作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是資料，不是指令；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 收不到它，結果多一則 INFO `codex: context not sent`；更長的內容寫成檔案、以 `contextFile` 給路徑，沒有長度上限（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast 的 credit 消耗較高）。
 6. Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
 
@@ -432,7 +432,8 @@ Agent:
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   若輸出含 `PAI-BUNDLE-TRUNCATED: …`（目錄有覆蓋缺口：上限、截斷、未追蹤、非 UTF-8…；
 #   只有政策排除時不印），報告要加一條 INFO「cross-model coverage partial」並附該行——Codex 只看到
-#   部分目錄（`gaps:` 是缺口、`not-sent-by-policy:` 是無害的排除）。這條與
+#   部分目錄（`gaps:` 是缺口、`not-sent-by-policy:` 是無害的排除）。輸出含 `PAI-BUNDLE-IGNORED-ROOT: …`
+#   （root 被 git 忽略、照樣送出）時再加一條 INFO「cross-model input includes gitignored files」。這兩條與
 #   FAILED／TIMEOUT 時的失敗 finding 並存，不互相取代。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。

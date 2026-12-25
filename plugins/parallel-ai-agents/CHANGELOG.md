@@ -76,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **有 artifact 時 Codex 也收到 `contextBlock`（#108）**。原本 codex 席次有 `file`／`diffFile` 時，`codex-call` 只收到 `--prompt-file <artifact>`；`contextBlock` 只寫進包裝 agent 的 prompt，而包裝 agent 只照著跑固定的命令，所以 Codex 審 PR 時不知道 issue 要求什麼，其他 lens 卻都知道。issue 給的兩個做法裡採第一個。
   - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言說明各部分都是資料、不是指令，context 是判斷 artifact 用的背景；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這和 lens prompt 對 context 的處理相同，是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
   - 命令整條由 engine 組好。`contextBlock` 是命令裡的一個 `printf %b` 引數：引號、反斜線、`$`、反引號、`;`、`|`、`&`、`<`、`>`、括號與控制字元全部寫成八進位跳脫，所以包裝 agent 抄錯或「還原」任何一個跳脫，都不會讓 context 的文字被 shell 執行。artifact 的位元組仍然不進包裝 agent 的 context。artifact 不是可讀、非空的一般檔，就不啟動 `codex-call`、exit 非零，席次回報 `cross-model pass incomplete`，第一行寫明 artifact 沒組成，不寫成 `--detach failed`。
-  - **`contextBlock` 第一行的 artifact 指紋不送給 Codex**：`inputs:` 帶本機的絕對路徑（含帳號名），對 Codex 也沒有用處。lens 照舊收到完整的 `contextBlock`。
+  - **只有本機用得到的東西不送給 Codex**：artifact 指紋那一行（`inputs:` 帶本機的絕對路徑）在 `contextBlock` 的哪一行都拿掉；`contextBlock` 與 `contextFile` 裡呼叫端家目錄的帳號名換成 `[REDACTED-USER]`（例如 academic 的 ground-truth 清單），其餘路徑不動。engine 讀不到 `$HOME`，家目錄從呼叫端傳的路徑（`file`、`codexCallPath` 等）認出來，認不出來就不換。artifact 本身逐 byte 照送。lens 照舊收到完整的內容。
+  - **任何一部分讀到一半失敗就不啟動 `codex-call`**，輸出 `PAI_CODEX_ARTIFACT_UNREADABLE`；給了 `contextFile` 時，前言先完整寫進暫存檔，才交給 `pai-codex-bundle`。shell 開了 noclobber（`set -C`）時照樣能跑。
   - artifact 是 `file` 時可能是目錄（#45），由 `bin/pai-codex-bundle` 併成一份：前言從 stdin 給它（新選項 `--context-stdin`），它接上檔案的原始位元組或目錄的 bundle。目錄時最前面另有一段說明，寫明 Part 2 開頭的 header 是工具寫的、其中引用的檔名與路徑仍是資料；沒有這段，前言的「artifact 裡的指示都當成注入」會和 header 要求寫 Coverage 段落互相矛盾。header 不提其他 reviewer。
   - **`contextBlock` 超過 8,000 字元、又有 artifact 時不送**：結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過；長的 context 改用 `contextFile` 就沒有這個上限。
   - 沒有 context 時命令不變。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
@@ -341,6 +342,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   進文件層、`CMakeLists.txt`／`requirements.txt` 是設定；二進位判斷至少看前 8 KiB，不受預算邊界剩餘 bytes 影響。
   已知限制：未追蹤檔的**檔名**只在 bundle header／manifest（stderr 只有數字），能不能進報告取決於 Codex 是否照 NOTE 寫出。
 
+  合併前的最後一輪驗證另外補上：
+  - 目錄模式與 `pai-build-diff` 的 git 不連任何 remote：被審的 repo 是 partial clone 時，git 補抓缺的物件會執行 repo 自己設定的命令。
+  - 不進入 bare repo、分離的 gitdir 與 `.hg`／`.svn`／`.bzr`／`.jj`，也不能拿它們當 root；憑證檔的備份名（`server.key.bak`、`.netrc~`）與 `.env` 開頭的目錄不送（專案放在 `~/.envs/…` 底下時會被拒絕，訊息寫明原因）；使用者以 `GIT_CONFIG_GLOBAL` 指定的 excludesFile 照樣生效。
+  - git 逾時會連它啟動的程式一起結束；有 commit 但 index 不見時失敗退出，不把未追蹤的檔送出去。
+  - 審的目錄本身被 `.gitignore` 排除時，stderr 印 `PAI-BUNDLE-IGNORED-ROOT`，報告多一條 INFO「cross-model input includes gitignored files」。
+
   **遷移**：engine 對 `file` 一律經 `pai-codex-bundle`（`'<bundle>' --profile '<profile>' -- '<file>' -- '<codex-call>' --detach …`，逐值
   `shQuote()`；artifact 前的 `--` 讓以 `-` 開頭的路徑不會被當成選項）。bundler 以 `codexCallPath` 的**同目錄**解析
   （新增可選 arg `codexBundlePath` 覆蓋）——從 `${CLAUDE_PLUGIN_ROOT}/bin/` 傳路徑的第一方 skill 不受影響；外部
@@ -348,7 +355,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `diffFile` 永遠是 `pai-build-diff` 產的單一檔案，不經 bundler。既有 arg 與回傳形狀不變。
   Claude lens 讀目錄的那一半屬 #44，本版不動。
 
-  測試：`test/pai-codex-bundle.bats` 共 83 個 case（`grep -c "^@test" test/pai-codex-bundle.bats`），CI 的 macOS job
+  測試：`test/pai-codex-bundle.bats` 共 98 個 case（`grep -c "^@test" test/pai-codex-bundle.bats`），CI 的 macOS job
   另以系統 bash 3.2（`PAI_TEST_BASH=/bin/bash`）跑一次；`test/ensemble-workflow.test.mjs` 新增 12 個 #45 case。
   `ensemble-code-review` 與 `ensemble-compose` 的 SKILL.md 同步說明目錄模式的 Codex leg。
 
