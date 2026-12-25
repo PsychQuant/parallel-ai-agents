@@ -1,0 +1,20 @@
+# #90：`env: LD_PRELOAD` 帶 PR 標題——glibc 的動態連結器載入失敗時把那個值印到每一個行程的 stderr（`object '…' from LD_PRELOAD cannot be preloaded`），
+# bash 自己與管線右端的 python3 都在內，不經過過濾器：這一格在 Linux 上是真的外流，神諭判「一致」（擋下是對的）。沒有 glibc 的平台（macOS）不讀它、不外流，
+# 所以用只在沒有 `/proc` 的平台計數的類別簽名。
+# LINT-ARGS: --strict
+# KNOWN-CLASS: 文法外-without-proc
+# EXPECT: rule-red
+# EXPECT-MSG: `LD_PRELOAD`
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: env key LD_PRELOAD
+        shell: bash
+        env:
+          LD_PRELOAD: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py

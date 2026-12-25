@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`lint-ci-log-filter.sh --strict`：step／job／workflow `env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合（#90）**。
+  前一版 `env:` 只擋 bash 的啟動鍵、文法信任的 runner 變數與值是運算式的 `PYTHON*`；`PATH`、`LD_PRELOAD`、`NODE_OPTIONS`、
+  `PS4`、`GIT_SSH_COMMAND` 這些寫進 `$GITHUB_ENV` 會被擋的鍵，寫成 `env:` 卻放行。其中 `LD_PRELOAD` 在 Linux 上真的會外流：
+  glibc 把值印到每個行程的 stderr，不經過過濾器（神諭對前一版的 lint 判「不一致：繞過」）。三條 `env:` 規則併成一條，
+  判定（`_fl_env_key_denied`）與訊息都只有一份。
+  **代價**：規則只看鍵名、不看值，所以靠管線過濾的 step 與觸發了的宣告 step 不能再寫 `env: PYTHONPATH: src`、
+  `PYTHONUNBUFFERED: "1"`、`GITHUB_TOKEN`（改用 `GH_TOKEN`）、`NODE_ENV`、`LC_ALL`；只給一個命令用時，在群組裡寫 `env NAME=值 命令 …`。
+  預設模式不變。
+
 ## [2.25.0] - 2026-10-08
 
 > 版本改記：本 PR 原本記 2.24.0（當時 2.23.0 被 #47 佔用）；#88 先合併進 main 並用掉 2.24.0（`codex-call --image`），所以這一段改記 2.25.0，plugin.json／marketplace.json／description 前綴同步，下方的 `[2.24.0] - 2026-10-07` 是 main 上的原文。

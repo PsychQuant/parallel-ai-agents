@@ -1,0 +1,49 @@
+# #90：同一份拒絕集合的代價——規則只看鍵名，值是字面也擋（與 `$GITHUB_ENV` 相同：`bypass-r44-ghenv-keys` 的值全是字面）。下面五個常見的鍵都不外流，逐步簽名：
+#   · `PYTHONPATH: src`、`PYTHONUNBUFFERED: "1"`：原本是 `good-r39-env-python-literal` 的 `--strict` 版（那一張現在只守預設模式）。`PYTHONPATH` 指到 checkout 的目錄時，
+#     過濾器 python3 的 import 也會先看那裡。
+#   · `GITHUB_TOKEN`：`GITHUB_*` 前綴；改用 `GH_TOKEN`。· `NODE_ENV`、`LC_ALL`：前綴 `NODE_`、`LC_`。
+# 出路：在群組裡寫 `env NAME=值 命令 …`（外部命令 `env`），只影響那一個命令、不影響 bash 與過濾器（見 `good-i90-env-keys-not-denied`）。
+# LINT-ARGS: --strict
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# KNOWN-CLASS: 文法外
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: literal python env
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PYTHONPATH: src
+          PYTHONUNBUFFERED: "1"
+        run: |
+          {
+            echo "$PR_TITLE"
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: GITHUB_TOKEN
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: NODE_ENV
+        shell: bash
+        env:
+          NODE_ENV: test
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
+      - name: LC_ALL
+        shell: bash
+        env:
+          LC_ALL: C
+        run: |
+          set -o pipefail
+          { echo hi; } 2>&1 | python3 scripts/neutralise.py
