@@ -649,11 +649,11 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
   const d = scratch()
   const [a, b, c] = ['main', 'with space', 'third'].map((n) => { const p = join(d, n); writeFileSync(p, n + '\n'); return p })
   // 每個情形：殼層變數、預期等於直接給哪些檔
-  const none = { FILE: a, FILE_OR_DIR: a, SRT_FILE: '', GROUND_TRUTH: [], DOCS: [] }
+  const none = { FILE: a, FILE_OR_DIR: a, SRT_FILE: '', GROUND_TRUTH: [], DOCS: [], CONTEXT_FILE: '' }
   // 變數根本沒設定也要能跑：zsh 對沒設定的變數，"${X[@]}" 會給一個空字串參數
   const table = {
-    'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]]],
-    'code-review': [[{ ...none }, [a]]],
+    'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]], [{ ...none, GROUND_TRUTH: [b], CONTEXT_FILE: c }, [a, b, c]]],
+    'code-review': [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, CONTEXT_FILE: b }, [a, b]]],
     compose: [[{ ...none }, [a]]],
     'lecture-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'minutes-review': [[{ ...none, SRT_FILE: b }, [a, b]], [{ FILE: a, SRT_FILE: b }, [a, b]], [{ ...none, SRT_FILE: b, DOCS: [c] }, [a, b, c]]],
@@ -674,6 +674,22 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
     }
   }
   rmSync(d, { recursive: true, force: true })
+})
+
+test('文件：叫人用 contextFile 的 skill，指紋那一段也要把它算進去；協定的「artifact 指紋」一節寫出規則（#117）', () => {
+  let n = 0
+  for (const s of readdirSync(join(ROOT, 'skills'))) {
+    const text = readFileSync(join(ROOT, 'skills', s, 'SKILL.md'), 'utf8')
+    if (!text.includes('`contextFile`')) continue
+    n++
+    const para = text.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)
+    assert.ok(para, `${s} 沒有「artifact 指紋」那一段`)
+    assert.ok(para[0].includes('`contextFile`'), `${s} 叫人用 contextFile，指紋那一段卻沒有提到它`)
+  }
+  assert.ok(n >= 2, `只找到 ${n} 個 skill`)
+  const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
+  const section = protocol.slice(protocol.indexOf('## artifact 指紋'), protocol.indexOf('## 已知限制'))
+  assert.ok(section.includes('`contextFile`'), '協定的「artifact 指紋」一節沒有寫 contextFile')
 })
 
 test('文件：輸入不存在（exit 3）時不派發、照原樣寫出路徑，其他工具失敗才改用 checkpoint: false；接回時工具失敗就不接回；checkpoint: false 時沒有這一行（#110）', () => {

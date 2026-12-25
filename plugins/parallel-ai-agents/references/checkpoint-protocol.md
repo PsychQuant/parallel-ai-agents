@@ -99,7 +99,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 artifact sha256: <hash> inputs: <給工具的參數>
 ```
 
-`<hash>` 是 `bin/pai-artifact-fingerprint` 的輸出（雜湊什麼寫在它的檔頭），`inputs:` 寫下給它的參數，含 `--exclude`（checkpoint 目錄放在被審目錄裡時要排除它）。code-review 的 diff 模式寫建出 diff 的 `pai-build-diff` 參數。`checkpoint: false` 時沒有這一行，也不跑工具。在 git work tree 裡，空目錄不在範圍內；被 git 忽略的檔與 submodule、巢狀 repo 的內容也不在，審的內容住在那裡時，把它們另外列成輸入。
+`<hash>` 是 `bin/pai-artifact-fingerprint` 的輸出（雜湊什麼寫在它的檔頭），`inputs:` 寫下給它的參數，含 `--exclude`（checkpoint 目錄放在被審目錄裡時要排除它）。code-review 的 diff 模式寫建出 diff 的 `pai-build-diff` 參數。給 engine 的 `contextFile` 也是輸入，一定要列進去：`args.json` 只存它的路徑，不算進指紋的話，檔案改過也照樣接回（#117）；diff 模式的 `inputs:` 放不下它，重算時從 args 的 `contextFile` 取。`checkpoint: false` 時沒有這一行，也不跑工具。在 git work tree 裡，空目錄不在範圍內；被 git 忽略的檔與 submodule、巢狀 repo 的內容也不在，審的內容住在那裡時，把它們另外列成輸入。
 
 **`inputs:` 怎麼寫、怎麼拆**：`inputs: ` 之後到行尾是一串參數，寫的時候照 Python 的 `shlex.join`（每個參數依 `shlex.quote` 加引號，只含安全字元的不加），拆的時候照 `shlex.split`（POSIX 模式）：只處理引號與反斜線，不展開變數、`~` 與萬用字元，也不做命令替換。code-review 的 diff 模式第一個詞是 `pai-build-diff`，指 plugin 的 `bin/pai-build-diff`，其餘是給它的參數。含換行的路徑寫不進一行，這種輸入不寫這一行，改用 `checkpoint: false`。拆錯的後果只是比對不同、不接回，屬安全側。重算時用 Write 工具把自己紀錄裡 `inputs: ` 之後的文字原樣寫進一個新的暫存檔，再把那個檔的路徑填進下面命令的 `<inputs 檔>`；命令從檔案拆出參數、不經 shell，照傳工具的結束碼。**這段文字不要貼進命令**：它本身含引號，再包一層引號就會斷開，檔名裡的反引號或 `$(…)` 會被 shell 執行（#110）：
 
@@ -108,7 +108,7 @@ python3 -I -c 'import shlex, subprocess, sys; sys.exit(subprocess.call([sys.argv
   "${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" '<inputs 檔>'
 ```
 
-code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔跑工具。
+code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔（args 有 `contextFile` 時加上它）跑工具。
 
 **開始審閱時工具失敗**（stdout 是空的、exit 非零），依結束碼分兩種：
 
