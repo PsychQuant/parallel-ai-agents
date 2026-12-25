@@ -8,59 +8,115 @@
 # 了卻只覆蓋 CHANGELOG；本檔把同一個教訓推到它真正的適用範圍——契約。
 #
 # 六項檢查（封閉列舉，加新檢查要附 fixture）：
-#   A  stdout token，依函式分節：doPoll / doAbort / doForceReap 裡每個 print("…") 的字面前綴，
-#      必須出現在契約對應的 `### \`--poll\`` / `### \`--abort\`` / `### \`--force-reap\`` 小節內
-#      （全域出現不算——round 10 的漏項正是「abort 表有、force-reap 節沒有」）。
-#   B  exit-1 答案，雙向：§2「exit `1` 的答案」那一段裡每個反引號片語（`…` 當萬用）要對得到
-#      code 裡某個 die/log 字串；反過來，doPoll / doAbort / doForceReap / resolveRun /
-#      refuseIfUntrusted 裡每個 die("…") 的訊息，要有一段 ≥ 6 個連續英文字逐字出現在 §2。
-#   C  `--abort` 表的資料列數 = 「上表封閉（N 列）」的中文數字。
-#   D  §6「寫得到 base 者可以」那一個 bullet：(n) 項數 = lead-in 的「封閉列舉 N 項」= 句尾「以上 N 項」。
+#   A  stdout token，依函式分節：doPoll / doAbort / doForceReap 裡每個 print(…) 的字面前綴，與 --poll 終態
+#      的 `Terminal(line: "…")`，必須出現在契約對應的 `### \`--poll\`` / `### \`--abort\`` /
+#      `### \`--force-reap\`` 小節內（全域出現不算——round 10 的漏項正是「abort 表有、force-reap 節沒有」）。
+#      找不到函式、一個 token 都抽不到、印的不是字面字串、或改用別的方式寫 stdout，都算錯：抽不到東西的
+#      檢查會永遠綠。
+#   B  exit-1 答案，雙向：§2「exit `1` 的答案」那一段裡每個反引號片語（`…` 當萬用）要整個落在**同一則**
+#      訊息裡（註解、print、相隔兩個函式的兩段字都不算——以前可以跨整個檔案接起來，擋不住已經不存在的
+#      答案）；反過來，doPoll / doAbort / doForceReap / finalize / resolveRun / refuseIfUntrusted 裡每個
+#      die(…) 與 log(…); exit(1) 的訊息，要含有 §2 列舉、`--abort` 節或 `--force-reap` 節裡某個至少兩個
+#      英文字的反引號片語。
+#   C  `--abort` 表的資料列數 = 「上表封閉（N 列）」的中文數字，而且「類推第 M 列」的 M = N + 1。
+#   D  §6「寫得到 base 者可以」那一個 bullet：編號恰為 (1)…(n)、不重複，n = lead-in 的「封閉列舉 N 項」=
+#      句尾「以上 N 項」。
 #   E  R10-B5s 依賴的三個 grep pattern 在 bin/codex-call 各恰好一次（否則 head -1 靜默選錯）。
 #   F  §6 第 (5) 項「本工具從 meta 讀的欄位共 N 個——`…`、`…`」：列出的欄位名集合 = 從 bin/codex-call
 #      機械抽出的 meta 讀取點的欄位名集合，且 N = 列出的個數（#71；這個數字原本是手動清點）。
 #      抽取不是 grep `meta["…"]`：它從 `readMeta(…)` 的回傳值出發，跟著它走過 `let x = readMeta(…)`、
 #      `if let m = meta`、`meta.map { $0[…] }`、以及把它當引數傳進去的本檔函式的參數，只收這些名字上的
 #      字面字串下標；註解與字串字面裡的字不算，`--detach` 組 meta 的那個字典（寫入）也不算。看不懂的用法
-#      （傳給本檔以外的函式、非字面的 key、整個字典被拿去做別的事）一律報錯而不是略過——抽取靜默少算
-#      一個欄位，正是這項檢查要防的事。
+#      （傳給本檔以外的函式、非字面的 key、整個字典被拿去做別的事、把 readMeta 當成值來傳、在別的地方
+#      自己開 meta.json）一律報錯而不是略過——抽取靜默少算一個欄位，正是這項檢查要防的事。已知跟不到的
+#      兩種：在 readMeta 自己裡面讀欄位、存進 struct 的屬性再讀。
 #
 # 用法：test/lint-contract-enumerations.sh [contract.md] [codex-call]   預設 references/… 與 bin/…
-#       test/lint-contract-enumerations.sh --selftest   對 test/fixtures/contract-enum-bad/ 必須回非零
+#       test/lint-contract-enumerations.sh --selftest   把現行的契約與 code 各改壞一處，每一份都必須被抓到
 #       test/lint-contract-enumerations.sh --meta-reads [codex-call]   只印檢查 F 抽出的欄位與行號
 set -euo pipefail
 unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--selftest" ]; then
-  # 每一項檢查至少有一個故意做壞的 fixture；任何一個被接受就是護欄無牙。檔名第一個字母就是它要觸發的
-  # 檢查（a-… → [A]），而且那個標籤必須真的出現在輸出裡：只看「有沒有被拒絕」的話，一個因為別項檢查而
-  # 被拒絕的 fixture，會讓它自己那一項檢查即使被拿掉也照樣綠。#71 加入 F 之後這不再是假設——舊的
-  # a–d fixture 是加入那一句之前的契約副本，本來就會被 F 拒絕。
+  # 每一項檢查都有故意改壞的版本；任何一個被接受就是護欄無牙。改壞的版本從**現行**的契約或 code 當場產生，
+  # 一次只改一處，而且要求恰好報一條、就是檔名第一個字母的那項檢查（a-… → [A]）。以前是存在 fixtures/ 裡的
+  # 整份副本：契約一改它們就過時，會因為別的理由被拒絕，自己那一項檢查拿掉也照樣綠（#71）；欄位清單每加
+  # 一個，也得手動跟著改。要改的那段字不見了就報錯，不會默默少測一項。
   rc=0
-  expect_rejected_by_own_check() {   # <fixture> <contract> <code>
-    local tag out
-    tag="$(basename "$1" | cut -c1 | tr '[:lower:]' '[:upper:]')"
-    if out="$(bash test/lint-contract-enumerations.sh "$2" "$3" 2>&1)"; then
-      echo "lint-contract-enumerations selftest FAILED: $1 was accepted" >&2; rc=1
-    else
-      case "$out" in
-        *"[$tag] "*) ;;
-        *) echo "lint-contract-enumerations selftest FAILED: $1 was rejected, but not by check $tag" >&2; rc=1 ;;
-      esac
+  work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+  python3 - references/codex-call-contract.md bin/codex-call "$work" <<'MUTANTS' || rc=1
+import re, sys
+C, S = (open(p, encoding="utf-8").read() for p in sys.argv[1:3])
+out, bad = sys.argv[3], 0
+CN = "零一二三四五六七八九"
+def num(n): return CN[n] if n < 10 else (CN[n // 10] if n >= 20 else "") + "十" + (CN[n % 10] if n % 10 else "")
+def cn(t):
+    a, _, b = t.partition("十")
+    return CN.index(t) if "十" not in t else (CN.index(a) if a else 1) * 10 + (CN.index(b) if b else 0)
+def mutant(name, text, *edits):
+    """Each edit is (regex, replacement) and must match exactly once."""
+    global bad
+    for rx, rep in edits:
+        text, n = re.subn(rx, rep, text, flags=re.M)
+        if n != 1:
+            print(f"lint-contract-enumerations selftest FAILED: mutant {name}: `{rx}` matches {n} times, expected 1 — update the mutant", file=sys.stderr)
+            bad = 1; return
+    open(f"{out}/{name}", "w", encoding="utf-8").write(text)
+def code(line): return lambda m: m.group(0) + "\n" + line
+FIELDS = r"(本工具從 meta 讀的欄位共)([一二三四五六七八九十]+)(個——)"
+def bump(d): return (FIELDS, lambda m: m.group(1) + num(cn(m.group(2)) + d) + m.group(3))
+REAP = r"^func doForceReap\(.*$"
+# A — a stdout token the section does not list, and every way of not seeing one
+mutant("a-force-reap-token.swift", S, (r'print\("REAPED \\\(out\)"\)', r'print("RECLAIMED \\(out)")'))
+mutant("a-abort-token.swift", S, (r'^( +)print\("FAILED could not remove run dir \\\(dir\)"\); exit\(2\)', r'\1print("FAILED leftover \\(dir)"); exit(2)'))
+mutant("a-poll-terminal-token.swift", S, (r'Terminal\(line: "FAILED output missing or empty"', r'Terminal(line: "FAILED nothing written"'))
+mutant("a-print-over-two-lines.swift", S, (REAP, code('    print(\n        "RECLAIMED")')))
+mutant("a-print-variable.swift", S, (REAP, code('    print(id)')))
+mutant("a-stdout-handle.swift", S, (REAP, code('    FileHandle.standardOutput.write(Data())')))
+mutant("a-function-renamed.swift", S, (r"^func doForceReap\(", "private func doForceReap("))
+# B — both directions
+mutant("b-answer-not-listed.md", C, (r"`gone — removed, or being torn down by the caller that reported it`；", ""))
+mutant("b-listed-but-never-said.md", C, (r"(封閉列舉：)(`invalid run id`)", r"\1`unknown run id … cannot finalize run … give the prompt once`；\2"))
+mutant("b-new-die.swift", S, (REAP, code('    if id.isEmpty { die(\n        "a brand new answer") }')))
+mutant("b-new-log-exit.swift", S, (REAP, code('    if id.isEmpty { log("a brand new answer"); exit(1) }')))
+mutant("b-new-die-in-finalize.swift", S, (r"^func finalize\(.*$", code('    if id.isEmpty { die("a brand new answer") }')))
+mutant("b-die-variable.swift", S, (REAP, code('    if id.isEmpty { die(id) }')))
+# C — the table and the two numbers that follow it
+mutant("c-row-added.md", C, (r"^\| id 格式錯／從未存在／已完全清除 \|", "|新的結果 | 空 | 1 | x |\n\\g<0>"))
+mutant("c-next-row-number.md", C, (r"(上表封閉（.*?類推第)([一二三四五六七八九十]+)(列)", lambda m: m.group(1) + num(cn(m.group(2)) - 1) + m.group(3)))
+# D — numbering, lead-in, closing
+mutant("d-item-twice.md", C, (r"；\(6\) \*\*", "；(6) 另一種傷害；(6) **"))
+mutant("d-lead-in.md", C, (r"(寫得到 base 者可以，封閉列舉)六項", r"\1五項"))
+mutant("d-closing.md", C, (r"以上六項為封閉列舉", "以上五項為封閉列舉"))
+# E — a grep pattern R10-B5s relies on, twice in the code
+mutant("e-dup-spawn.swift", S, (r"^( +)try p\.run\(\).*$", r"\g<0>\n\1// try p.run()"))
+# F — list and count vs the code
+mutant("f-field-missing.md", C, bump(-1), (r"(讀的欄位共[^`]*(?:`\w+`、)*)`grace`、", r"\1"))
+mutant("f-field-extra.md", C, bump(+1), (r"(讀的欄位共[^`]*(?:`\w+`、)*)`grace`、", r"\1`grace`、`selftest_grace`、"))
+mutant("f-count.md", C, bump(+1))
+mutant("f-new-read.swift", S, (REAP, code('    if readMeta(id)?["brand_new"] != nil { return doForceReap(id: id) }')))
+mutant("f-unfollowed.swift", S, (REAP, code('    if let m = readMeta(id) { for (k, v) in m { log("\\(k)=\\(v)") } }')))
+mutant("f-typed-closure.swift", S, (REAP, code('    _ = readMeta(id).map { (d: [String: Any]) -> Bool in d["brand_new"] != nil }')))
+mutant("f-readmeta-as-value.swift", S, (REAP, code('    _ = [id].compactMap(readMeta).map { $0["brand_new"] }')))
+mutant("f-own-reader.swift", S, (REAP, code('    _ = FileManager.default.contents(atPath: id + "/meta.json")')))
+sys.exit(bad)
+MUTANTS
+  for f in "$work"/*; do
+    tag="$(basename "$f" | cut -c1 | tr '[:lower:]' '[:upper:]')"
+    case "$f" in *.md) set -- "$f" bin/codex-call ;; *) set -- references/codex-call-contract.md "$f" ;; esac
+    if out="$(bash test/lint-contract-enumerations.sh "$1" "$2" 2>&1)"; then
+      echo "lint-contract-enumerations selftest FAILED: $(basename "$f") was accepted" >&2; rc=1
+    elif [ "$(grep -c '^  \[' <<<"$out")" -ne 1 ] || ! grep -q "^  \[$tag\]" <<<"$out"; then
+      echo "lint-contract-enumerations selftest FAILED: $(basename "$f") must be rejected by check $tag alone; got:" >&2
+      printf '%s\n' "$out" >&2; rc=1
     fi
-  }
-  for f in test/fixtures/contract-enum-bad/*.md; do            # broken CONTRACT, real code
-    expect_rejected_by_own_check "$f" "$f" bin/codex-call
-  done
-  for f in test/fixtures/contract-enum-bad/*.swift; do         # real contract, broken CODE (check E)
-    expect_rejected_by_own_check "$f" references/codex-call-contract.md "$f"
   done
   # 檢查 F 的抽取本身（#71）：一個小的 Swift 檔把每一種讀取寫法、與每一種「長得像但不是 meta 讀取」的
   # 寫法各放一次，抽出的欄位必須恰好是下面這一串；另外幾個檔各放一個抽取跟不下去的用法，必須被拒絕
   # 而不是略過。
   want="alias_copy alias_unwrap call_direct call_nilcheck closure_named closure_shorthand interpolated optional_chain param_labelled param_positional top_level"
-  got="$(bash test/lint-contract-enumerations.sh --meta-reads test/fixtures/contract-enum-meta-forms.swift 2>&1 | cut -f1 | tr '\n' ' ' | sed 's/ $//')"
+  got="$(bash test/lint-contract-enumerations.sh --meta-reads test/fixtures/contract-enum-meta-forms.swift 2>&1 | cut -f1 | tr '\n' ' ' | sed 's/ $//')" || true   # keep going: the message below shows what came out
   if [ "$got" != "$want" ]; then
     echo "lint-contract-enumerations selftest FAILED: check F extracted «$got» from contract-enum-meta-forms.swift, expected «$want»" >&2; rc=1
   fi
@@ -73,7 +129,7 @@ if [ "${1:-}" = "--selftest" ]; then
   if ! bash test/lint-contract-enumerations.sh >/dev/null 2>&1; then
     echo "lint-contract-enumerations selftest FAILED: the real contract does not pass" >&2; rc=1
   fi
-  [ "$rc" -eq 0 ] && echo "lint-contract-enumerations selftest ok: every bad fixture rejected by its own check, check F extraction as expected, real contract accepted"
+  [ "$rc" -eq 0 ] && echo "lint-contract-enumerations selftest ok: every broken version rejected by its own check alone, check F extraction as expected, real contract accepted"
   exit "$rc"
 fi
 
@@ -91,34 +147,41 @@ errors = []
 def err(tag, msg): errors.append(f"[{tag}] {msg}")
 
 # ---------- check F's extractor: which meta.json fields does the Swift script read? ----------
-def swift_views(src):
+def swift_views(src, lits=None):
     """Two same-length views of the Swift source (offsets and line numbers preserved):
     code — comments blanked, so a `meta["x"]` written in a comment is not a read;
     skel — comments AND string-literal text blanked, interpolation code kept: brackets, commas and
            names inside a string can no longer confuse the structure matching below, while a read
-           inside "\\(meta["x"] ?? "")" is still seen."""
+           inside "\\(meta["x"] ?? "")" is still seen.
+    When `lits` is a list, every string literal is appended to it as (start, end, text, nested): text
+    has each interpolation collapsed to `…`; nested literals are the ones inside an interpolation."""
     n = len(src); code = list(src); skel = list(src)
     def blank(buf, a, b):
         for k in range(a, min(b, n)):
             if buf[k] != '\n': buf[k] = ' '
-    def scan_string(i):                      # src[i] opens a string; returns the index past its close
+    def scan_string(i, nested=False):        # src[i] opens a string; returns the index past its close
         q = '"""' if src.startswith('"""', i) else '"'
         j = seg = i + len(q)
+        text = []
         while j < n and not src.startswith(q, j) and (len(q) == 3 or src[j] != '\n'):
             if src.startswith('\\(', j):
                 blank(skel, seg, j + 2)
+                text += [src[seg:j], '…']
                 j = scan_code(j + 2, True)
                 blank(skel, j - 1, j)        # the interpolation's own closing paren
                 seg = j
             elif src[j] == '\\': j += 2
             else: j += 1
         blank(skel, seg, j)
+        if lits is not None:
+            text.append(src[seg:j])
+            lits.append((i, min(n, j + len(q)), ''.join(text).replace('\\"', '"'), nested))
         return min(n, j + len(q))
     def scan_code(i, in_interpolation):      # returns past the `)` closing an interpolation, else EOF
         depth = 0
         while i < n:
             c = src[i]
-            if c == '"': i = scan_string(i)
+            if c == '"': i = scan_string(i, in_interpolation)
             elif src.startswith('//', i):
                 j = src.find('\n', i); j = n if j < 0 else j
                 blank(code, i, j); blank(skel, i, j); i = j
@@ -205,6 +268,15 @@ def meta_reads(src):
     for s, e, _ in spans:
         for k in range(s, e):
             if top[k] != '\n': top[k] = ' '
+    # Reads that never pass through a followed `readMeta(…)` call: the function used as a value
+    # (`ids.map(readMeta)`), or meta.json opened somewhere else. Only readMeta, a line that writes the file,
+    # and recordServedTier (reads the whole object back to add one field, #111) may name it.
+    for m in re.finditer(r'(?<!func )\breadMeta\b(?!\s*\()|\.\s*readMeta\b', skel):
+        problems.append(f"L{line(m.start())}: `readMeta` is used as a value or through a member, so what is read from its result cannot be followed — `{src_line(m.start())}`")
+    for m in re.finditer(r'/meta\.json"', code):
+        owner = next((name for s, e, name in spans if s <= m.start() < e), '<top level>')
+        if owner not in ('readMeta', 'recordServedTier') and '.write(' not in src_line(m.start()):
+            problems.append(f"L{line(m.start())}: `{owner}` opens meta.json itself instead of calling readMeta — fields read there would not be counted — `{src_line(m.start())}`")
     scopes = [(name, skel, s, e, params) for name, defs in funcs.items() for s, e, params in defs]
     scopes.append(('<top level>', ''.join(top), 0, len(skel), []))
 
@@ -231,6 +303,9 @@ def meta_reads(src):
             if clo:
                 named = re.compile(r'\s*(\w+)\s+in\b').match(view, clo.end())
                 cend = close_of(view, clo.end() - 1, '{}')
+                if not named and re.compile(r'[^{}]*?\bin\b').match(view, clo.end(), cend) \
+                   and not re.compile(r'[^{}]*?\bfor\b[^{}]*?\bin\b').match(view, clo.end(), cend):
+                    return bad(a, "the closure names its parameter in a form check F cannot follow (only `name in` and `$0` are)")
                 work.append((named.group(1), named.end(), cend) if named else ('$0', clo.end(), cend)); return
             bound = re.search(r'\b(?:let|var)\s+(\w+)\s*=\s*\Z', pre)
             if bound and post(r'[ \t]*(?:,|\{|\)|;|\n|else\b|\?\?|\Z)'):
@@ -299,33 +374,34 @@ def section(heading_re):
     n = re.search(r'^#{1,%d} ' % level, rest, re.M)
     return rest[:n.start()] if n else rest
 
-def func_body(name):
-    """Body of `func <name>(` in the Swift script, up to the next top-level `func `/`// MARK`/`struct`/`enum` line."""
-    m = re.search(r'^func %s\(' % re.escape(name), S, re.M)
-    if not m: return ""
-    rest = S[m.end():]
-    n = re.search(r'^(func |// MARK|struct |enum |let |var )', rest, re.M)
-    return rest[:n.start()] if n else rest
+LITS = []
+CODE, SKEL = swift_views(S, LITS)
 
-def print_tokens(body):
-    """Literal stdout prefixes: every string literal inside a print(...) call — including the
-    branches of `print(cond ? "A" : "B")` (round 11's force-reap token is exactly that shape; a
-    regex anchored on `print("` silently extracted nothing and passed) — trimmed to the text
-    before the first \\( interpolation."""
-    out = set()
-    for m in re.finditer(r'^[^\n]*\bprint\((.*)\)[^\n]*$', body, re.M):
-        for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1)):
-            pre = re.split(r'\\\(', lit)[0].strip()
-            if pre: out.add(pre)
-    return out
+reported = set()
+def func_span(name, tag):
+    """(start, end) of a column-0 `func <name>(` … column-0 `}` (or the one-line function), else None."""
+    m = re.search(r'^func %s\s*\(' % re.escape(name), SKEL, re.M)
+    if not m:
+        if name not in reported: err(tag, f"{code_path} has no column-0 `func {name}(` — what it prints cannot be checked")
+        reported.add(name); return None
+    eol = SKEL.find('\n', m.end()); eol = len(SKEL) if eol < 0 else eol
+    if SKEL[m.start():eol].rstrip().endswith('}'): return m.start(), eol
+    e = re.compile(r'^\}', re.M).search(SKEL, m.end())
+    return m.start(), (e.end() if e else len(SKEL))
 
-def die_messages(body):
-    """die("…") literals with interpolations collapsed to …"""
+def calls(name_re, lo, hi):
+    """[(call start, args start, args end)] of every call matching name_re in SKEL[lo:hi]; comments and
+    string contents cannot match, and the argument list may run over several lines."""
     out = []
-    for m in re.finditer(r'die\("((?:[^"\\]|\\.)*)"', body):
-        lit = re.sub(r'\\\([^)]*\)', '…', m.group(1))
-        out.append(lit)
+    for m in re.compile(name_re + r'\s*\(').finditer(SKEL, lo, hi):
+        out.append((m.start(), m.end(), close_of(SKEL, m.end() - 1) - 1))
     return out
+
+def literals(lo, hi):
+    """Texts of the string literals in [lo, hi), interpolations collapsed to `…`, nested ones left out."""
+    return [t for a, b, t, nested in LITS if lo <= a < hi and not nested]
+
+def at(i): return f"L{SKEL.count(chr(10), 0, i) + 1}"
 
 # ---------- A: stdout tokens per function → per section ----------
 sec_map = {
@@ -336,7 +412,24 @@ sec_map = {
 for fn, hre in sec_map.items():
     sec = section(hre)
     if sec is None: err("A", f"contract has no section matching {hre}"); continue
-    for tok in sorted(print_tokens(func_body(fn))):
+    span = func_span(fn, "A")
+    if span is None: continue
+    spans = [span]
+    if fn == "doPoll":                                    # --poll's terminal states are built here and printed by finalize
+        t = func_span("terminalFromStatus", "A")
+        if t: spans.append(t)
+    toks = set()
+    for lo, hi in spans:
+        for c, a, b in calls(r'(?<![\w.])(?:print|Terminal)', lo, hi):
+            if SKEL.startswith('Terminal', c) and not re.match(r'\s*line\s*:', SKEL[a:b]): continue
+            if SKEL.startswith('Terminal', c): a, b = next(p for p in split_top(SKEL, a, b))
+            texts = literals(a, b)
+            if not texts: err("A", f"{fn} ({at(c)}) prints something other than a string literal, so its stdout token cannot be checked")
+            toks |= {t.split('…')[0].strip() for t in texts} - {''}
+        for m in re.compile(r'\b(?:FileHandle\s*\.\s*standardOutput|fputs|puts|putchar|fwrite|debugPrint)\b').finditer(SKEL, lo, hi):
+            err("A", f"{fn} ({at(m.start())}) writes output with `{m.group(0)}` — only print(\"…\") is checked")
+    if not toks: err("A", f"extracted zero stdout tokens from {fn} — the extractor is broken, not the contract")
+    for tok in sorted(toks):
         if f"`{tok}" not in sec:   # `TOKEN` or `TOKEN <path>` / `TOKEN …`
             err("A", f"{fn} prints stdout token `{tok}` but the contract section for it does not list it")
 
@@ -349,14 +442,18 @@ else:
     if not m:
         err("B", "cannot locate the §2 exit-1 closed list (`exit \\`1\\` 的答案不在上表 … 封閉列舉：… 本列舉封閉`)")
     else:
-        code_text = S
+        # One message = one string literal, or the literals of one die/log/.failed call joined. Text that is
+        # printed (stdout tokens) and text in comments is not an exit-1 answer.
+        printed = [(a, b) for _, a, b in calls(r'(?<![\w.])(?:print|Terminal)', 0, len(SKEL))]
+        messages = [t for a, _, t, nested in LITS if not nested and not any(lo <= a < hi for lo, hi in printed)]
+        messages += ['…'.join(literals(a, b)) for _, a, b in calls(r'(?:(?<![\w.])(?:die|log)|\.failed)', 0, len(SKEL))]
         for phrase in re.findall(r'`([^`]+)`', m.group(1)):
-            if phrase.startswith('--'): continue          # flag names, not answers
+            if phrase.startswith('--') or len(re.findall(r'[A-Za-z]+', phrase)) < 2: continue   # flag names and single words, not answers
             parts = [re.escape(p.strip()) for p in phrase.split('…') if p.strip()]
             if not parts: continue
-            pat = r'.*?'.join(parts)
-            if not re.search(pat, code_text, re.S):
-                err("B", f"§2 exit-1 list names `{phrase}` but no die/log string in {code_path} matches it")
+            pat = re.compile(r'.*?'.join(parts), re.S)
+            if not any(pat.search(t) for t in messages):
+                err("B", f"§2 exit-1 list names `{phrase}` but no single message in {code_path} contains it")
     # code → contract: every die in the background-mode entry points must match at least one
     # backticked answer the contract enumerates (the §2 exit-1 list, the `--abort` table, or the
     # `--force-reap` section). `…` inside a contract phrase is a wildcard. Symmetric with the
@@ -370,8 +467,15 @@ else:
         ph = re.sub(r'<[^>]+>', '…', ph)                  # `<path>` / `<dir>` placeholders are wildcards too
         parts = [re.escape(p.strip()) for p in ph.split('…') if p.strip()]
         if parts: phrases.append((ph, re.compile(r'.*?'.join(parts), re.S)))
-    for fn in ("doPoll", "doAbort", "doForceReap", "resolveRun", "refuseIfUntrusted"):
-        for msg in die_messages(func_body(fn)):
+    for fn in ("doPoll", "doAbort", "doForceReap", "finalize", "resolveRun", "refuseIfUntrusted"):
+        span = func_span(fn, "B")
+        if span is None: continue
+        exits = calls(r'(?<![\w.])die', *span)
+        exits += [c for c in calls(r'(?<![\w.])log', *span) if re.compile(r'\)\s*;?\s*exit\s*\(\s*1\s*\)').match(SKEL, c[2])]
+        for c, a, b in exits:
+            msg = '…'.join(literals(a, b))
+            if not msg:
+                err("B", f"{fn} ({at(c)}) exits 1 with a message that is not a string literal, so it cannot be checked"); continue
             if not any(rx.search(msg) for _, rx in phrases):
                 err("B", f"{fn} can exit 1 with «{msg[:90]}» — no backticked answer in §2 / `--abort` / `--force-reap` matches it (undocumented)")
 
@@ -388,11 +492,15 @@ def cn2int(s):
 ab = section(r'^### `--abort <id>`')
 if ab is None: err("C", "no `--abort` section")
 else:
-    rows = [l for l in ab.splitlines() if l.startswith('| ') and not l.startswith('| 情況')]
+    rows = [l for l in ab.splitlines() if l.lstrip().startswith('|')]
+    rows = [l for l in rows if not re.match(r'\s*\|\s*情況', l) and not re.match(r'\s*\|[\s:|-]+\Z', l)]   # header, separator
     m = re.search(r'上表封閉（([一二三四五六七八九十\d]+)列）', ab)
     if not m: err("C", "`--abort` table has no 「上表封閉（N 列）」 sentence")
     elif cn2int(m.group(1)) != len(rows):
         err("C", f"`--abort` table has {len(rows)} data rows but the text says 「{m.group(1)}列」")
+    nxt = re.search(r'類推第([一二三四五六七八九十\d]+)列', ab)
+    if m and nxt and cn2int(nxt.group(1)) != cn2int(m.group(1)) + 1:
+        err("C", f"`--abort` table is closed at 「{m.group(1)}列」 but the next sentence forbids row 「第{nxt.group(1)}列」")
 
 # ---------- D: §6 harm enumeration cardinality ----------
 s6 = section(r'^## 6\. ')
@@ -401,14 +509,16 @@ else:
     bl = next((l for l in s6.splitlines() if '寫得到 base 者可以' in l), None)
     if bl is None: err("D", "§6 has no 「寫得到 base 者可以」 bullet")
     else:
-        items = sorted({int(x) for x in re.findall(r'\((\d)\) ', bl)})
+        # an item starts right after a separator; 「第 (5) 項」 and the like are references, not items
+        items = [int(x) for x in re.findall(r'[；;。：*]\s*[（(](\d+)[)）]', bl)]
         lead = re.search(r'封閉列舉([一二三四五六七八九十\d]+)項', bl)
         tail = re.search(r'以上([一二三四五六七八九十\d]+)項為封閉列舉', bl)
         n = len(items)
-        if items != list(range(1, n+1)): err("D", f"§6 items are not 1..n: {items}")
-        if not lead: err("D", "§6 bullet has no lead-in 「封閉列舉 N 項」")
+        if items != list(range(1, n+1)): err("D", f"§6 items are not 1..n: {items}"); lead = tail = None
+        elif not lead: err("D", "§6 bullet has no lead-in 「封閉列舉 N 項」")
         elif cn2int(lead.group(1)) != n: err("D", f"§6 lead-in says {lead.group(1)} items, bullet lists {n}")
-        if not tail: err("D", "§6 bullet has no closing 「以上 N 項為封閉列舉」")
+        if items != list(range(1, n+1)): pass
+        elif not tail: err("D", "§6 bullet has no closing 「以上 N 項為封閉列舉」")
         elif cn2int(tail.group(1)) != n: err("D", f"§6 closing says {tail.group(1)} items, bullet lists {n}")
 
 # ---------- E: R10-B5s grep patterns unique in code ----------

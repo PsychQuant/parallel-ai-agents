@@ -433,8 +433,9 @@ test('#29 stats.lensProvenance 記錄 added / overridden / ignored', async () =>
 // ── #37 codex leg：artifact 不得經過 wrapper agent 的 context ────────────────
 // #37 的成因：codexPrompt 要 agent 先「讀」 artifact、再把它「寫」回暫存檔，
 // 同一份 bytes 兩次過 context（實測 ~976k token）。tool call 之間的模型延遲
-// 因此超過 runtime 的 180s no-progress 門檻，leg 被判 stall、從零重試五次。
-// 另一半：codex-call 是最長 600s 的阻塞呼叫，600 > 180 ⇒ 結構上保證觸發。
+// 因此超過 runtime 當時 180 秒的 no-progress 門檻，leg 被判 stall、從零重試五次。
+// 另一半：codex-call 是最長 600s 的阻塞呼叫，600 > 180 ⇒ 當時結構上保證觸發。
+// （現在的時限見 references/codex-call-contract.md §2，#55；artifact 不進 context 的要求不變。）
 
 const captureCodex = () => {
   const seen = []
@@ -530,6 +531,41 @@ test('#37 R7 S5 engine：--abort 的空 stdout／非零退出不是 leg 失敗�
   assert.ok(/`ABORTED` only when THIS call terminated the run/.test(p), '沒有說明 ABORTED 專指本次呼叫終止了 run')
   assert.ok(/empty stdout with exit 0 means the run was already finalized/.test(p), '沒有說明空 stdout + exit 0 = 別人已 finalize')
   assert.ok(/Neither is a leg failure and neither is a verdict — do not retry, do not record it as a finding/.test(p), '沒有交代 abort 的非 ABORTED 結果不得重試、不得記成判決')
+})
+
+// ── #52：被放棄的 codex 席次要回報已知的花費 ─────────────────────────────────
+test('#52 prompt：失敗回報在結果之後帶 codex-call 的花費行（poll 或 --abort 印的），沒有就寫 spent unknown 加 model／effort，不估算', async () => {
+  const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', codexModel: 'model-x', codexEffort: 'low' })
+  assert.match(p, /copy, verbatim, the line starting with `\[codex-call\] spent `/)
+  assert.match(p, /the poll that gave FAILED or TIMEOUT, or the --abort you ran after `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER`/)
+  assert.ok(p.includes('`spent unknown: codex-call printed no cost line (model=model-x effort=low)`'), '沒有花費行時沒有規定寫法，或沒帶 model／effort')
+  assert.match(p, /Never estimate a number/)
+  assert.ok(p.indexOf('[codex-call] spent ') < p.indexOf('Then quote the stderr of that same invocation'), '花費行要排在 stderr 之前：body 是頭部優先截斷')
+})
+
+test('#52 prompt：早停（step 4）印出 ABORTED 而還能回答時，要回同一種失敗 finding 並帶花費行', async () => {
+  const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
+  const step4 = p.split('\n\n').find((x) => x.startsWith('4. '))
+  assert.match(step4, /When it printed `ABORTED` after an early stop and you can still answer, return the failure finding of step 3/)
+  assert.ok(step4.includes('`stopped before a terminal state, and --abort was run (exit code 0)`'), '早停的結果行沒有規定寫法')
+  assert.match(step4, /spent line from the stderr of that --abort/)
+})
+
+test('#52 花費行原樣進入 cross-model pass incomplete 的 body：遮罩不吃掉時間、model、effort 與 token 數，長的 stderr 也擠不掉它', async () => {
+  const spent = '[codex-call] spent wall_clock=421s model=gpt-5.6-sol effort=xhigh usage input=11 cached_input=5 output=13 reasoning=7'
+  const { out, f } = await failFinding(`TIMEOUT (exit code 3)\n${spent}\n` + 'stderr line\n'.repeat(200))
+  assert.ok(fencedPart(f.body).inner.split('\n').includes(spent), `花費行不見了或被改寫：${f.body.slice(0, 400)}`)
+  assert.equal(f.severity, 'INFO')
+  assert.equal(out.verdict, 'PASS')
+})
+
+test('#52 codex agent 沒跑完（skip／throw）：engine 只知道 model 與 effort，照實寫，其餘寫明不知道', async () => {
+  for (const mock of [skip('codex'), boom('codex')]) {
+    const [f] = codexOut(await runEnsemble({ ...CODEX_ON, codexModel: 'model|x', codexEffort: 'low' }, mock))
+    const line1 = f.body.split('\n')[0]
+    assert.ok(line1.includes('model ` model\\|x `') && line1.includes('effort ` low `'), `第 1 行沒有 model／effort（或 | 沒跳脫）：${line1}`)
+    assert.match(line1, /wall clock and token usage are not known/)
+  }
 })
 
 test('#37 T6 用 --poll <id> 分開 tool call 輪詢，且明說 id 來自 tool output、shell 變數不跨呼叫', async () => {
@@ -682,6 +718,39 @@ test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也
       )
       assert.equal(calls, 0, `codexServiceTier=${JSON.stringify(bad)} 在 throw 之前已經派發了 agent`)
     }
+  }
+})
+
+// #43：報告要看得出 Codex 用哪個 model 與 effort、由誰執行，不必讀 source。
+test('#43 stats 回報交給 codex 席次的 model、effort 與執行者，和 codex-call 命令列相同；codex 關閉時是 null，略過時仍回報', async () => {
+  const flag = (p, name) => p.match(new RegExp(`--${name} '([^']*)'`))[1]
+  const ran = async (args) => {
+    const { seen, impl } = captureCodex()
+    const r = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', ...args }, impl)
+    assert.ok(seen[0].includes(`'/bin/cc' --detach`))
+    return { stats: r.stats, model: flag(seen[0], 'model'), effort: flag(seen[0], 'effort') }
+  }
+  const given = await ran({ codexModel: 'some-model', codexEffort: 'medium' })
+  assert.deepEqual([given.stats.codexModel, given.stats.codexEffort, given.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+  const args = { profile: 'code', diffFile: '/tmp/d.diff', codexCallPath: '/bin/cc', codexModel: 'some-model', codexEffort: 'medium' }
+  const off = await runEnsemble({ ...args, codexEnabled: false }, allPass)
+  assert.deepEqual([off.stats.codexModel, off.stats.codexEffort, off.stats.codexVia], [null, null, null], 'codex 關閉卻回報設定')
+  const skipped = await runEnsemble({ ...args, codexEnabled: true }, skip('codex'))
+  assert.deepEqual([skipped.stats.codexModel, skipped.stats.codexEffort, skipped.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+  const none = await runEnsemble({ ...args, profile: 'nope', codexEnabled: true }, allPass)
+  assert.deepEqual([none.stats.codexModel, none.stats.codexEffort, none.stats.codexVia], [null, null, null], '沒有派任何席次，卻回報 codex 設定')
+})
+
+test('#43 文件：會派 codex 席次的四個 skill 都要求報告印執行行，範本不寫死 Codex 的模型名', () => {
+  const root = join(__dirname, '..')
+  const gov = readFileSync(join(root, 'references', 'codex-governance.md'), 'utf8')
+  const section = gov.split('\n## ').find((s) => s.startsWith('報告裡的 Codex 執行行'))
+  assert.ok(section, 'codex-governance.md 沒有「報告裡的 Codex 執行行」一節')
+  for (const k of ['stats.codexModel', 'stats.codexEffort', 'stats.codexServiceTier', 'stats.codexVia']) assert.ok(section.includes(k), `執行行那一節沒有 ${k}`)
+  for (const skill of ['ensemble-code-review', 'ensemble-academic-review', 'ensemble-compose', 'ensemble-eval']) {
+    const md = readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.match(md, /Codex 執行行[^]{0,60}#43[^]{0,120}codex-governance\.md/, `${skill}/SKILL.md 沒有要求印 Codex 執行行`)
+    assert.ok(!/^- \*\*Codex GPT-/m.test(md), `${skill}/SKILL.md 的報告範本寫死了 Codex 的模型名`)
   }
 })
 
@@ -2423,7 +2492,8 @@ test('#76／#27 step 3 的「不要另起 run」只管這一輪在 step 2 輪詢
 test('#76／#27 到輪詢上限時寫出 --abort 實際印的字與它自己的 exit code，不寫死 (exit code 0)；兩份 SKILL.md 相同', async () => {
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
   assert.match(p, /`codex-call still answered RUNNING after 24 polls, the caller-side cap for --max-time 600; --abort printed: <its stdout, or nothing> \(exit code N\)` after `PAI_CODEX_POLL_CAP`, N being that --abort call's own exit status/)
-  assert.ok(!/--abort was run/.test(p), '仍寫死 abort 的結果')
+  // step 4（早停）規定的那一句只在 --abort 印 ABORTED 時用，那時 exit code 一定是 0；其餘段落不得寫死
+  assert.ok(!/--abort was run/.test(p.split('\n\n').filter((x) => !x.startsWith('4. ')).join('\n\n')), '仍寫死 abort 的結果')
   assert.match(p, /after `PAI_CODEX_POLL_CAP`, what it printed and its exit code belong in the one failure finding of step 3/, 'step 4 叫 agent 不要記，與 step 3 矛盾')
   for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
     const md = readFileSync(join(__dirname, '..', 'skills', skill, 'SKILL.md'), 'utf8')
