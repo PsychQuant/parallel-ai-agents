@@ -57,8 +57,12 @@
  *                                                     MIGRATION (#45): since #45 a `file` run needs bin/pai-codex-bundle (and, for a
  *                                                     directory, bin/pai-codex-bundle-dir + python3) beside codexCallPath. A consumer
  *                                                     that copied codex-call elsewhere must copy both, or pass codexBundlePath.
- *   codexModel   : string | null                     — model for the cross-model codex leg (fallback default = release-time snapshot of codex-pro governance, #23; ALL first-party skills + external consumers pass their resolved value)
- *   codexEffort  : string | null                     — reasoning effort for the codex leg (default 'xhigh')
+ *   codexModel   : string                            — model for the cross-model codex leg. REQUIRED when that leg is on
+ *                                                     (codexEnabled: true, or a profile that turns it on by default: code,
+ *                                                     academic). There is no built-in default (#49): absent, null, blank or a
+ *                                                     non-string THROWS before any dispatch. Skills resolve it with
+ *                                                     references/codex-governance.md (#23). Not read when the leg is off.
+ *   codexEffort  : string                            — reasoning effort for the codex leg; same rule as codexModel
  *   codexServiceTier: string | null                  — codex-call --service-tier for the codex leg (#122). Absent / null / '' →
  *                                                     'fast' (the pre-#122 value). codex-call maps fast|priority → priority and
  *                                                     flex → flex, and passes any other name through unchanged (e.g. ultrafast),
@@ -130,7 +134,7 @@
  * predates opts.model the option is ignored and dispatch degrades to pre-#20 inherit-session
  * behavior — dispatchModel then reports the REQUESTED model, so treat it as request-echo, not
  * runtime-measured. Note the codex lens nuance: agentModel pins only the Claude WRAPPER agent
- * that drives codex-call; the cross-model reasoning runs on args.codexModel (#22; fallback = codex-pro governance snapshot, #23).
+ * that drives codex-call; the cross-model reasoning runs on args.codexModel (#22; the caller resolves it, #23 / #49).
  *
  * EXTERNAL-CONSUMER CONTRACT (#20): the args surface above + the return shape are the STABLE
  * API for plugins that depend on this engine instead of vendoring a fork (first consumer:
@@ -140,14 +144,16 @@
  * require a major version bump + a migration note in CHANGELOG.md. profile:'custom' +
  * customLenses/includeLenses + contextBlock (pre-sentinel-wrapped by the consumer if the
  * content is untrusted) + diffFile + agentModel is the supported composition surface.
- * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the FIVE
+ * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the SIX
  * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
- * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), and an invalid
- * codexServiceTier (#122), which THROW before
+ * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), an invalid
+ * codexServiceTier (#122), and a codex leg that is on without codexModel or codexEffort (#49), which THROW before
  * any dispatch (arg-contract violations — callers wanting a soft failure must validate before
  * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent agentEffort mean
  * "send no effort"; null/''/absent checkpointDir mean the default location; null/''/absent
  * codexServiceTier mean 'fast'.
+ * MIGRATION (#49): a codex leg without codexModel / codexEffort used to run on built-in values. Now it throws.
+ * A caller that already passes both changes nothing; any other passes both, or codexEnabled: false.
  */
 
 export const meta = {
@@ -1797,8 +1803,6 @@ function codexPrompt(profile, A, ck) {
   const wrapper = A.codexCallPath || 'codex-call'
   const instr = A.codexInstructions || profile.codexInstructions || '你是嚴謹的審閱者，用繁體中文輸出，逐點標注嚴重性。'
   const maxTime = Number(A.codexMaxTime) || profile.codexMaxTime || 600 // academic papers need longer (input length + heavier reasoning)
-  const codexModel = A.codexModel || 'gpt-5.6-sol'   // #22 caller-governed; fallback = governance SNAPSHOT (#23) — authoritative source is codex-pro defaults.json, pai skills resolve live per references/codex-governance.md
-  const codexEffort = A.codexEffort || 'xhigh'
   // #37 redesign: background execution lives INSIDE bin/codex-call (--detach / --poll).
   // The bash helper that used to sit between this engine and the wrapper is gone — three
   // verify rounds on PR #47 showed every bash-side supervision mechanism brought its own
@@ -1832,8 +1836,8 @@ function codexPrompt(profile, A, ck) {
   }
   const codexCall = [
     shQuote(wrapper), '--detach',
-    '--model', shQuote(codexModel),
-    '--effort', shQuote(codexEffort),
+    '--model', shQuote(A.codexModel), // #22 / #49: from the caller only; presence checked before dispatch
+    '--effort', shQuote(A.codexEffort),
     '--service-tier', shQuote(A.codexServiceTier || 'fast'), // #122; shape checked before dispatch
     '--max-time', shQuote(String(maxTime)),
     '--instructions', shQuote(instr),
@@ -1866,7 +1870,7 @@ function codexPrompt(profile, A, ck) {
     : ''
   const runWhole = `Run that command exactly as given: it is the whole fenced block of step 1, first line to last.${carriesText}`
   return [
-    `You are the cross-model verifier in a ${profile.title} ensemble. Use Codex (${codexModel}, a different model family) as a BLIND reviewer, then convert its output into findings. Do NOT mention the Claude reviewers or feed Codex their findings — Codex stays a blind cross-model vote.`,
+    `You are the cross-model verifier in a ${profile.title} ensemble. Use Codex (${A.codexModel}, a different model family) as a BLIND reviewer, then convert its output into findings. Do NOT mention the Claude reviewers or feed Codex their findings — Codex stays a blind cross-model vote.`,
     DATA_GUARD,
     contextSection(A, 'codex'),
     artifactPath
@@ -1941,9 +1945,9 @@ try {
 const VALID_DISPATCH_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] // maintenance point: keep in sync with the runtime's Agent-tool enum
 if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includes(A.agentModel)) {
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
-  // The engine has five out-of-band exits, all arg-CONTRACT violations that abort before any
+  // The engine has six out-of-band exits, all arg-CONTRACT violations that abort before any
   // dispatch: this one, an invalid agentEffort (#115), a malformed checkpointDir / checkpointRun, a non-boolean
-  // checkpoint and a malformed codexServiceTier (#122) (below). Unknown-profile and
+  // checkpoint, a malformed codexServiceTier (#122) and a codex leg without codexModel / codexEffort (#49) (below). Unknown-profile and
   // empty-lens return findings-shaped guards instead.
   throw new Error(
     `invalid agentModel ${JSON.stringify(A.agentModel)} — accepted: ${VALID_DISPATCH_MODELS.join(' | ')} (unset/null/'' = opus)`
@@ -2107,6 +2111,14 @@ if (assembled.length === 0) {
 // Two-stage guard — cap the lens COUNT first (so 20 custom lenses can't blow past the ceiling even at
 // replicas=1), then clamp replicas against the remaining budget.
 const codexOn = A.codexEnabled != null ? !!A.codexEnabled : !!profile.codexDefault
+// #49: no built-in model or effort. A fixed value goes stale and then runs a model nobody chose, so a
+// codex leg without both is an arg-contract violation, like an invalid agentModel.
+const missingCodexArgs = ['codexModel', 'codexEffort'].filter((k) => typeof A[k] !== 'string' || !A[k].trim())
+if (codexOn && missingCodexArgs.length) {
+  throw new Error(
+    `the codex leg is on but ${missingCodexArgs.map((k) => `${k} (got ${JSON.stringify(A[k]) ?? 'nothing'})`).join(' and ')} must be a non-empty string — the engine has no built-in model or effort. Resolve both with references/codex-governance.md and pass them as args, or pass codexEnabled: false for a run without Codex.`
+  )
+}
 const maxAgents = Math.min(30, Math.max(4, Math.floor(Number(A.maxAgents) || MAX_AGENTS)))
 const maxBaseLenses = Math.max(1, maxAgents - (codexOn ? 1 : 0) - 1) // reserve Codex + DA
 if (assembled.length > maxBaseLenses) {

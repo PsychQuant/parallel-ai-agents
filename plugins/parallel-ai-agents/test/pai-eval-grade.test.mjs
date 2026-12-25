@@ -147,7 +147,7 @@ writeFileSync(harnessFile, `export async function runEnsemble({ agent, parallel,
 const { runEnsemble: rawRun } = await import(pathToFileURL(harnessFile).href)
 const noop = () => {}
 const ensemble = (args, agent) => rawRun({ agent, parallel: async (thunks) => Promise.all(thunks.map((f) => f())), pipeline: async () => [], phase: noop, log: noop, args })
-const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexCallPath: '/bin/codex-call' }
+const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexModel: 'test-model', codexEffort: 'test-effort', codexCallPath: '/bin/codex-call' }
 // label → 'skip'（回 null）｜'throw'｜findings array；沒列到的 agent 回空 findings
 const scripted = (plan) => async (_p, o) => {
   const what = plan[o && o.label]

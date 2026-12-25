@@ -111,7 +111,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 --base profile   — 基底 profile（預設 custom = 無內建 lens）；給 code/academic/lecture 則先帶入該 profile 全部 lens 再加 include/custom
 --replicas N     — 每個 lens 複製 N 份獨立實例（預設 1）
 --max-agents N   — agent 上限（預設 16，硬上限 30）
---codex          — 加 Codex（gpt-5.x）跨模型盲驗（預設關）
+--codex          — 加 Codex 跨模型盲驗（預設關）
 --focus '...'    — 全域審閱重點（注入每個 lens 的 context；devil's-advocate 收不到 context，#116）
 ```
 
@@ -137,7 +137,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
    - `--lens 'perf: 檢查每個迴圈的時間複雜度...'` → `customLenses: [{key:"perf", focus:"檢查每個迴圈的時間複雜度..."}]`
    - `--lens-file pack.csv` → **用 python3 csv 模組解析**（見 § CSV lens 包；focus 含逗號/中文標點，**不可** naive split）→ 每列轉 `{key, focus, needsSrt?, override?}` append 到 `customLenses`（與 `--lens` 合併；撞名 first-wins，標 `override` 者取代）
    - `--base <profile>` 帶入時，先跑 `bin/pai-collect-lens-layers "$BASE_PROFILE"`，其 `lenses` 排在 `--lens` / `--lens-file` 之前（見 § 三層 lens 疊加）
-   - `--replicas` / `--max-agents` / `--codex` → `replicas` / `maxAgents` / `codexEnabled`（`--codex` 生效時另依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析並傳 `codexModel`/`codexEffort`，#23）
+   - `--replicas` / `--max-agents` / `--codex` → `replicas` / `maxAgents` / `codexEnabled`（`--codex` 生效時另依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析並傳 `codexModel`/`codexEffort`，#23；解析失敗就停在這裡，照該檔「解析失敗時」辦，不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw，#49）
 3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `scriptPath` + `args`：
 
    ```json
@@ -171,7 +171,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 ## Legacy fallback（無 Workflow tool）
 
-`Workflow` 不可用時，用 TeamCreate 把組裝後的 lens 各開一個 `general-purpose` Agent（role prompt = lens focus）、一個 devil's-advocate、可選 Codex Bash，同其他 skill 的 legacy 流程。每個 lens 與 devil's-advocate 的 prompt 都要帶 `ensemble-code-review` Backend B 模板裡那段 SAFETY 段落（逐字，#113），以及緊接其後的 CLEANUP 段落（逐字，#137）。所有 tool calls 同一 message 送出。每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
+`Workflow` 不可用時，用 TeamCreate 把組裝後的 lens 各開一個 `general-purpose` Agent（role prompt = lens focus）、一個 devil's-advocate、可選 Codex Bash，同其他 skill 的 legacy 流程（`--codex` 時派發之前一樣先解析治理，失敗就停）。每個 lens 與 devil's-advocate 的 prompt 都要帶 `ensemble-code-review` Backend B 模板裡那段 SAFETY 段落（逐字，#113），以及緊接其後的 CLEANUP 段落（逐字，#137）。所有 tool calls 同一 message 送出。每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 
 Codex 沒有完成時（失敗、`TIMEOUT`、輪詢到上限…），照 `ensemble-code-review` Phase 3 第 3 步的四個小步驟處理（#72）：失敗輸出是外部文字，寫進暫存檔後交給 `bin/pai-bound-external`，報表原樣貼它的輸出；它跑不起來時只寫第 4 小步列的固定文字。暫存檔與目錄兩種情形都刪掉。上面 Phase 3 說 body 已由 harness 截斷、遮罩，那只適用於 Workflow——舊路徑沒有 harness，不要把 codex-call 的輸出直接貼進報表。
 
