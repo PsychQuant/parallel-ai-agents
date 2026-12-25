@@ -356,6 +356,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Docs
 
+- **`codex-call` 的契約改掉與程式對不上的說法（#54、#70 的 verify）**，程式的行為沒有變：
+  - §1 不再寫同步模式「逐 byte 不變」。用量行（#112）、參數解析（#80）早就改了它的輸出與 exit code。
+  - `--detach --output` 請給絕對路徑。給相對路徑、又在別的工作目錄 `--poll` 時，成功的 run 會被說成 `FAILED output missing or empty`，結果檔其實還在。
+  - exit `1` 的列舉刪掉一個程式從來不印的答案，補上漏掉的一個。狀態表改正三格：`--abort` 與等待中的 `--poll` 同時發生時誰先誰後會影響結果；`done` 的 run 也可能是 `FAILED` 或 `TIMEOUT`。
+  - §6 改正「#76 之後 engine 的席次讀不到別的檔」：把預設輸出換成 symlink 時，席次仍會讀到它指向的檔（刪除有擋住）。另外補上 `mkfifo meta.json` 會讓 `--abort` 停住而沒有送出訊號，這時用 `--force-reap`。
+  - §6 寫明 engine 有兩樣東西不在 0700 的 base 裡：`${TMPDIR:-/tmp}` 的暫存 prompt 檔，以及啟動命令執行期間 argv 裡的 `contextBlock` 全文。`contextBlock` 裡的本機路徑（第一行的指紋除外）會送到 Codex，兩份 SKILL.md 也寫了。
+  - §9 補上兩個一直沒列的限制：不帶 `--json-schema` 時，沒收到結束事件的回覆照樣寫檔、exit `0`（#93）；SSE 處理還沒做的部分（#100）。
 - **契約 §6 第 (5) 項補齊「寫得到 base」對 `meta.json`／`prompt.txt` 的全部傷害面（#54，round 10 S10-4；PR #62 verify 三輪後修訂）**：
   R11-2 已把 (5) 擴到 `prompt.txt`／`instructions`，但只寫了 `output` 與送出 prompt 兩半。本次對
   `bin/codex-call` 逐行核對後，列出本工具從 meta 讀的每一個欄位（清單與個數由 lint 核對，見 #71）並逐欄寫明效果；
