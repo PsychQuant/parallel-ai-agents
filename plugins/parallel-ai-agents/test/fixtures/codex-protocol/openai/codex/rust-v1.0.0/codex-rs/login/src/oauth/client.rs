@@ -16,6 +16,9 @@ impl<'a> OAuthClient<'a> {
         if let Some(token) = grant.refresh_token {
             parameters.push(("refresh_token", token));
         }
+        if let Some(resource) = grant.resource {
+            parameters.push(("resource", resource));
+        }
         self.exchange(&parameters).await
     }
 }

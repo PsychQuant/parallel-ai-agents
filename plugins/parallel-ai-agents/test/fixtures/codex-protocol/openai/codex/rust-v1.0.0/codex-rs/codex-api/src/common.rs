@@ -7,7 +7,12 @@ pub struct Reasoning {
         skip_serializing_if = "Option::is_none",
         serialize_with = "serialize_reasoning_effort"
     )]
-    pub effort: Option<Effort>,
+    pub effort: Option<ReasoningEffortConfig>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub enum TextFormatType {
+    JsonSchema,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -40,4 +45,12 @@ pub struct ResponsesApiRequest {
     pub reasoning: Option<Reasoning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<TextControls>,
+}
+
+/// WebSocket 那條路送的同一份請求。
+#[derive(Debug, Serialize)]
+pub struct ResponseCreateWsRequest<'a> {
+    pub model: &'a str,
+    pub input: &'a [ResponseItem],
+    pub reasoning: Option<&'a Reasoning>,
 }

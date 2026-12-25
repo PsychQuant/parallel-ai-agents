@@ -36,7 +36,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `codex-call-stream-framing.bats` | `../bin/codex-call` 的 SSE 分幀（#28）：切在 UTF-8 字中間、切在事件中間、最後一個事件沒有結尾空行、壞位元組，以及已有錯誤時不處理殘留事件 —— **macOS-only**。每一則都帶 `--_selftest-stream`，用 `--_selftest-cuts` 依位元組位移切段重播（`all` 在同一個程序內窮舉每個切點）、用 `--_selftest-end timeout` 以逾時結束重播，另有一則把每個位元組都切開的逐位元組重播，不會發 HTTPS |
 | `codex-call-auth.bats` | `../bin/codex-call` 的 `--auth chatgpt\|api-key` 與用量行（#112）—— **macOS-only**。請求端用 `--_selftest-request`（URL、method、header 名稱；`Authorization` 只印長度）與 `--_selftest-payload`，回覆端用 `--_selftest-stream`，非 200 的訊息用 `--_selftest-http-error`，背景模式用 `--_selftest-sleep`；兩個 key 變數在 setup 清掉，逐則給假值。每一則都帶鉤子或在送出前就被拒絕，不會發 HTTPS |
 | `codex-call-detach.bats` | `../bin/codex-call` 的背景模式（`--detach`／`--poll`／`--abort`／`--force-reap`；#37）—— **macOS-only**、95 case；全部走同一條 detach／lock／claim／poll 路徑，只用 `--_selftest-*` 旗標把 HTTP 換成 sleep＋寫檔（任何沒帶 selftest 旗標的 detach 都會真的發 HTTPS）。**不可與另一組 bats 在同一 checkout 並行**（`own_workers` 斷言是 checkout 級） |
-| `codex-protocol-conformance.bats` | `codex-protocol-conformance.py`（#123）：從官方 Codex 原始碼與真的 `../bin/codex-call` 抽出協定清單、做集合比對，並把差異開成 issue。全部離線：官方檔案用 `fixtures/codex-protocol/` 的虛構檔，`git`／`gh` 用 stub。抽取程式認不得 `codex-call` 的寫法時這裡會紅。說明見下面「官方協定的每日檢查」|
+| `codex-protocol-conformance.bats` | `codex-protocol-conformance.py`（#123）：從官方 Codex 原始碼與 `codex-call` 抽出協定清單、做集合比對，並把差異開成 issue。全部離線：官方檔案與 `codex-call` 用 `fixtures/codex-protocol/` 的虛構檔，`git`／`gh` 用 stub。只有第一則讀真的 `../bin/codex-call` 與 `codex-protocol-accepted.json`：抽取程式認不得 `codex-call` 的寫法時它會紅，補上或記下一項差異不會。說明見下面「官方協定的每日檢查」|
 | `skill-docs.bats` | repo 根目錄的 `README.md` 與 `../CLAUDE.md` 的 skill 表（#85）：`skills/` 底下每個目錄在兩個檔都要各有一列。前幾案是 selftest，在拋棄式副本上證明檢查會紅 |
 | `bats-teardown-safety.bats` | 護欄：macOS-only 的 `codex-call-*.bats` 在 setup 自我 skip 時，teardown 不能動到外部環境（#152：skip 發生在 `mktemp` 之前，teardown 卻 `rm -rf` 了繼承來的 `$TMP`）。以 `TMP` 指向 canary 目錄（並帶入同名的 `SETUP_DONE`、`BASE`、`HOME_ORIG`）跑每一支、斷言 canary 還在；detach 的 teardown 以 `chflags` stub 斷言沒有往下做。macOS + swift 上那幾支不 skip，本檔自己 skip。新增會 skip 的 bats 檔若有 teardown，teardown 以 setup 設的記號開頭 |
 | `lint-bats.sh` | 護欄：bats 檔內不得有裸 `!` 斷言（errexit 不觸發，斷言變 no-op；round 6 RC11）。`--selftest` 對 `fixtures/lint-bats-bad.bats` 必須拒絕 |
@@ -65,12 +65,15 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 |------|------|------|
 | `request:` 請求欄位（巢狀寫成 `text.format.schema`） | `codex-api/src/common.rs` 的 `ResponsesApiRequest` | `buildRequestBody` |
 | `event:` SSE 事件（官方只寫一行 log 的不算處理） | `codex-api/src/sse/responses.rs` | `processEvent` |
-| `refresh:` token 更新的欄位 | `login/src/oauth/client.rs` | `refreshIfNeeded` |
+| `refresh:` token 更新：ChatGPT 登入會送的欄位，與內容格式（`application/json` 之類） | `login/src/oauth/client.rs`；格式與傳 `None` 的欄位看呼叫端 `login/src/auth/manager.rs` | `refreshIfNeeded` |
 | `tier:` service tier 的線路值 | `protocol/src/config_types.rs` | `buildRequestBody` |
+| `ws-request:`、`ws-event:` 只出現在 WebSocket 那條路的欄位與事件 | `common.rs` 的 `ResponseCreateWsRequest`、`codex-api/src/endpoint/responses_websocket.rs` | 同上 |
+
+官方對 OpenAI 預設走 WebSocket，`codex-call` 走 HTTP SSE，所以 `ws-` 的項目多半不適用；仍然列出來由人判斷，因為那是官方實際使用的那條路。它們另有前綴：記成不適用之後，同一個名稱若也出現在 HTTP 那條路，會以 `request:`／`event:` 再報一次。
 
 第二個基準 `openai/codex-plugin-cc` 講的是本機 `codex app-server` 的 JSON-RPC，名稱不同，所以先用程式裡的 `APP_SERVER` 對照表翻成上面的名稱；對照表沒有的名稱以 `app-server:` 開頭列為差異。
 
-**不比的**：HTTP header（官方散在多個檔案裡組）、欄位的值，以及 `input` 裡每一項的內部欄位。
+**不比的**：HTTP header（官方散在多個檔案裡組）、token 更新的 URL、欄位的值、`input` 裡每一項的內部欄位、WebSocket 的握手與 `response.interrupt` 這則控制訊息，以及官方在上表以外的檔案裡處理的事件。
 
 **手動跑**（需要網路；官方檔案每個版本只下載一次，放在 `~/.cache/codex-protocol`）：
 
@@ -80,17 +83,24 @@ python3 test/codex-protocol-conformance.py check; echo "exit $?"   # 0 沒有差
 
 **每日的流程**：
 
-1. 查兩個官方 repo 最新的正式版 tag。版本、`codex-call`、比對程式與 `codex-protocol-accepted.json` 都和上次比過的相同就結束。「上次比過哪個版本」記在 Actions cache 的 key 裡，不寫進 repo；cache 沒了只會多比一次。
-2. 比對。官方改了寫法或搬了檔案而抽不出來時，job 變紅，訊息寫出是哪個檔、找不到什麼；修好之前每天都會紅。
-3. 有差異就開一張 IDD 格式的 issue，列出每一項的官方位置與 `codex-call` 位置。已經有開著的報告時不開第二張：差異相同就不動，不同就留言。
-4. 在新開的 issue 上跑 `/idd-all --pr --review`，停在 verified。**這一步預設不跑**，見下面的設定。
+1. 查兩個官方 repo 最新的正式版 tag。官方檔案每個版本只下載一次，放在 Actions cache；「上次比過哪個版本」就是它的 key，不寫進 repo，cache 沒了只會多下載一次。
+2. 比對，每天都做（讀的是下載好的檔案，不到一秒）。官方改了寫法或搬了檔案，抽取程式看不懂時，job 變紅，訊息寫出是哪個檔、哪一行；修好之前每天都會紅。看不懂的寫法一律停下、不略過：它可能就是新的欄位或事件。
+3. 開著的報告裡還沒有的差異，開成一張 IDD 格式的 issue，列出每一項的官方位置與 `codex-call` 位置；都已經有了就什麼都不寫。開完立刻鎖定：只有能寫這個 repo 的人可以留言。
+4. 在新開的 issue 上跑 `/idd-all --pr --review`，停在 verified。**這一步預設不跑**，見下面的設定。鎖定之前就有人留言的那一張也不跑。
 
-**一項差異有兩種結束方式**：在 `codex-call` 補上；或不適用（例如 `codex-call` 不送工具），在 `codex-protocol-accepted.json` 加一筆 `"<差異>": "<理由>"`。只關 issue 而兩樣都不做，下一次官方出新版時會再開一張。
+**一項差異有兩種結束方式**：在 `codex-call` 補上；或不適用（例如 `codex-call` 不送工具），在 `codex-protocol-accepted.json` 加一筆 `"<差異>": "<理由>"`。只關 issue 而兩樣都不做，隔天會再開一張。
 
 **維護者要做的設定**：
 
 - 步驟 1 到 3 不需要設定，用的是 workflow 自帶的 `GITHUB_TOKEN`。
-- 步驟 4 要三樣，缺一不可：安裝 [Claude GitHub App](https://github.com/apps/claude)；secret `ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN` 其中一個；repository variable `CODEX_PROTOCOL_IDD_ALL` 設成 `true`。這個 job 有寫入權限，打開之前先替 `main` 設 branch protection。沒打開時，在開出來的 issue 上手動執行 `/idd-all #N --review`。
+- 步驟 4 要三樣，缺一不可：
+  1. secret `CODEX_PROTOCOL_GITHUB_TOKEN`：能寫這個 repo 的**一個人的** fine-grained personal access token，範圍只選這個 repo，權限 Contents、Issues、Pull requests 都是 Read and write，期限設短。不能用 GitHub App 或 workflow 自帶的 token：IDD 以 `gh api user` 認出自己寫的 Diagnosis 與 PR，那兩種 token 沒有這個身分，會停在開 PR 之前。Diagnosis、PR 與 commit 的推送都會以這個人的名義出現。
+  2. secret `ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN` 其中一個。
+  3. repository variable `CODEX_PROTOCOL_IDD_ALL` 設成 `true`。
+
+  打開就表示接受 job 會安裝 Spectra 的指令（npm 套件 `@kaochenlong/spxa`）與它的授權。沒打開時，在開出來的 issue 上手動執行 `/idd-all #N --review`。
+- 步驟 4 的風險：這個 session 有寫入權限與 API 憑證，也能讀這個公開 repo 上別人寫的文字。鎖定只擋住它要處理的那一張 issue 的留言，擋不住它在過程中讀到的其他 issue 與 PR。打開之前替 `main` 設 branch protection（要求審核，也不讓這個 token 的帳號略過）；它推的其他 branch 不受保護。
+- 步驟 4 跑在 macOS runner 上，因為 `codex-call` 只能在 macOS 執行，它的 bats 在別的系統上全部略過。runner 上沒有 Codex 的登入，所以 verify 沒有跨模型那一席；PR 的 `test.yml` 照常跑。
 - 公開 repo 連續 60 天沒有活動時，GitHub 會停用排程的 workflow，要到 Actions 頁面重新啟用。
 
 **結果到 codex-pro**：走 codex-pro 既有的 re-vendor 流程，這裡不推送。本機的 Codex CLI 與這項檢查無關（比的是原始碼），不需要為它升級。

@@ -1,1 +1,9 @@
-{}
+{
+  "event:responsesapi.websocket_timing": "只有 WebSocket 那條路用它：engine_timing() 在 sse/responses.rs 定義，唯一的呼叫者是 endpoint/responses_websocket.rs；走 HTTP SSE 時官方只寫一行 log。查證版本 rust-v0.180.0。",
+  "ws-event:codex.rate_limits": "WebSocket 連線才有的用量通知。走 HTTP 時官方從回應的 header 讀同樣的數字，不是事件。查證版本 rust-v0.180.0。",
+  "ws-event:codex.response.metadata": "官方拿它更新模型清單的 ETag，只在 WebSocket 那條路；走 HTTP SSE 時只寫一行 log。codex-call 沒有模型清單。查證版本 rust-v0.180.0。",
+  "ws-event:response.interrupt.accepted": "回覆 client 在 WebSocket 上送出的 response.interrupt。HTTP SSE 沒有這個訊息，codex-call 以關閉連線中斷。查證版本 rust-v0.180.0。",
+  "ws-event:response.interrupt.failed": "同 response.interrupt.accepted。查證版本 rust-v0.180.0。",
+  "ws-request:generate": "WebSocket 建立連線後的預熱（false＝先不產生回覆）。HTTP 的請求沒有這個欄位。查證版本 rust-v0.180.0。",
+  "ws-request:previous_response_id": "同一條 WebSocket 連線上接續前一個回覆、只送新增的輸入。官方走 HTTP 時每次送完整的輸入，沒有這個欄位；codex-call 也是每次送完整的輸入。查證版本 rust-v0.180.0。"
+}
