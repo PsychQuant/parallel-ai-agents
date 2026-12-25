@@ -140,7 +140,7 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
   detach --_selftest-sleep 0 --_selftest-usage; old="$id"
   wait_status "$BASE/$old"; finished_after "$BASE/$old" 9
   sleep 2
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 0 --_selftest-gc-age 0 "p"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-gc-age 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
   grep -F "gc: run $old finished but was never reported" <<<"$stderr" \
@@ -152,7 +152,7 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
 sse() { local f="$1" e; shift; : >"$f"; for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done; }
 DELTA='{"type":"response.output_text.delta","delta":"hello"}'
 USAGE='"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8}}'
-stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 
 @test "usage: a stream that times out after its completion event still reports that event's usage" {
   sse "$T/a.sse" "$DELTA" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",$USAGE}}"

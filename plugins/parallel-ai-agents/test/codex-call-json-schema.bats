@@ -50,7 +50,7 @@ teardown() {
 
 # payload（JSON）裡的欄位，用 python3 取——macOS 內建，不假設有 jq
 pyjson() { local code="$1"; shift; python3 -c "import json,sys; d=json.load(sys.stdin); $code" "$@"; }   # 其餘參數 → sys.argv
-payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
+payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "$@"; }
 
 # 把每個參數當成一個 SSE 事件的 data 寫進 $1
 sse() {
@@ -59,7 +59,7 @@ sse() {
   local e
   for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done
 }
-stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 
 DELTA_OPEN='{"type":"response.output_text.delta","delta":"{\"answer\":"}'
 DELTA_CLOSE='{"type":"response.output_text.delta","delta":"\"five\"}"}'
@@ -235,7 +235,7 @@ print("ok")' <<<"$output"
 # ── 背景模式：schema 經 meta.json 交給 worker ──────────────────────────────────
 
 @test "--detach writes the schema text, unchanged, into meta.json" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --json-schema "$T/schema.json" --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --json-schema "$T/schema.json" --instructions i "prompt"
   [ "$status" -eq 0 ]
   id="$output"
   run pyjson '
@@ -248,7 +248,7 @@ print("ok")' "$T/schema.json" <"$BASE/$id/meta.json"
 }
 
 @test "--detach without --json-schema writes no json_schema key" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "prompt"
   [ "$status" -eq 0 ]
   id="$output"
   run pyjson 'assert "json_schema" not in d, d; print("ok")' <"$BASE/$id/meta.json"
@@ -258,7 +258,7 @@ print("ok")' "$T/schema.json" <"$BASE/$id/meta.json"
 }
 
 @test "--detach with a trailing-comma schema fails before a run is created" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --json-schema "$T/trail_obj.json" --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --json-schema "$T/trail_obj.json" --instructions i "prompt"
   [ "$status" -eq 1 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
@@ -266,7 +266,7 @@ print("ok")' "$T/schema.json" <"$BASE/$id/meta.json"
 }
 
 @test "--detach with a broken schema fails before a run is created" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --json-schema "$T/broken.json" --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --json-schema "$T/broken.json" --instructions i "prompt"
   [ "$status" -eq 1 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
@@ -286,7 +286,7 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
       done
       sleep 0.1
     done ) &
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-prelock-sleep 3 --json-schema "$T/schema.json" --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-prelock-sleep 3 --json-schema "$T/schema.json" --instructions i "p"
   wait
   if [ "$status" -eq 0 ]; then id="$output"; run "$BIN" --poll "$id" --wait 20; fi
   [[ "$output" == *"json_schema"* ]]
@@ -398,7 +398,7 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
 
 @test "--_selftest-stream is refused together with --detach" {
   sse "$T/ok.sse" "$DELTA_OPEN" "$DELTA_CLOSE" "$COMPLETED"
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --_selftest-stream "$T/ok.sse" "p"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-stream "$T/ok.sse" "p"
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"--_selftest-stream is only supported in synchronous mode"* ]]
 }

@@ -28,7 +28,7 @@ teardown() {
   export HOME="$HOME_ORIG"
 }
 
-payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
+payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "$@"; }
 
 # 產生一份恰好 $2 bytes 的合法 schema（長度補在 description）
 sized_schema() {
@@ -68,7 +68,7 @@ PY
   # 真的 --detach 寫出 meta.json 與 prompt.txt（worker 走 selftest），再把它們放進一個新的 run、拿掉 selftest
   # 欄位，讓 worker 走送出請求的那條路；`--_selftest-payload` 在組好請求、讀憑證之前把它印出來。
   # 用 --auth api-key，而 worker 的環境沒有 key：鉤子若失效，結果是「沒有 API key」，不會發 HTTPS。
-  run --separate-stderr env CODEX_API_KEY=fake-key-for-tests "$BIN" --detach --_selftest-sleep 5 --auth api-key \
+  run --separate-stderr env CODEX_API_KEY=fake-key-for-tests "$BIN" --detach --model m --effort e --_selftest-sleep 5 --auth api-key \
     --json-schema "$T/ordered.json" --instructions "be terse" "score this"
   [ "$status" -eq 0 ]
   id="$output"

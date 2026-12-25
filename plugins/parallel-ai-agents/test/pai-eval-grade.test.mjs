@@ -147,7 +147,7 @@ writeFileSync(harnessFile, `export async function runEnsemble({ agent, parallel,
 const { runEnsemble: rawRun } = await import(pathToFileURL(harnessFile).href)
 const noop = () => {}
 const ensemble = (args, agent) => rawRun({ agent, parallel: async (thunks) => Promise.all(thunks.map((f) => f())), pipeline: async () => [], phase: noop, log: noop, args })
-const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexCallPath: '/bin/codex-call' }
+const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexModel: 'test-model', codexEffort: 'test-effort', codexCallPath: '/bin/codex-call' }
 // label → 'skip'（回 null）｜'throw'｜findings array；沒列到的 agent 回空 findings
 const scripted = (plan) => async (_p, o) => {
   const what = plan[o && o.label]
@@ -248,9 +248,9 @@ test('流程附註（context not sent／args.json not saved／scratch）不是�
 
 test('#74 replicas：同一個 lens 只要有一個 replica 跑完，它的 finding 就是真實 finding（stats 規則不過度排除）', async () => {
   const real = { severity: 'HIGH', title: 'hallucinated reference', file: 'paper.md', body: 'tanaka 2019 not found' }
-  let n = 0
   const agent = async (_p, o) => {
-    if (o && /^review:security#/.test(o.label)) { if (n++ === 0) return null; return { findings: [real] } }
+    if (o && o.label === 'review:security#1') return null // 每次都沒有結果：null 會重派一次（#124）
+    if (o && /^review:security#/.test(o.label)) return { findings: [real] }
     return { findings: [] }
   }
   const out = await ensemble({ profile: 'code', file: '/x', codexEnabled: false, replicas: 2 }, agent)

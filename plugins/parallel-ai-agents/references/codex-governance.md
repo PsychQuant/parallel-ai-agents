@@ -25,11 +25,11 @@ fi
 # 解析（per codex-pro profile-contract.md §2：defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層）：
 # 路徑用 argv 傳給 python，不內插進程式碼字串（#48 verify finding #11）
 CODEX_MODEL=$(python3 - "$CP_DEFAULTS" <<'PY'
-import json, sys; print(json.load(open(sys.argv[1]))['model'])
+import json, sys; print(json.load(open(sys.argv[1])).get('model') or '')
 PY
 )
 CODEX_EFFORT=$(python3 - "$CP_DEFAULTS" <<'PY'
-import json, sys; print(json.load(open(sys.argv[1]))['effort'])
+import json, sys; print(json.load(open(sys.argv[1])).get('effort') or '')
 PY
 )
 # profile.yaml overlay（扁平 YAML regex parse，不依賴 PyYAML；同 key 取第一個命中）：
@@ -41,14 +41,26 @@ for PF in "$HOME/.codex-pro/profile.yaml" "./.codex-pro/profile.yaml"; do
 done
 # 形狀驗證（#48 verify finding #1）：這兩個值會進 shell 命令列（engine 組 codex-call 命令）與 HTTP body，
 # 而 profile.yaml 是 repo 內、fork PR 可改的檔案。只准 [A-Za-z0-9._-]，否則 fail-fast——靜默送出比失敗糟（#205 判準）。
-case "$CODEX_MODEL"  in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: model 值為空或含非法字元，拒絕送出" >&2; exit 1 ;; esac
-case "$CODEX_EFFORT" in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: effort 值為空或含非法字元，拒絕送出" >&2; exit 1 ;; esac
+case "$CODEX_MODEL"  in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: model 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 model: <名稱>，或改跑 codexEnabled=false）" >&2; exit 1 ;; esac
+case "$CODEX_EFFORT" in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: effort 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 effort: <等級>，或改跑 codexEnabled=false）" >&2; exit 1 ;; esac
+printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 ```
 
 > **連動點**：`test/codex-profile.bats` 的 `resolve_field` / `resolve_layers` 逐字鏡像上面這段。codex-pro#18（引號 / 註解 / 重複 key 語意）與 codex-pro#19（project 層 cwd 錨定）改契約時，本段與該 bats 必須一起改。
 
-解析值以 Workflow args `codexModel` / `codexEffort` 傳入 engine（#22 契約），或以顯式 `--model` / `--effort` 傳給 `bin/codex-call` 直呼。
+成功時 stdout 恰好兩行：`CODEX_MODEL=<值>`、`CODEX_EFFORT=<值>`。每次 Bash 呼叫都是新的 shell，變數不會留到下一次，所以把印出的**字面值**寫進 Workflow args `codexModel` / `codexEffort`（#22 契約），或寫進直呼 `bin/codex-call` 的 `--model` / `--effort`。
 
-## Baked fallbacks 的地位
+## 解析失敗時
 
-engine 的 args 預設值與 `bin/codex-call` 的內建 default 是**治理 snapshot**（release 當下 codex-pro defaults 的快照），只服務不傳參的 legacy caller — **authoritative source 永遠是 codex-pro 的 `defaults.json`**。換代時 snapshot 隨 release 更新，但 skills 走本檔解析、不吃 snapshot。
+上面那段非零結束（codex-pro 缺席或太舊、哪一層都沒有給 model 或 effort、值含非法字元）→ **整個審閱停在這裡**：
+
+- 把它的 stderr 原樣告訴使用者，不派發任何 agent（Backend B 的 Claude teammates 也不派）。
+- 不自己挑一個模型，也不自己改成 `codexEnabled: false`。使用者要的是含 Codex 的審閱；少了這一席要由使用者決定，不能默默少跑。
+- 使用者決定不要 Codex 時，才以 `codexEnabled: false` 重新開始，報告寫明這次沒有跨模型盲驗。
+
+## 沒有內建預設（#49）
+
+engine 與 `bin/codex-call` 都沒有內建的 model / effort。以前兩邊各帶一份 codex-pro 預設值的快照給不傳參的呼叫端用，換代之後會過時，然後默默跑在沒人選的模型上。現在少傳任一個（含空字串）都會停下：
+
+- engine：Codex 那一席開著（`codexEnabled: true`，或沒寫而 profile 是預設就開的 `code`、`academic`）而缺 `codexModel` 或 `codexEffort` → 派發前 throw。
+- `bin/codex-call`：新的呼叫（同步或 `--detach`）缺 `--model` 或 `--effort` → exit 1，不建立 run、不送出任何請求。

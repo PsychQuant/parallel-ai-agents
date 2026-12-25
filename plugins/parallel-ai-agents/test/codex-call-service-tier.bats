@@ -31,7 +31,7 @@ teardown() {
   export HOME="$HOME_ORIG"
 }
 
-stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 
 # 用法：sse <out> <事件 JSON>...
 sse() {
@@ -138,7 +138,7 @@ poll_done() {  # $1=id → 設 POLL_ERR；stdout 必須恰好是一行 DONE
 # ── 背景模式 ───────────────────────────────────────────────────────────────────
 
 @test "tier: --detach records the served tier in meta.json beside the requested one, and --poll repeats the line" {
-  run --separate-stderr "$BIN" --detach --service-tier fast --_selftest-sleep 0 --_selftest-usage "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --service-tier fast --_selftest-sleep 0 --_selftest-usage "hi"
   [ "$status" -eq 0 ]; id="$output"
   wait_status "$BASE/$id"
   [ "$(meta_field "$BASE/$id" service_tier)" = '"fast"' ]
@@ -150,7 +150,7 @@ poll_done() {  # $1=id → 設 POLL_ERR；stdout 必須恰好是一行 DONE
 }
 
 @test "tier: --poll repeats the warning when the served tier differs; still DONE, exit 0" {
-  run --separate-stderr "$BIN" --detach --service-tier ultrafast --_selftest-sleep 1 --_selftest-usage "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --service-tier ultrafast --_selftest-sleep 1 --_selftest-usage "hi"
   [ "$status" -eq 0 ]; id="$output"
   # --wait：poll 開始時 worker 還沒記下實際的 tier，回報時要讀到新的 meta.json
   run --separate-stderr "$BIN" --poll "$id" --wait 20
@@ -159,14 +159,14 @@ poll_done() {  # $1=id → 設 POLL_ERR；stdout 必須恰好是一行 DONE
 }
 
 @test "tier: a finished run whose worker recorded no served tier is served=unknown" {
-  run --separate-stderr "$BIN" --detach --service-tier ultrafast --_selftest-sleep 0 "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --service-tier ultrafast --_selftest-sleep 0 "hi"
   [ "$status" -eq 0 ]; id="$output"
   poll_done "$id"
   grep -qxF '[codex-call] service_tier requested=ultrafast served=unknown' <<<"$POLL_ERR"
 }
 
 @test "tier: --detach without --service-tier records nothing and --poll prints no tier line" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 0 --_selftest-usage "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-usage "hi"
   [ "$status" -eq 0 ]; id="$output"
   wait_status "$BASE/$id"
   [ "$(meta_field "$BASE/$id" service_tier_served)" = '(absent)' ]

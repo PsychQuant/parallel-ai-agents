@@ -30,7 +30,7 @@ ensemble（以 code profile 為例）
 │   ├── correctness — 邏輯、bug、edge case
 │   └── security — 攻擊者視角
 ├── devil's-advocate — 讀上面完稿、反駁「通過/LOW」（downstream node，非 live SendMessage）
-└── Codex（gpt-5.x — model 由 codex-pro 治理契約解析（references/codex-governance.md，#23）；跨模型盲驗，--codex 開）
+└── Codex（model 與 effort 由 codex-pro 治理契約解析，沒有內建預設（references/codex-governance.md，#23、#49）；跨模型盲驗，--codex 開）
 ```
 
 `Workflow` tool 不存在的舊版 Claude Code → fallback **Backend B — legacy TeamCreate fan-out**（同一 message 啟動 N 個 general-purpose Agent + Codex Bash）。兩 backend 報表一致。
@@ -57,13 +57,13 @@ Swift script wrapper，取代原本的 `codex exec --full-auto`。設計目的�
 | 依賴 | `codex` CLI 安裝 | macOS 內建 swift（Xcode CLT）|
 | 背景執行 | 無 | **`--detach` / `--poll <id> [--wait N]` / `--abort <id>`**（#37）：worker 是單一程序，生存靠 `fcntl` record lock、身分靠 `F_GETLK` 持鎖者 pid、只收 CSPRNG run id 不收路徑。終態「恰好回報一次」= 三個機制：`<id>/claim` 的 fcntl 鎖（**由 detach 與 run 一起建立**，caller 永不建立）、印出前 `reported` 落地、沒有 claim 不刪不印（契約 §2；發訊號不在其內——止血由 worker 鎖單獨回答）。**`--force-reap <id>`**（round 10）是人下達的逃生命令：lock 被 `rm`／置換／換成 FIFO 之後 poll／abort 都不保證（契約 §9 S9-1／S9-2），它不信任 lock、以 argv 找 worker、繞過 claim 直接清——engine 的 prompt 不得自動用它。契約：`references/codex-call-contract.md` |
 
-範例：
+範例（`--model` 與 `--effort` 必填，沒有內建預設，#49；兩個值依 `references/codex-governance.md` 解析）：
 
 ```bash
 codex-call \
   --output result.md \
-  --model "$CODEX_MODEL" \   # 依 references/codex-governance.md 解析（#23）
-  --effort xhigh \
+  --model "$CODEX_MODEL" \
+  --effort "$CODEX_EFFORT" \
   --max-time 600 \
   --instructions "你是嚴謹 reviewer。" \
   --prompt-file prompt.txt
@@ -72,7 +72,7 @@ codex-call \
 或 stdin：
 
 ```bash
-echo "..." | codex-call --output out.md --model "$CODEX_MODEL" --effort "$CODEX_EFFORT"   # 治理解析見 references/codex-governance.md
+echo "..." | codex-call --output out.md --model "$CODEX_MODEL" --effort "$CODEX_EFFORT"
 ```
 
 Wrapper 在 plugin 安裝時自動加入 PATH（透過 `bin/`），所以直接呼叫名字即可，不需要絕對路徑。

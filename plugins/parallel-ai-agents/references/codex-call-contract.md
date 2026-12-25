@@ -8,10 +8,10 @@
 **在 #35 之前它沒有任何介面穩定性承諾**——codex-pro 的契約明文排除它、pai #20 凍結的是 engine。
 本檔補上這一層。比照 pai #20 對 engine 的做法：**breaking change 需 major bump + CHANGELOG migration note。**
 
-## 1. 同步模式（既有，逐 byte 不變）
+## 1. 同步模式（既有；除了 #49 的必填旗標，逐 byte 不變）
 
 ```
-codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time S]
+codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
            [--auth chatgpt|api-key] [--instructions TEXT] [--image FILE]... [--json-schema FILE]
            [--prompt-file FILE | PROMPT | -- PROMPT]
 ```
@@ -35,7 +35,11 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   `no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`；`-1001` 是逾時。以前一律是 `HTTP 0: (no body)`。
   200 之後中斷是 `stream interrupted (<domain> <code>): <說明>`；token 更新失敗以 `token refresh failed: ` 開頭；
   有收到回應的失敗維持 `HTTP <status>…`。這些文字給人看，不是判斷依據（見上一條）。
-- 這條路徑是 codex-pro producer skills 走的；本契約保證它**逐 byte 不變**。
+- 這條路徑是 codex-pro producer skills 走的；本契約保證兩個必填旗標都給了的呼叫**逐 byte 不變**。
+- **`--model M`、`--effort E`（#49 起必填，沒有內建預設；同步模式與 `--detach` 皆然）**：少給任一個 → exit `1`，在讀 prompt、
+  讀 auth、建立任何 run 之前，訊息點名缺的旗標。空字串或只有空白視為沒給（`--model "$沒設的變數"` 就是這樣）。值本身不檢查，
+  原樣送出，由後端判定。同步模式照舊先檢查 `--output`。`--poll`／`--abort`／`--force-reap` 不送請求，不需要這兩個旗標。
+  以前沒給時用寫死的值，見 §8 的遷移說明。
 - **`--image FILE`（v2.24.0+，#87；可重複，只限同步模式）**：每張圖以
   `{"type":"input_image","image_url":"data:<mime>;base64,…"}` 依命令列順序接在 user message 的
   `input_text` 之後。送出前逐張驗證，任何一張不合格整通呼叫 exit `1`、**在讀 auth 之前**、不發任何請求：
@@ -140,7 +144,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 ### `--detach`
 
 ```
-codex-call --detach [--output FILE] [同步模式的其餘旗標] [--prompt-file FILE | PROMPT]
+codex-call --detach --model M --effort E [--output FILE] [同步模式的其餘旗標] [--prompt-file FILE | PROMPT]
 ```
 
 - 同步驗證參數並讀取 prompt（錯誤**同步**浮現，不進背景才發現），啟動 worker，**等到 worker 已持鎖、或已寫出 `status`** 才返回（readiness handshake，細節見下一條；worker 啟動失敗＝detach 同步失敗，stderr 附 `worker.log` 尾段）。實測 worker 從啟動到持鎖需 0.6–1.0 s；沒有這個 handshake，這段視窗內的 poll 會把合法 run 判成 terminal 並清除。
@@ -163,6 +167,8 @@ codex-call --detach [--output FILE] [同步模式的其餘旗標] [--prompt-file
   `service_tier_served`（實際的值，或 `unknown`；讀回整份、加一個欄位、整份換掉，其他欄位原樣）。`--poll` 回報 `DONE`
   時由這兩個欄位組出 §1 的 service tier 行印到 stderr，沒有 `service_tier_served` 就是 `served=unknown`。沒有要求 tier 的
   run 不寫這個欄位、也不印。`meta.json` 隨 run 目錄在回報後刪除，所以要留下紀錄的呼叫端要自己存那一行。
+- `meta.json` 的 `model` 與 `effort` 一定有值（#49）。worker 讀到缺少或空白的值時以 `1 meta.json has no model or no effort`
+  結束，**不會**改用別的值送出。舊版建立的 run 都記了這兩個值，不受影響。
 - `--max-time` 在 `--detach` 下必須是**正整數**（垃圾值 / `0` / 負數 → exit 1、不建 run）。同步路徑維持歷史行為（§1 逐 byte 不變），不加驗證。
 - worker 是**單一程序**（本 script 以 `--_worker <id>` 重新執行自己，路徑為 `argv[0]` 的 realpath，不依賴 cwd / PATH），Foundation 的 `Process` 讓 worker 成為**自己的 process-group leader**，終端 SIGHUP 只送前景 process group，所以 launcher 的終端斷線不會殺到 worker；**不做 `setsid()`**——對 group leader 呼叫 `setsid(2)` 依定義必失敗 EPERM（round 5 L8 實測 100%），「自成 session」從未成立也不承諾；stdio 全部導向 run 目錄內的檔案，**不繼承** caller 的 pipe（否則 `$(codex-call --detach …)` 會阻塞到 run 結束）。
 
@@ -353,6 +359,20 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - §1、§2 的旗標名（含 round 10 新增的 `--force-reap`）、stdout 格式、exit code、§3 的 id 格式與 base 路徑：**STABLE**。變更需 major bump + migration note。新增旗標與新增 stdout token（`REAPED`）不是 breaking change——既有 caller 不會收到它們。
 - §7 隱藏旗標：可在 minor 內變更。
 - 消費者釘 SHA（codex-pro）時，本檔的版本欄與 `CHANGELOG.md` 是判斷「要不要 re-vendor」的依據。
+
+### 遷移說明：`--model` 與 `--effort` 變成必填（#49，breaking）
+
+隨下一個 major 版發布。改的只有這一項；其他旗標、stdout 格式、id 格式與 base 路徑都沒變，也沒有新的 exit code。
+
+| 呼叫端現在怎麼叫 | 要做什麼 |
+|---|---|
+| 兩個都給，而且值不會是空的 | 不用改。同一條命令在舊版與新版都能用，不需要先偵測版本 |
+| 少給一個或兩個都沒給 | 兩個都給。以前補上的是 release 當下寫死的一組值，會過時；現在 exit `1` |
+| 從變數帶入，變數可能沒設 | 先確認解析有結果。空值以前原樣送到後端，現在 exit `1` |
+
+- 值從哪裡來由呼叫端決定。本 plugin 的 skill 依 `references/codex-governance.md` 從 codex-pro 解析；其他呼叫端可以照用，也可以自己指定。
+- 只想知道「通不通」的小呼叫（例如額度探測）也算新的呼叫，一樣要給兩個。把 exit `1` 當成「不知道」處理的探測程式不會報錯，但從此問不出結果，要特別檢查。
+- engine（`workflows/ensemble-workflow.js`）同時改：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` 時在派發前 throw。
 
 ## 9. Known limitations（round 7 明確排除——寫在這裡，不是默默不做）
 

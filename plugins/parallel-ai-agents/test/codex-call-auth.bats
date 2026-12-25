@@ -38,9 +38,9 @@ teardown() {
 }
 
 pyjson() { local code="$1"; shift; python3 -c "import json,sys; d=json.load(sys.stdin); $code" "$@"; }
-request() { "$BIN" --output "$T/out.md" --_selftest-request "$@"; }
-payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
-stream()  { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+request() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request "$@"; }
+payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "$@"; }
+stream()  { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 httperr() { "$BIN" --_selftest-http-error "$@"; }
 
 sse() {
@@ -97,7 +97,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "a key in the environment does not select the API route" {
-  run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" CODEX_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --_selftest-request "hi"
+  run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" CODEX_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request "hi"
   [ "$status" -eq 0 ]
   [[ "$output" != *"$FAKE_KEY"* ]]
   [[ "$output" != *"$OTHER_KEY"* ]]
@@ -106,11 +106,11 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "the request body is the same on both routes" {
-  run --separate-stderr payload --service-tier fast --model m --effort low "hi"
+  run --separate-stderr payload --service-tier fast "hi"
   [ "$status" -eq 0 ]
   base="$output"
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-payload \
-      --auth api-key --service-tier fast --model m --effort low "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload \
+      --auth api-key --service-tier fast "hi"
   [ "$status" -eq 0 ]
   [ "$output" = "$base" ]
   run pyjson 'print(d["store"], d["service_tier"])' <<<"$output"
@@ -120,14 +120,14 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 # ── --auth api-key：端點、header、key 的來源 ───────────────────────────────────
 
 @test "--auth api-key: the request goes to api.openai.com/v1/responses" {
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'print(d["url"], d["method"], d["auth"])' <<<"$output"
   [ "$output" = "https://api.openai.com/v1/responses POST api-key" ]
 }
 
 @test "--auth api-key: only Authorization, Content-Type and Accept are sent" {
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'print(",".join(sorted(k.lower() for k in d["headers"])))' <<<"$output"
   [ "$output" = "accept,authorization,content-type" ]
@@ -140,7 +140,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ "$status" -eq 0 ]
   run pyjson 'print(d["reads_auth_json"])' <<<"$output"
   [ "$output" = "True" ]
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'print(d["reads_auth_json"])' <<<"$output"
   [ "$output" = "False" ]
@@ -152,7 +152,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--auth api-key: the Authorization value carries the key's length, never the key" {
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   [[ "$output" != *"$FAKE_KEY"* ]]
   [[ "$stderr" != *"$FAKE_KEY"* ]]
@@ -161,21 +161,21 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--auth api-key: CODEX_API_KEY wins over OPENAI_API_KEY" {
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" OPENAI_API_KEY="${OTHER_KEY}-longer" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" OPENAI_API_KEY="${OTHER_KEY}-longer" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'h={k.lower():v for k,v in d["headers"].items()}; print(d["key_source"], h["authorization"])' <<<"$output"
   [ "$output" = "CODEX_API_KEY Bearer [${#FAKE_KEY} characters]" ]
 }
 
 @test "--auth api-key: OPENAI_API_KEY is used when CODEX_API_KEY is absent" {
-  run --separate-stderr env OPENAI_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env OPENAI_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'print(d["key_source"])' <<<"$output"
   [ "$output" = "OPENAI_API_KEY" ]
 }
 
 @test "--auth api-key: an empty CODEX_API_KEY falls through to OPENAI_API_KEY" {
-  run --separate-stderr env CODEX_API_KEY="" OPENAI_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="" OPENAI_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
   run pyjson 'print(d["key_source"])' <<<"$output"
   [ "$output" = "OPENAI_API_KEY" ]
@@ -185,7 +185,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 
 @test "--auth api-key with no key: fails before anything is sent, naming both variables" {
   # 帶鉤子：HOME 不隔離憑證，所以萬一檢查退化成走 ChatGPT 那條路，也不能讀到真的 auth.json、送出真的請求。
-  run --separate-stderr request --auth api-key "hi"
+  run --separate-stderr request --model m --effort e --auth api-key "hi"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"CODEX_API_KEY"* ]]
@@ -195,14 +195,14 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--auth api-key with only empty values: counts as no key" {
-  run --separate-stderr env CODEX_API_KEY="" OPENAI_API_KEY="   " "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="" OPENAI_API_KEY="   " "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"CODEX_API_KEY"* ]]
 }
 
 @test "--auth api-key with no key and --detach: no run is created" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --auth api-key "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --auth api-key "hi"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"OPENAI_API_KEY"* ]]
@@ -210,7 +210,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--auth api-key: a key with whitespace inside is refused without being printed" {
-  run --separate-stderr env CODEX_API_KEY="bad key value-98765" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="bad key value-98765" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"CODEX_API_KEY"* ]]
@@ -220,7 +220,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 # ── 旗標本身 ───────────────────────────────────────────────────────────────────
 
 @test "--auth with an unknown value is refused and the value is not echoed" {
-  run --separate-stderr "$BIN" --output "$T/out.md" --_selftest-request --auth "$FAKE_KEY" "hi"
+  run --separate-stderr "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth "$FAKE_KEY" "hi"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--auth must be chatgpt or api-key"* ]]
@@ -259,7 +259,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--auth given twice is refused" {
-  run --separate-stderr "$BIN" --output "$T/out.md" --_selftest-request --auth chatgpt --auth chatgpt "hi"
+  run --separate-stderr "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth chatgpt --auth chatgpt "hi"
   [ "$status" -ne 0 ]
   [[ "$stderr" == *"--auth given more than once"* ]]
 }
@@ -282,7 +282,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 
 @test "foreground with a key: the value is in no output, no stderr and no file" {
   sse "$T/ok.sse" "$DELTA" "$DONE_USAGE"
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/ok.sse" --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$T/ok.sse" --auth api-key "hi"
   [ "$status" -eq 0 ]
   [[ "$output" != *"$FAKE_KEY"* ]]
   [[ "$stderr" != *"$FAKE_KEY"* ]]
@@ -292,7 +292,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--detach with a key: the value is in no run file and not on the worker's argv; meta.json records only the route" {
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --detach --_selftest-sleep 20 --auth api-key "hi"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --detach --model m --effort e --_selftest-sleep 20 --auth api-key "hi"
   [ "$status" -eq 0 ]
   id="$output"
   [[ "$id" =~ ^[A-Za-z0-9]{32}$ ]]
@@ -308,7 +308,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 }
 
 @test "--detach without --auth records the chatgpt route" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 20 "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 20 "hi"
   [ "$status" -eq 0 ]
   id="$output"
   run python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["auth"])' "$BASE/$id/meta.json"
@@ -319,7 +319,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 
 @test "worker: an unknown auth value in meta.json fails the run instead of sending on another route" {
   # prelock-sleep 讓 worker 在讀 meta 之前停 4 秒；detach 在這段時間內還沒返回，所以放到背景再改檔。
-  "$BIN" --detach --_selftest-sleep 0 --_selftest-prelock-sleep 4 --output "$T/w.out" "hi" >"$T/id.txt" 2>"$T/detach.err" &
+  "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-prelock-sleep 4 --output "$T/w.out" "hi" >"$T/id.txt" 2>"$T/detach.err" &
   dpid=$!
   meta=""
   for _ in $(seq 1 100); do
@@ -377,7 +377,7 @@ os.replace(p+".new",p)' "$meta"
 
 @test "usage: printed on both routes" {
   sse "$T/u.sse" "$DELTA" "$DONE_USAGE"
-  run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/u.sse" --auth api-key "hi"
+  run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$T/u.sse" --auth api-key "hi"
   [ "$status" -eq 0 ]
   [[ "$stderr" == *"usage input=10 cached_input=4 output=20 reasoning=8"* ]]
 }
@@ -389,7 +389,7 @@ os.replace(p+".new",p)' "$meta"
 }
 
 @test "usage: --poll repeats the worker's usage line on stderr when it reports DONE; stdout stays one token" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 0 --_selftest-usage "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-usage "hi"
   [ "$status" -eq 0 ]
   id="$output"
   wait_terminal "$id"
@@ -399,7 +399,7 @@ os.replace(p+".new",p)' "$meta"
 }
 
 @test "usage: a run whose worker logged no usage line adds nothing to --poll's stderr" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 0 "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 "hi"
   [ "$status" -eq 0 ]
   id="$output"
   wait_terminal "$id"
@@ -409,7 +409,7 @@ os.replace(p+".new",p)' "$meta"
 }
 
 @test "--_selftest-usage requires --_selftest-sleep" {
-  run "$BIN" --output "$T/out.md" --_selftest-usage "hi"
+  run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-usage "hi"
   [ "$status" -ne 0 ]
   [[ "$output" == *"--_selftest-usage requires --_selftest-sleep"* ]]
 }

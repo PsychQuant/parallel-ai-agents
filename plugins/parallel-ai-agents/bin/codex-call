@@ -7,7 +7,7 @@
 // that bypasses the codex CLI subprocess (which can hang on stdin/stdout pipes).
 //
 // Usage:
-//   codex-call --output FILE [--model gpt-5.6-sol] [--effort xhigh]
+//   codex-call --output FILE --model M --effort E
 //              [--service-tier ""] [--max-time 600] [--auth chatgpt|api-key]
 //              [--instructions TEXT] [--prompt-file FILE | PROMPT]
 //
@@ -1556,6 +1556,9 @@ func runWorker(id: String) -> Never {
         else { finish("1 meta.json auth is not chatgpt or api-key") }
         authMode = s
     }
+    // #49: --detach always records both. Without one there is nothing to send — never a value nobody chose.
+    guard let model = given(meta["model"] as? String), let effort = given(meta["effort"] as? String)
+    else { finish("1 meta.json has no model or no effort") }
     if let s = meta["selftest_sleep"] as? Int {   // test hook: same path, no HTTP
         if meta["selftest_ignore_term"] as? Bool == true {
             // round 7 R7-M05 hook: outlive SIGTERM. Round 10 L9-1: instead of SIG_IGN, leave a
@@ -1588,8 +1591,7 @@ func runWorker(id: String) -> Never {
     else { finish("1 prompt missing") }
     do {
         try streamCodex(prompt: prompt, outputFile: output,
-                        model: meta["model"] as? String ?? "gpt-5.6-sol",
-                        effort: meta["effort"] as? String ?? "xhigh",
+                        model: model, effort: effort,
                         serviceTier: meta["service_tier"] as? String ?? "",
                         maxTime: meta["max_time"] as? Int ?? 600,
                         instructions: meta["instructions"] as? String ?? "",
@@ -1918,7 +1920,7 @@ func gcStaleRuns(olderThan: TimeInterval = GC_AGE_SECONDS) {
     }
 }
 
-func doDetach(_ a: Args, prompt: String, jsonSchema: String? = nil) -> Never {
+func doDetach(_ a: Args, model: String, effort: String, prompt: String, jsonSchema: String? = nil) -> Never {
     let id = newRunId()
     let dir = runDir(id)
     do {
@@ -1933,7 +1935,7 @@ func doDetach(_ a: Args, prompt: String, jsonSchema: String? = nil) -> Never {
             "started_at": Int(Date().timeIntervalSince1970),
             "grace": a.selftestGrace ?? 60,
             "selftest_prelock": a.selftestPrelockSleep ?? 0,
-            "model": a.model, "effort": a.effort, "service_tier": a.serviceTier,
+            "model": model, "effort": effort, "service_tier": a.serviceTier,
             "instructions": a.instructions,
             "auth": a.auth,   // #112: the route only — the key itself stays in the environment
         ]
@@ -2037,8 +2039,8 @@ struct Args {
     var selftestFail = false
     var selftestGrace: Int?
     var output: String?
-    var model: String = "gpt-5.6-sol"  // governance SNAPSHOT (#23) — authoritative: codex-pro references/defaults.json; callers SHOULD pass --model
-    var effort: String = "xhigh"
+    var model: String?             // --model / --effort: required for every new call, no built-in default (#49)
+    var effort: String?
     var serviceTier: String = ""
     var maxTime: Int = 600
     var maxTimeRaw: String?      // R3-L7: kept so --detach can validate without touching the sync path
@@ -2066,6 +2068,12 @@ struct Args {
     var selftestReapSpec: String?         // hidden test hook (#53): scripted `ps` answers for --force-reap's signalling
     var selftestGcAge: Int?               // hidden test hook (DA 3.3): override the 24 h GC age
     var pollWait: Int?                    // --poll <id> [--wait N]      # --wait: block inside codex-call up to N s (1-120); never use a shell sleep --wait N: block inside codex-call (R4-1); nil = flag absent
+}
+
+/// nil for a missing, empty or blank value: `--model "$UNSET"` is the same mistake as no `--model` (#49).
+func given(_ value: String?) -> String? {
+    guard let v = value, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return v
 }
 
 func parseArgs() -> Args {
@@ -2165,10 +2173,14 @@ func parseArgs() -> Args {
             (chatgpt.com/backend-api by default; api.openai.com with --auth api-key)
 
             Usage:
-              codex-call --output FILE [--model gpt-5.6-sol] [--effort xhigh]
+              codex-call --output FILE --model M --effort E
                          [--service-tier ""] [--max-time 600] [--auth chatgpt|api-key]
                          [--instructions TEXT] [--image FILE]... [--json-schema FILE]
                          [--prompt-file FILE | PROMPT]
+
+            --model M, --effort E
+                           both required for every new call (also with --detach). There is no
+                           built-in default; an empty value counts as missing.
 
             --auth chatgpt|api-key
                            which credentials pay for the call (also with --detach). chatgpt, the
@@ -2194,7 +2206,7 @@ func parseArgs() -> Args {
                            else exits non-zero and writes nothing.
 
             Background mode (#37 — contract: references/codex-call-contract.md):
-              codex-call --detach [--output FILE] [same flags] [--prompt-file FILE | PROMPT]
+              codex-call --detach --model M --effort E [--output FILE] [same flags] [--prompt-file FILE | PROMPT]
                          → prints a 32-char run id and returns immediately
               codex-call --poll  <id> [--wait N]
                          → RUNNING | DONE <path> | FAILED <reason> | TIMEOUT
@@ -2342,6 +2354,13 @@ if let id = a.forceReapId { doForceReap(id: id) }
 // the way they always did. Only --detach may defer the output requirement.
 if !a.detach { guard a.output != nil else { die("--output is required") } }
 
+// #49: no built-in model or effort. A fixed value goes stale and then runs a model nobody chose.
+// Checked before the prompt is read: nothing has been created and nothing has been sent.
+guard let model = given(a.model), let effort = given(a.effort) else {
+    let missing = [("--model", a.model), ("--effort", a.effort)].filter { given($0.1) == nil }.map { $0.0 }
+    die("\(missing.joined(separator: " and ")) required (missing or empty): codex-call has no built-in model or effort. Pass the values you resolved; the ensemble skills resolve them with references/codex-governance.md")
+}
+
 // #80: one prompt source. --prompt-file used to win silently over a PROMPT argument.
 if a.prompt != nil && a.promptFile != nil {
     die("give the prompt once: both a PROMPT argument and --prompt-file were given")
@@ -2370,7 +2389,7 @@ if a.auth == AUTH_API_KEY {
     do { _ = try apiKeyOrThrow() } catch { die(error.localizedDescription) }
 }
 
-if a.detach { doDetach(a, prompt: prompt, jsonSchema: jsonSchema) }   // validated synchronously above; never returns
+if a.detach { doDetach(a, model: model, effort: effort, prompt: prompt, jsonSchema: jsonSchema) }   // validated synchronously above; never returns
 
 let output = a.output!   // guaranteed above for the synchronous path
 
@@ -2378,7 +2397,7 @@ let output = a.output!   // guaranteed above for the synchronous path
 let imageInputs = a.images.map(loadImageInput)
 
 if a.selftestPayload {
-    let body = buildRequestBody(prompt: prompt, model: a.model, effort: a.effort, serviceTier: a.serviceTier,
+    let body = buildRequestBody(prompt: prompt, model: model, effort: effort, serviceTier: a.serviceTier,
                                 instructions: a.instructions, images: imageInputs, jsonSchema: jsonSchema)
     guard let json = try? serializeRequestBody(body, jsonSchema: jsonSchema, sortedKeys: true) else {
         die("--_selftest-payload: cannot serialize the request body")
@@ -2479,7 +2498,7 @@ if let capture = a.selftestStream {
 }
 
 do {
-    try streamCodex(prompt: prompt, outputFile: output, model: a.model, effort: a.effort,
+    try streamCodex(prompt: prompt, outputFile: output, model: model, effort: effort,
                     serviceTier: a.serviceTier, maxTime: a.maxTime, instructions: a.instructions,
                     images: imageInputs, jsonSchema: jsonSchema, authMode: a.auth)
 } catch {

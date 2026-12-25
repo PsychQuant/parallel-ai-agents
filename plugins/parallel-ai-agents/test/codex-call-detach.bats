@@ -108,7 +108,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   # worker sleep 30：若 detach 被阻塞到 worker 結束，elapsed ≥ 30；正常只有 swift cold
   # start（~1.5 s，機器忙時數秒）。門檻 15 與 30 之間留足夠空隙，不跟 CPU 競爭賭 timing。
   S=$(date +%s)
-  run "$BIN" --detach --_selftest-sleep 30 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 30 --instructions i "prompt"
   E=$(date +%s)
   [ "$status" -eq 0 ]
   [[ "$output" =~ ^[A-Za-z0-9]{32}$ ]]
@@ -123,7 +123,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "poll：RUNNING → DONE <path>，輸出在 <base>/<id>.out.md，run 目錄已清" {
   # sleep 5：第一次 poll 自己的 swift 啟動就要 ~1.5 s，worker 太短會在 poll 前結束
-  run "$BIN" --detach --_selftest-sleep 5 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 5 --instructions i "prompt"
   id="$output"
   run "$BIN" --poll "$id"; [ "$status" -eq 0 ]; [ "$output" = "RUNNING" ]
   wait_terminal "$id"
@@ -136,7 +136,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "--output 給定時 worker 直接寫該路徑，DONE 印出同一路徑" {
-  run "$BIN" --detach --output "$TMP/mine.md" --_selftest-sleep 1 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --output "$TMP/mine.md" --_selftest-sleep 1 --instructions i "prompt"
   id="$output"
   wait_terminal "$id"
   [ "$POLL_OUT" = "DONE $TMP/mine.md" ]
@@ -144,11 +144,11 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "abort 殺掉持鎖的 worker，run 目錄已清，程序不存在" {
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "prompt"
   id="$output"
   sleep 1
   pgrep -f -- "--_worker $id" >/dev/null      # worker 存活
-  run "$BIN" --abort "$id"
+  run --separate-stderr "$BIN" --abort "$id"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   sleep 1
   run pgrep -f -- "--_worker $id"; [ "$status" -ne 0 ]   # 已死，無 orphan（`! cmd` 在中段被 errexit 豁免，round 3 regression §5）
@@ -158,21 +158,21 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R3-H8 abort 不動 caller 給的 --output（所有權在 caller）" {
   printf 'CALLER_OWNED\n' > "$TMP/mine.md"
-  run "$BIN" --detach --output "$TMP/mine.md" --_selftest-sleep 60 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --output "$TMP/mine.md" --_selftest-sleep 60 --instructions i "prompt"
   id="$output"
   run "$BIN" --abort "$id"; [ "$status" -eq 0 ]
   [ -f "$TMP/mine.md" ]; grep -q CALLER_OWNED "$TMP/mine.md"
 }
 
 @test "R3-H8 FAILED 也清除預設輸出檔" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "prompt"
   id="$output"
   wait_terminal "$id"; [ "$POLL_RC" -eq 2 ]
   [ ! -e "$BASE/$id.out.md" ]
 }
 
 @test "worker 失敗 → FAILED <reason>、exit 2、run 已清" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "prompt"
   id="$output"
   wait_terminal "$id"
   [ "$POLL_RC" -eq 2 ]
@@ -181,7 +181,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "status 缺失 → FAILED（fail-closed），不得回 DONE" {
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "prompt"
   id="$output"
   wait_terminal "$id" >/dev/null || true
   # 重建一個「worker 已結束、但 status 不存在」的 run：手動製造
@@ -189,16 +189,16 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"selftest_sleep":0,"output":"%s","max_time":30,"started_at":%s}\n' "$BASE/$id.out.md" "$(date +%s)" > "$BASE/$id/meta.json"
   printf 'x\n' > "$BASE/$id.out.md"
   : > "$BASE/$id/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
-  run "$BIN" --poll "$id"
+  run --separate-stderr "$BIN" --poll "$id"
   [ "$status" -eq 2 ]
   [[ "$output" == FAILED* ]]
 }
 
 @test "poll 端兜底：持鎖超過 max-time + grace → TIMEOUT exit 3，持鎖者被殺" {
-  run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "prompt"
+  run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "prompt"
   id="$output"
   sleep 3
-  run "$BIN" --poll "$id"
+  run --separate-stderr "$BIN" --poll "$id"
   [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ]
   sleep 1
   run pgrep -f -- "--_worker $id"; [ "$status" -ne 0 ]   # 持鎖者真的被殺（round 3 regression §5）
@@ -228,7 +228,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '%s\n' "$victim" > "$BASE/$fid/pid"          # 舊設計會讀這個檔 —— 新設計不得
   : > "$BASE/$fid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
 
-  run "$BIN" --abort "$fid"
+  run --separate-stderr "$BIN" --abort "$fid"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]     # R3：abort 對無人持鎖的 run 是 no-signal 清除
   [ ! -d "$BASE/$fid" ]
   kill -0 "$victim"                                    # victim 必須還活著
@@ -238,7 +238,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 @test "兩個 poll 併發於 DONE：恰好一個回 DONE（原子 claim）" {
   # round 3 regression §6：單輪偵測力約 35%，跑三輪把「原子 claim 被拿掉」的漏檢率壓到 ~4%
   for round in 1 2 3; do
-    run "$BIN" --detach --_selftest-sleep 1 --instructions i "prompt"
+    run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "prompt"
     id="$output"
     sleep 3   # 讓 worker 結束但不 poll
     "$BIN" --poll "$id" > "$TMP/p1" 2>/dev/null &
@@ -250,7 +250,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "detach 的參數錯誤同步浮現：空 prompt → exit 非零、不建 run" {
-  run "$BIN" --detach --instructions i ""
+  run "$BIN" --detach --model m --effort e --instructions i ""
   [ "$status" -ne 0 ]
   [ -z "$(ls -A "$BASE" 2>/dev/null)" ]
 }
@@ -259,12 +259,12 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   [ "$status" -ne 0 ]
   [[ "$output" == *"--output is required"* ]]
   # 缺 --output 且 prompt-file 不存在 → 仍是 --output 先報（原順序）
-  run "$BIN" --prompt-file "$TMP/does-not-exist"
+  run "$BIN" --model m --effort e --prompt-file "$TMP/does-not-exist"
   [[ "$output" == *"--output is required"* ]]
 }
 
 @test "R3-M3 模式互斥：--detach 與 --poll 同時給 → exit 1，不靜默擇一" {
-  run "$BIN" --detach --poll "$(printf 'c%.0s' $(seq 1 32))" --instructions i "p"
+  run "$BIN" --detach --model m --effort e --poll "$(printf 'c%.0s' $(seq 1 32))" --instructions i "p"
   [ "$status" -eq 1 ]
   [ -z "$(ls -A "$BASE" 2>/dev/null)" ]
 }
@@ -273,7 +273,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   # 讓 worker 一定拿不到鎖：預先在 run 目錄放一個被別人持有的 lock？無法預知 id。
   # 改用可控的失敗：把 HOME 指到不可寫的目錄 → hardenBase / ensureDir 同步失敗。
   export HOME="$TMP/ro"; mkdir -p "$HOME"; chmod 500 "$HOME"
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"
   chmod 700 "$HOME"
   [ "$status" -ne 0 ]
   [[ ! "$output" =~ ^[A-Za-z0-9]{32}$ ]]
@@ -282,7 +282,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 @test "R3-H6 base 中間層是 symlink → detach 拒絕" {
   mkdir -p "$TMP/elsewhere"; mkdir -p "$HOME/.cache"
   ln -s "$TMP/elsewhere" "$HOME/.cache/codex-call"
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"
   [ "$status" -ne 0 ]
   [[ "$output" == *"symlink"* ]] || [[ "$output" == *"refusing"* ]]
   [ ! -e "$TMP/elsewhere/runs" ]                      # R4-S4：拒絕前不在不受信目標下建任何東西
@@ -291,7 +291,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R3-Sec-H1 lock 檔被換成指向 victim 持鎖檔的 hard link → abort 拒絕、victim 存活" {
   # victim：一個持有 fcntl 鎖的程序（用 codex-call 自己的 worker 當 victim 最省事）
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "victim"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "victim"
   vid="$output"; vpid=$(pgrep -f -- "--_worker $vid" | head -1)
   # 攻擊者的 run：偽造目錄，lock 硬連結到 victim 的 lock
   aid="$(printf 'd%.0s' $(seq 1 32))"; mkdir -p "$BASE/$aid"
@@ -309,7 +309,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R3-Sec-M2 已完成但未 claim 的 run，第二個 --_worker 不得重跑" {
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"
   id="$output"; sleep 3                               # 讓 worker 結束、status 已寫、尚未 poll
   before=$(stat -f %m "$BASE/$id/status")
   run "$BIN" --_worker "$id"; [ "$status" -ne 0 ]     # 拒絕
@@ -325,7 +325,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
     printf '%s\n' "$s" > "$BASE/$xid/status"
     : > "$BASE/$xid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
 
-    run "$BIN" --poll "$xid"
+    run --separate-stderr "$BIN" --poll "$xid"
     case "$s" in
       TIMEOUT*) [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ] ;;
       *)        [ "$status" -eq 2 ]; [[ "$output" == "FAILED 3 auth"* ]] ;;
@@ -338,7 +338,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"selftest_sleep":0,"output":"%s","max_time":30,"started_at":%s}\n' "$TMP/absent.md" "$(date +%s)" > "$BASE/$xid/meta.json"
   printf '0\n' > "$BASE/$xid/status"
   : > "$BASE/$xid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
-  run "$BIN" --poll "$xid"
+  run --separate-stderr "$BIN" --poll "$xid"
   [ "$status" -eq 2 ]; [ "$output" = "FAILED output missing or empty" ]
 }
 
@@ -349,16 +349,16 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '9 boom\n' > "$BASE/$xid/status"
   : > "$BASE/$xid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
 
-  run "$BIN" --poll "$xid"
+  run --separate-stderr "$BIN" --poll "$xid"
   [ "$status" -eq 2 ]; [[ "$output" == "FAILED 9 boom"* ]]
   [ -f "$TMP/prev.md" ]
 }
 
 @test "R3-Reg8 持鎖中 meta 損毀 → fail-closed：TIMEOUT exit 3、worker 被殺、run 已清" {
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "p"
   id="$output"
   printf 'garbage\n' > "$BASE/$id/meta.json"
-  run "$BIN" --poll "$id"
+  run --separate-stderr "$BIN" --poll "$id"
   [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ]
   sleep 1
   run pgrep -f -- "--_worker $id"; [ "$status" -ne 0 ]
@@ -366,14 +366,14 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R3-L7 --detach 的 --max-time 必須是正整數：0 / abc / -5 → exit 非零、不建 run" {
-  run "$BIN" --detach --max-time 0 --instructions i "p";    [ "$status" -ne 0 ]
-  run "$BIN" --detach --max-time abc --instructions i "p";  [ "$status" -ne 0 ]
-  run "$BIN" --detach --max-time -5 --instructions i "p";   [ "$status" -ne 0 ]
+  run "$BIN" --detach --model m --effort e --max-time 0 --instructions i "p";    [ "$status" -ne 0 ]
+  run "$BIN" --detach --model m --effort e --max-time abc --instructions i "p";  [ "$status" -ne 0 ]
+  run "$BIN" --detach --model m --effort e --max-time -5 --instructions i "p";   [ "$status" -ne 0 ]
   [ -z "$(ls -A "$BASE" 2>/dev/null)" ]
 }
 
 @test "R3-L9 --_selftest-grace 沒有 --_selftest-sleep 時拒絕（不得改寫 production 兜底）" {
-  run "$BIN" --detach --_selftest-grace 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-grace 1 --instructions i "p"
   [ "$status" -ne 0 ]
   [ -z "$(ls -A "$BASE" 2>/dev/null)" ]
 }
@@ -412,7 +412,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R4-B1 瞬間完成的 worker（--_selftest-sleep 0）：detach 必須成功、poll 回 DONE（DA 鏡射 race，六連跑）" {
   for i in 1 2 3 4 5 6; do
-    run "$BIN" --detach --_selftest-sleep 0 --instructions i "p"
+    run "$BIN" --detach --model m --effort e --_selftest-sleep 0 --instructions i "p"
     [ "$status" -eq 0 ]; [[ "$output" =~ ^[A-Za-z0-9]{32}$ ]]
     id="$output"
     wait_terminal "$id"
@@ -421,7 +421,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R4-X2 FAILED 時 stderr 附 worker.log 尾段（診斷不隨 run 一起消失）" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"
   id="$output"
   sleep 3
   run "$BIN" --poll "$id"
@@ -436,13 +436,13 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   mkdir -p "$BASE/$old" "$BASE/$new"; printf 'x\n' > "$BASE/$old.out.md"; printf 'x\n' > "$BASE/$new.out.md"
   touch -t 202001010000 "$BASE/$old" "$BASE/$old.out.md"
   mkdir -p "$BASE/not-a-run"; touch -t 202001010000 "$BASE/not-a-run"
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "live"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "live"
   live="$output"
   touch -t 202001010000 "$BASE/$live"                 # 舊 mtime 但持鎖中 → 必須留下
   lpid=$(pgrep -f -- "--_worker $live" | head -1)
   bad="$(printf 'r%.0s' $(seq 1 32))"; mkdir -p "$BASE/$bad"; ln "$BASE/$live/lock" "$BASE/$bad/lock"   # F-5：舊、無 status、lock 不可信
   printf '{"selftest_sleep":0,"output":"/tmp/x","max_time":30,"started_at":1}\n' > "$BASE/$bad/meta.json"; touch -t 202001010000 "$BASE/$bad"
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]; [ ! -e "$BASE/$old.out.md" ]
   [ -d "$BASE/$new" ]; [ -f "$BASE/$new.out.md" ]; [ -d "$BASE/not-a-run" ]; [ -d "$BASE/$live" ]
@@ -488,7 +488,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R4-L6 meta 損毀時非 DONE 終態仍清除預設輸出檔（路徑可推導）" {
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"; id="$output"
   sleep 3
   [ -s "$BASE/$id.out.md" ]
   printf '9 boom\n' > "$BASE/$id/status"; printf 'garbage\n' > "$BASE/$id/meta.json"
@@ -498,7 +498,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R4-S1 宣告的邊界：rename() 保留 inode——victim 持鎖檔被搬進 lock 時三檢查全過，abort 會殺掉它（契約 §4 明寫）" {
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "victim"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "victim"
   vid="$output"; vpid=$(pgrep -f -- "--_worker $vid" | head -1)
   aid="$(printf 'n%.0s' $(seq 1 32))"; mkdir -p "$BASE/$aid"
   printf '{"selftest_sleep":0,"output":"/tmp/x","max_time":30,"started_at":%s}\n' "$(date +%s)" > "$BASE/$aid/meta.json"
@@ -511,7 +511,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R4-S2 base 上層 0755 且 chmod 失敗（uchg）→ detach exit 1，不印 id" {
   mkdir -p "$BASE"; chmod 755 "$HOME/.cache/codex-call"; chflags uchg "$HOME/.cache/codex-call"
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"
   chflags nouchg "$HOME/.cache/codex-call"
   [ "$status" -ne 0 ]; [[ "$output" == *"chmod failed"* ]]; [[ ! "$output" =~ ^[A-Za-z0-9]{32}$ ]]
 }
@@ -521,7 +521,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   # （GitHub macOS runner 冷編譯 8–10 s，round 7 CI 實測本案例 39.8 s）。上界 60 與 prelock 90 之間留 30 s，
   # 兩者都遠離餘裕，不再與 runner 的 wall-clock 賭（round 7 verify #7：第一次真的在 CI 執行就紅）。
   S=$(date +%s)
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-prelock-sleep 90 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-prelock-sleep 90 --instructions i "p"
   E=$(date +%s)
   [ "$status" -ne 0 ]; [[ ! "$output" =~ ^[A-Za-z0-9]{32}$ ]]
   [ $((E - S)) -lt 60 ]
@@ -531,7 +531,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "Codex-R4-14 worker.log 尾段真的是尾段：30 行只留最後幾行" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   for i in $(seq -w 1 30); do printf 'line%s\n' "$i" >> "$BASE/$id/worker.log"; done
   run "$BIN" --poll "$id"
@@ -540,7 +540,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R4-S6 worker.log 尾段進 stderr 前過 sanitizer：ESC / OSC 不得出現在 poll 輸出" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   printf 'PRE\033[2J\033]0;title\007 INJECT\n' >> "$BASE/$id/worker.log"
   run "$BIN" --poll "$id"
@@ -550,19 +550,19 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R4-R1 --poll --wait N 在 codex-call 內阻塞（不用 shell sleep）：RUNNING 時等滿 N，終態提早返回；--wait 只配 --poll" {
-  run "$BIN" --detach --_selftest-sleep 8 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 8 --instructions i "p"; id="$output"
   S=$(date +%s); run "$BIN" --poll "$id" --wait 3; E=$(date +%s)
   [ "$status" -eq 0 ]; [ "$output" = "RUNNING" ]; [ $((E - S)) -ge 3 ]
   S=$(date +%s); run "$BIN" --poll "$id" --wait 60; E=$(date +%s)
   [ "$status" -eq 0 ]; [[ "$output" == DONE\ * ]]; [ $((E - S)) -lt 30 ]
-  run "$BIN" --detach --wait 5 --_selftest-sleep 1 --instructions i "p"; [ "$status" -ne 0 ]
-  run "$BIN" --detach --_selftest-sleep 5 --instructions i "p"; id2="$output"   # F-6：用活的 id，斷言訊息
+  run "$BIN" --detach --model m --effort e --wait 5 --_selftest-sleep 1 --instructions i "p"; [ "$status" -ne 0 ]
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 5 --instructions i "p"; id2="$output"   # F-6：用活的 id，斷言訊息
   run "$BIN" --poll "$id2" --wait 500; [ "$status" -ne 0 ]; [[ "$output" == *"1…120"* ]]
   "$BIN" --abort "$id2" >/dev/null 2>&1 || true
 }
 
 @test "R4-3b worker 提早退出不再沉默：status 已存在／run 不存在時 stderr（production 即 worker.log）有原因" {
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"; id="$output"
   sleep 3
   run /usr/bin/swift "$BIN" --_worker "$id"                       # status 已在 → 拒絕重放
   [ "$status" -eq 1 ]; [[ "$output" == *"refusing to replay"* ]]
@@ -577,7 +577,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf 'x\n' > "$TMP/gc.out"
   printf '{"selftest_sleep":0,"output":"%s","max_time":30,"started_at":%s}\n' "$TMP/gc.out" "$(date +%s)" > "$BASE/$cid/meta.json"
   printf '0\n' > "$BASE/$cid/status"
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 5 --_selftest-gc-age 0 --instructions i "p"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 5 --_selftest-gc-age 0 --instructions i "p"
   [ "$status" -eq 0 ]; id="$output"
   [[ "$stderr" == *"never reported"* ]]                 # GC 對「claim 後從未回報」的 run 在 stderr 記一行（契約 §4）
   [ ! -e "$BASE/$cid" ]
@@ -586,15 +586,15 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "DA3.3b --_selftest-gc-age 需要 --_selftest-sleep（不得在正式 detach 上壓低 GC 門檻）" {
-  run "$BIN" --detach --_selftest-gc-age 0 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-gc-age 0 --instructions i "p"
   [ "$status" -ne 0 ]; [[ "$output" == *"requires --_selftest-sleep"* ]]
   [ -z "$(ls -A "$BASE" 2>/dev/null)" ]
 }
 
 @test "R5-L1 --wait 0 不再溜過驗證：--detach --wait 0 與 --poll --wait 0 都 exit 1、零副作用" {
-  run "$BIN" --detach --wait 0 --_selftest-sleep 1 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --wait 0 --_selftest-sleep 1 --instructions i "p"
   [ "$status" -ne 0 ]; [[ ! "$output" =~ ^[A-Za-z0-9]{32}$ ]]; [ -z "$(ls -A "$BASE" 2>/dev/null)" ]
-  run "$BIN" --detach --_selftest-sleep 5 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 5 --instructions i "p"; id="$output"
   run "$BIN" --poll "$id" --wait 0; [ "$status" -ne 0 ]; [ -d "$BASE/$id" ]
 }
 
@@ -615,8 +615,8 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R5-L3 --wait 期間 lock 變成不可信 → 與無 wait 同一個答案：exit 1、run 保留、worker 存活" {
-  run "$BIN" --detach --_selftest-sleep 25 --instructions i "victim"; vid="$output"; vpid=$(pgrep -f -- "--_worker $vid" | head -1)
-  run "$BIN" --detach --_selftest-sleep 25 --instructions i "target"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 25 --instructions i "victim"; vid="$output"; vpid=$(pgrep -f -- "--_worker $vid" | head -1)
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 25 --instructions i "target"; id="$output"
   ( sleep 2; rm -f "$BASE/$id/lock"; ln "$BASE/$vid/lock" "$BASE/$id/lock" ) &
   run "$BIN" --poll "$id" --wait 10
   wait
@@ -626,7 +626,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R5-L4 lstat 失敗（run 目錄 000）不是「沒有 lock」：poll exit 1、run 原地保留、worker 存活" {
-  run "$BIN" --detach --_selftest-sleep 25 --instructions i "p"; id="$output"; wpid=$(pgrep -f -- "--_worker $id" | head -1)
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 25 --instructions i "p"; id="$output"; wpid=$(pgrep -f -- "--_worker $id" | head -1)
   chmod 000 "$BASE/$id"
   run "$BIN" --poll "$id"
   chmod 700 "$BASE/$id"
@@ -635,7 +635,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R5-L5 abort 在 --wait 期間到達 → poll 說「gone — aborted」不說 concurrent；retry 得到 unknown" {
-  run "$BIN" --detach --_selftest-sleep 25 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 25 --instructions i "p"; id="$output"
   ( sleep 2; "$BIN" --abort "$id" >/dev/null 2>&1 ) &
   run "$BIN" --poll "$id" --wait 12
   wait
@@ -652,7 +652,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 # `bin/codex-call` 的 gcStaleRuns doc-comment 與契約 §9（被刪機制的失敗史不得淨損失）。
 
 @test "R5-L9 --wait N 不超過 N：--wait 4 的等待段落落在 [4, 4+餘裕]（上界自校準，不賭啟動時間）" {
-  run "$BIN" --detach --_selftest-sleep 20 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 20 --instructions i "p"; id="$output"
   # 先量「這台機器此刻」的 swift 啟動成本：對一個不存在的 id 呼叫 poll，它在啟動之後立刻 exit 1。
   # round 9：原本寫死上界 4.6 s，量到的其實是「啟動＋等待」——滿載時 swift 冷啟動可到數秒，
   # 於是這條在單獨跑時綠、跟整套一起跑時紅（實測）。同一類賭法在 R7-M05／R9-B7 也修掉了。
@@ -668,14 +668,14 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R5-L8 worker.log 不再每次都有 setsid 失敗的 warning" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   run grep -q "setsid failed" "$BASE/$id/worker.log"; [ "$status" -ne 0 ]
   run "$BIN" --poll "$id"; [ "$status" -eq 2 ]
 }
 
 @test "R5-S2 meta.output 指向任意目錄 → 非 DONE 終態不得刪它；只 unlink 可推導的 <id>.out.md" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   mkdir -p "$TMP/decoy/sub"; printf 'keep\n' > "$TMP/decoy/a"; printf 'keep\n' > "$TMP/decoy/sub/b"
   printf '{"default_output":true,"output":"%s","max_time":30,"started_at":%s}\n' "$TMP/decoy" "$(date +%s)" > "$BASE/$id/meta.json"
@@ -686,7 +686,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R5-S3 abort 與 poll 併發於已完成的 run（五輪）：poll 絕不對成功 run 報 FAILED，abort 絕不報 could not remove" {
   for round in 1 2 3 4 5; do
-    run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"; id="$output"
+    run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"; id="$output"
     sleep 3
     "$BIN" --poll "$id" > "$TMP/p" 2>&1 & "$BIN" --abort "$id" > "$TMP/a" 2>&1 &
     wait
@@ -697,13 +697,13 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R5-S5 worker.log 被換成 FIFO → poll 仍立即返回（不阻塞），且不跟隨 symlink 到裝置" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   rm -f "$BASE/$id/worker.log"; mkfifo "$BASE/$id/worker.log"
   # macOS 沒有 `timeout`（GitHub runner 亦然：round 7 CI 得到 127，被讀成「不是 2」）；perl alarm 是內建的
   run perl -e 'alarm 15; exec @ARGV' -- "$BIN" --poll "$id"
   [ "$status" -eq 2 ]                                   # 不是 142（SIGALRM）也不是 127
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   rm -f "$BASE/$id/worker.log"; ln -s /dev/zero "$BASE/$id/worker.log"
   run perl -e 'alarm 15; exec @ARGV' -- "$BIN" --poll "$id"
@@ -722,7 +722,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R5-S10 worker.log 尾段剝除 bidi／BOM／Tags；超長行不擠掉真正的最後一行" {
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-fail --instructions i "p"; id="$output"
   sleep 3
   { head -c 3000 /dev/zero | tr '\0' 'x'; printf '\n'; printf 'A\xe2\x80\xaeB\xef\xbb\xbfC\xf3\xa0\x81\x81D TAILMARKER\n'; } >> "$BASE/$id/worker.log"
   run "$BIN" --poll "$id"
@@ -739,14 +739,14 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 @test "R5-F2b worker 提早退出：lock 檔不可信（symlink 預先埋好）→ detach 失敗且尾段含原因、無 orphan" {
   # round 9：lock 由 doDetach 建立，所以埋伏改成「在 worker 取鎖前把它換成 symlink」（prelock 視窗）
   ( for _ in $(seq 1 60); do for d in "$BASE"/*/; do [ -f "$d/lock" ] && ln -sf /dev/null "$d/lock" 2>/dev/null; done; sleep 0.1; done ) &
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-prelock-sleep 2 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-prelock-sleep 2 --instructions i "p"
   wait
   [ "$status" -ne 0 ]; [[ "$output" == *"cannot open or trust the lock file"* ]]
   sleep 1; run own_workers; [ "$status" -ne 0 ]
 }
 
 @test "R5-F2c worker 提早退出：lock 已被持有 → 第二個 --_worker 留下原因" {
-  run "$BIN" --detach --_selftest-sleep 10 --instructions i "p"; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 10 --instructions i "p"; id="$output"
   run /usr/bin/swift "$BIN" --_worker "$id"
   [ "$status" -eq 1 ]; [[ "$output" == *"lock already held"* ]]
   "$BIN" --abort "$id" >/dev/null 2>&1 || true
@@ -754,7 +754,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R5-F2d worker 提早退出：meta.json 損毀 → 尾段含原因（detach 失敗或 poll FAILED 皆可，尾段必須在）" {
   ( for _ in $(seq 1 60); do for d in "$BASE"/*/; do [ -d "$d" ] && [ -f "$d/meta.json" ] && printf 'garbage\n' > "$d/meta.json"; done; sleep 0.1; done ) &
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-prelock-sleep 2 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-prelock-sleep 2 --instructions i "p"
   wait
   if [ "$status" -eq 0 ]; then id="$output"; sleep 2; run "$BIN" --poll "$id"; fi
   [[ "$output" == *"meta.json unreadable"* ]]
@@ -763,7 +763,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 @test "R5-F4 abort 在 worker 拿鎖前到達（watcher）：最終無 orphan、run 已清" {
   # round 9：lock 一開始就存在，改用「還沒有 status」當「worker 尚未收尾」的訊號
   ( for _ in $(seq 1 60); do for d in "$BASE"/*/; do [ -d "$d" ] && [ ! -e "$d/status" ] && "$BIN" --abort "$(basename "$d")" >/dev/null 2>&1; done; sleep 0.1; done ) &
-  run "$BIN" --detach --_selftest-sleep 5 --_selftest-prelock-sleep 2 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 5 --_selftest-prelock-sleep 2 --instructions i "p"
   wait
   sleep 4
   run own_workers; [ "$status" -ne 0 ]
@@ -775,7 +775,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R7-A 兩個 poll 同時打逾時的持鎖 run（十輪）：恰好一個終態，另一個 exit 1 且 stdout 空" {
   for round in $(seq 1 10); do
-    run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+    run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
     sleep 3
     ( rc=0; "$BIN" --poll "$id" > "$TMP/a1" 2>"$TMP/e1" || rc=$?; echo "$rc" > "$TMP/r1" ) &
     ( rc=0; "$BIN" --poll "$id" > "$TMP/a2" 2>"$TMP/e2" || rc=$?; echo "$rc" > "$TMP/r2" ) &
@@ -789,7 +789,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R7-D/R9 claim 被別人持著且 worker 還活著：未逾時 RUNNING、逾時 exit 1 concurrent、不刪目錄、不孤兒化；持鎖者離開後單一 TIMEOUT" {
-  run "$BIN" --detach --max-time 8 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --max-time 8 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   hp=$(hold_claim "$BASE/$id"); sleep 0.5               # = 另一個 caller 已 claim、尚未 finalize；worker 仍在跑
   wpid=$(own_workers | head -1); [ -n "$wpid" ]
@@ -808,7 +808,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R7-R 已回報 DONE 但清理失敗 → 立刻再 poll 不得產生第二個終態（reported 痕跡，不等 60 s）" {
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   wait_terminal "$id" >/dev/null 2>&1 || true
   # 重建「worker 已結束、status 在、還沒人 claim」的 run，並讓 removeItem 失敗（prompt.txt 上鎖；status 的 rename 不受影響）
   mkdir -p "$BASE/$id"; printf 'p\n' > "$BASE/$id/prompt.txt"; chflags uchg "$BASE/$id/prompt.txt"
@@ -827,7 +827,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R7-M05 kill 期間 lock 變成不可信 → 不得視為已釋放：FAILED worker did not terminate、run 保留（lockReleasedForSure 三態）" {
   printf 'v\n' > "$TMP/victim"
-  run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 3
   # 錨定在「claim 鎖已被 poll 持有」這個事實上，而不是賭 swift 啟動要多久（滿載時會隨機失敗）
   ( wait_claim_taken "$BASE/$id" && ln -f "$TMP/victim" "$BASE/$id/lock" ) &
@@ -840,7 +840,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R7-RC1c 逾時瞬間 worker 已寫好 status：poll 不得刪輸出報 TIMEOUT，必須 DONE（claim 後重讀 status）" {
-  run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 3
   printf 'SELFTEST\n' > "$BASE/$id.out.md"; printf '0\n' > "$BASE/$id/status"   # = worker 在 finish() 裡、status 已落地尚未 exit
   run --separate-stderr "$BIN" --poll "$id"
@@ -854,7 +854,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"output":"%s","max_time":30,"started_at":%s}\n' "$BASE/$pid.out.md" "$(date +%s)" > "$BASE/$pid/meta.json"
   printf '0\n' > "$BASE/$pid/status"; printf 'x\n' > "$BASE/$pid.out.md"
   touch -t 202001010000 "$BASE/$pid" "$BASE/$pid.out.md"
-  run "$BIN" --detach --_selftest-sleep 3 --_selftest-gc-age 0 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 3 --_selftest-gc-age 0 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   [ -d "$BASE/$pid" ]; [ -f "$BASE/$pid.out.md" ]
   "$BIN" --abort "$id" >/dev/null 2>&1 || true
 }
@@ -869,7 +869,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   [ "$status" -eq 0 ]; [ -z "$output" ]; [[ "$stderr" == *"nothing to abort"* ]]
   [ -d "$BASE/$cid" ]; [ -f "$BASE/$cid/status" ]
   kill "$hp" 2>/dev/null || true
-  run "$BIN" --detach --_selftest-sleep 30 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 30 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   run --separate-stderr "$BIN" --abort "$id"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   [ -z "$(ls -d "$BASE/$id"* 2>/dev/null)" ]
@@ -877,7 +877,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R7-X 狀態叉積補格：poll×abort 於逾時持鎖 run（五輪）、abort×abort 於活 run（三輪）、三路併發 finalize 於無 status 的 run（十輪）——每格恰好一個終態 token" {
   for round in 1 2 3 4 5; do
-    run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+    run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
     sleep 3
     ( rc=0; "$BIN" --poll "$id" > "$TMP/x1" 2>/dev/null || rc=$?; echo "$rc" > "$TMP/xr1" ) &
     ( rc=0; "$BIN" --abort "$id" > "$TMP/x2" 2>/dev/null || rc=$?; echo "$rc" > "$TMP/xr2" ) &
@@ -887,7 +887,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
     no_own_workers
   done
   for round in 1 2 3; do
-    run "$BIN" --detach --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+    run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
     ( rc=0; "$BIN" --abort "$id" > "$TMP/y1" 2>/dev/null || rc=$?; echo "$rc" > "$TMP/yr1" ) &
     ( rc=0; "$BIN" --abort "$id" > "$TMP/y2" 2>/dev/null || rc=$?; echo "$rc" > "$TMP/yr2" ) &
     wait
@@ -928,11 +928,11 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"selftest_sleep":0,"output":"/tmp/nope","max_time":30,"started_at":%s}\n' "$(date +%s)" > "$BASE/$cid/meta.json"
   printf '0\n' > "$BASE/$cid/status"
   hp=$(hold_claim "$BASE/$cid"); sleep 0.5
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"; [ "$status" -eq 0 ]; id1="$output"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"; [ "$status" -eq 0 ]; id1="$output"
   [ -d "$BASE/$cid" ]                                    # 持鎖中 → 不掃
   kill "$hp" 2>/dev/null || true; sleep 0.5
   "$BIN" --abort "$id1" >/dev/null 2>&1 || true
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"; [ "$status" -eq 0 ]; id2="$output"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"; [ "$status" -eq 0 ]; id2="$output"
   [ ! -e "$BASE/$cid" ]                                  # 鎖釋放 → 掃掉
   "$BIN" --abort "$id2" >/dev/null 2>&1 || true
 }
@@ -943,7 +943,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '0\n' > "$BASE/$cid/status"; mkfifo "$BASE/$cid/claim"
   run --separate-stderr perl -e 'alarm 40; exec @ARGV' -- "$BIN" --poll "$cid"
   [ "$status" -eq 1 ]; [ -z "$output" ]; [[ "$stderr" == *"cannot claim"* ]]     # 掛住會是 142
-  run --separate-stderr perl -e 'alarm 60; exec @ARGV' -- "$BIN" --detach --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"
+  run --separate-stderr perl -e 'alarm 60; exec @ARGV' -- "$BIN" --detach --model m --effort e --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"
   [ "$status" -eq 0 ]; id="$output"                          # 掛住會是 142；round 7 L-R7-1 實測 detach 永久掛住
   # round 9 A2：FIFO 標記＝「不可判定」，不是「沒鎖」。round 8 在這裡刪掉它（本案例原本斷言 `! -e`），
   # 方向與本專案 R4-S1 紀律相反——靜默刪掉一個可能還活著的 claim 會弄丟已付費的結果。改為留著並說出來。
@@ -958,7 +958,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 # ---------- round 9 Stage A（設計無關；round 8 DA §1.7 條件 1——必須在舊設計上就綠） ----------
 
 @test "R9-A1 abort 對「claim 不可得 ＋ worker 持鎖」：不得 exit 0、不得印 ABORTED，且 worker 必須真的被終止（止血與回報分離）" {
-  run "$BIN" --detach --_selftest-sleep 90 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 90 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   rm -f "$BASE/$id/claim"                # 同 uid 刪掉 claim 檔（契約 §9 明列；round 8 的黑洞格在新設計上只剩這一條入口）
   wpid=$(own_workers | head -1); [ -n "$wpid" ]; kill -0 "$wpid"
@@ -971,12 +971,12 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R9-A1b 正常 abort 不受影響：活 run 仍 ABORTED exit 0、run 已清；已結束的 run 併發 poll 仍拿 DONE" {
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
-  run "$BIN" --abort "$id"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run --separate-stderr "$BIN" --abort "$id"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   [ -z "$(ls -d "$BASE/$id"* 2>/dev/null)" ]
   no_worker_for "$id"
-  run "$BIN" --detach --_selftest-sleep 1 --instructions i "p"; [ "$status" -eq 0 ]; id2="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "p"; [ "$status" -eq 0 ]; id2="$output"
   sleep 3                                  # worker 已結束、無人持鎖 → abort 不該殺到任何東西
   "$BIN" --poll "$id2" > "$TMP/p2" 2>/dev/null &
   "$BIN" --abort "$id2" > "$TMP/a2" 2>/dev/null &
@@ -997,7 +997,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
       dir)      mkdir -p "$BASE/$cid/claim"; hp="" ;;
       chmod000) : > "$BASE/$cid/claim"; chmod 000 "$BASE/$cid/claim"; hp="" ;;
     esac
-    run --separate-stderr "$BIN" --detach --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"
+    run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"
     [ "$status" -eq 0 ]; gid="$output"
     [ -d "$BASE/$cid" ]                       # 不可判定 ⇒ 不刪（與 lockState 的 .untrusted 同一紀律，R4-S1）
     [[ "$stderr" == *"cannot be trusted or inspected"* ]]   # 與 lockState 的 .untrusted 同一句措辭
@@ -1041,7 +1041,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R9-B5 lock 與 claim 都在 spawn worker 之前、印 id 之前就存在（DA #5）" {
-  run "$BIN" --detach --_selftest-sleep 2 --_selftest-prelock-sleep 6 --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 2 --_selftest-prelock-sleep 6 --instructions i "p"
   [ "$status" -eq 0 ]; id="$output"
   # worker 還卡在拿鎖之前，兩個檔案就必須已經在：它們是 doDetach 建的，不是 worker 建的
   [ -f "$BASE/$id/lock" ]; [ -f "$BASE/$id/claim" ]
@@ -1051,7 +1051,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R9-B6 claim 的 inode 全程不變：任何 caller 路徑都不建立、不置換它（DA #6）" {
-  run "$BIN" --detach --_selftest-sleep 8 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 8 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   ino0=$(stat -f '%i' "$BASE/$id/claim")
   run "$BIN" --poll "$id"; [ "$output" = "RUNNING" ]
   [ "$(stat -f '%i' "$BASE/$id/claim")" = "$ino0" ]
@@ -1060,7 +1060,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   hp=$(hold_claim "$BASE/$id"); sleep 0.5                # 另一個 caller 持鎖：也不得換 inode
   [ "$(stat -f '%i' "$BASE/$id/claim")" = "$ino0" ]
   kill "$hp" 2>/dev/null || true; sleep 0.3
-  run "$BIN" --abort "$id"; [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+  run --separate-stderr "$BIN" --abort "$id"; [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   no_worker_for "$id"
   # 靜態：任何用到 CLAIM_FILE 的 open 都不得帶 O_CREAT（caller 永不建立），
   # 而 doDetach 的建立點恰好一處（O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW 那一行，同時建 lock 與 claim）。
@@ -1071,7 +1071,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 @test "R9-B7 取消 rename 之後，worker 在 claim 之後才寫的 status 仍算數：不得誤報 TIMEOUT（DA #7／§1.6）" {
   # round 8 之前：poll 逾時時 rename(<id> → <id>.done)，worker 手上的路徑字串失效，之後寫的 status
   # 落不進 run 目錄 → 被報成 TIMEOUT。取消 rename 之後目錄名終生不變，這條已揭露的缺陷結構上消失。
-  run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"
+  run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"
   [ "$status" -eq 0 ]; id="$output"
   sleep 3                                                # 已逾時：下一個 poll 會 claim → kill
   # 「worker 在 claim 之後才把 status 寫完」——錨定在 claim 鎖已被持有，不賭啟動時間。
@@ -1100,7 +1100,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"selftest_sleep":0,"output":"/tmp/nope","max_time":30,"started_at":%s}\n' "$(date +%s)" > "$BASE/$cid/meta.json"
   printf '0\n' > "$BASE/$cid/status"
   : > "$BASE/$cid/claim"                                  # 沒有人持鎖：跑完了、沒人來 poll
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 2 --_selftest-gc-age 0 --instructions i "p"
   [ "$status" -eq 0 ]; id="$output"
   [[ "$stderr" == *"never reported"* ]]                   # 仍記一行（契約 §4）
   [[ "$stderr" != *"claimer died first"* ]]               # 但不得捏造一個死掉的 claimer——這個條件已分不出兩者
@@ -1144,7 +1144,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R10-L9-1 abort 的 FAILED worker did not terminate 受 claim 保護：claim 被別人持有時 stdout 空、exit 1（不是 0——worker 還活著，後置條件沒成立）" {
   printf 'v\n' > "$TMP/victim"
-  run "$BIN" --detach --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   hp=$(hold_claim "$BASE/$id"); sleep 0.5
   # 錨定在「worker 已收到 SIGTERM」（selftest worker 忽略它但會 touch term-seen），再讓 lock 在 grace 視窗內變不可判定
@@ -1162,7 +1162,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R10-L9-1b abort 在 kill 未收斂且 claim 可得時：仍印 FAILED worker did not terminate、exit 2、run 保留（token 現在在 claim 之後印）" {
   printf 'v\n' > "$TMP/victim"
-  run "$BIN" --detach --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   ( for _ in $(seq 1 200); do [ -e "$BASE/$id/term-seen" ] && break; sleep 0.05; done; ln -f "$TMP/victim" "$BASE/$id/lock" ) &
   run --separate-stderr "$BIN" --abort "$id"
@@ -1174,7 +1174,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R10-FR1 --force-reap 是 S9-2 的逃生口：lock 被換成 FIFO 讓 abort 拒絕、worker 續跑 → force-reap 終止 worker、清 run、exit 0" {
-  run "$BIN" --detach --_selftest-sleep 90 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 90 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   wpid=$(pgrep -f -- "-interpret $BIN_REAL .* --_worker $id" | head -1); [ -n "$wpid" ]
   rm "$BASE/$id/lock"; mkfifo "$BASE/$id/lock"            # S9-2 重現：lock 不可信
@@ -1187,7 +1187,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R10-FR2 --force-reap 對已完成的 run 取回 <base>/<id>.out.md：印 REAPED <path>，檔案保留（歸 caller）、run 目錄清掉" {
-  run "$BIN" --detach --_selftest-sleep 0 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 0 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   for _ in $(seq 1 100); do [ -e "$BASE/$id/status" ] && break; sleep 0.1; done
   [ -e "$BASE/$id/status" ]
   run --separate-stderr "$BIN" --force-reap "$id"
@@ -1197,7 +1197,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R10-FR3 --force-reap 的 id 驗證與模式互斥：格式錯／不存在 → exit 1、不發訊號；與 --poll 併給 → exit 1" {
-  run "$BIN" --detach --_selftest-sleep 20 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 20 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   wpid=$(pgrep -f -- "-interpret $BIN_REAL .* --_worker $id" | head -1); [ -n "$wpid" ]
   ghost="$(printf '0%.0s' $(seq 1 32))"
@@ -1209,7 +1209,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R10-FR4 --force-reap 繞過 claim 協定：claim 被另一 caller 持有仍終止 worker 並清 run——這就是它的語意，契約 §2 明寫" {
-  run "$BIN" --detach --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   hp=$(hold_claim "$BASE/$id"); sleep 0.5
   run --separate-stderr "$BIN" --force-reap "$id"
@@ -1239,7 +1239,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R11-HOOK --_selftest-ignore-term 的前提本身要被斷言：worker 收到 SIGTERM 後 3 s 仍活、無 status（round 10 把 SIG_IGN 換成 handler 時靜默壞掉，4/91 個 case 綠的理由變了）" {
-  run "$BIN" --detach --_selftest-sleep 30 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 30 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   wpid=$(pgrep -f -- "-interpret $BIN_REAL .* --_worker $id" | head -1); [ -n "$wpid" ]
   kill -TERM "$wpid"
@@ -1253,7 +1253,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R11-ABORT-MSG abort 第一輪沒收斂是因為 lock 變不可判定時，stderr 不得宣稱 worker 還在燒錢——只能說無法確認（L-R10-2：訊息斷言了測不到的事）" {
   printf 'v\n' > "$TMP/victim"
-  run "$BIN" --detach --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --_selftest-ignore-term --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   sleep 0.5
   hp=$(hold_claim "$BASE/$id"); sleep 0.5
   ( for _ in $(seq 1 200); do [ -e "$BASE/$id/term-seen" ] && break; sleep 0.05; done; ln -f "$TMP/victim" "$BASE/$id/lock" ) &
@@ -1268,7 +1268,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 }
 
 @test "R11-FR5 --force-reap 清不掉 run 目錄時：exit 2、stdout 是列舉內的 FAILED token，且帶上仍在磁碟上的 <id>.out.md 路徑（「一定能取回輸出」在清理失敗時仍成立）" {
-  run "$BIN" --detach --_selftest-sleep 0 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 0 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
   for _ in $(seq 1 100); do [ -e "$BASE/$id/status" ] && break; sleep 0.1; done
   [ -s "$BASE/$id.out.md" ]
   chmod 0500 "$BASE"                                     # removeItem(<id>) → EACCES

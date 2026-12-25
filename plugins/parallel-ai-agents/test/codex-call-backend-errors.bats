@@ -18,7 +18,7 @@ setup() {
 
 # 把 python 字串運算式的值以 UTF-8 寫進檔案（surrogateescape：'\udcff' 寫成單一位元組 0xFF）
 put() { python3 -c 'import sys; open(sys.argv[1],"wb").write(eval(sys.argv[2]).encode("utf-8","surrogateescape"))' "$1" "$2"; }
-stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 # 某個 status 的回應本體
 httpbody() { local st="$1" f="$2"; shift 2; stream "$f" --_selftest-status "$st" "$@" -- hi; }
 nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
@@ -59,7 +59,7 @@ nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 @test "http error body, api-key: the body goes through the same treatment" {
   put "$T/b" "'{\"error\":{\"code\":\"c\",\"type\":\"t\",\"message\":\"no\x1b[2J\u202e way\"}}'"
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/b" --_selftest-status 429 --auth api-key -- hi
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$T/b" --_selftest-status 429 --auth api-key -- hi
   [ "$status" -eq 1 ]
   [[ "$stderr" == "error: HTTP 429 (error.code="*"): "*"no[2J way"* ]]
   [[ "$stderr" != *$'\e'* ]]
@@ -68,7 +68,7 @@ nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 @test "http error body, api-key: a key split by an invisible character is still removed" {
   # 不可見字元先剝掉、再比對 key；反過來做會把接回來的 key 印出去
   put "$T/b" "'Incorrect API key provided: ${FAKE_KEY:0:10}\u200b${FAKE_KEY:10}'"
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/b" --_selftest-status 401 --auth api-key -- hi
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$T/b" --_selftest-status 401 --auth api-key -- hi
   [ "$status" -eq 1 ]
   [[ "$stderr" != *"$FAKE_KEY"* ]]
   [[ "$stderr" == *"[api key removed]"* ]]
@@ -76,7 +76,7 @@ nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 @test "http error body, api-key: a key at the cut is removed before the text is cut" {
   put "$T/b" "'x' * 1990 + '$FAKE_KEY'"
-  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/b" --_selftest-status 401 --auth api-key -- hi
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$T/b" --_selftest-status 401 --auth api-key -- hi
   [ "$status" -eq 1 ]
   [[ "$stderr" == "error: HTTP 401: "*"(truncated)" ]]
   [[ "$stderr" != *"${FAKE_KEY:0:8}"* ]]
@@ -215,7 +215,7 @@ refusal: error: Codex refused to answer: 第一行 café 🎉
 @test "documented argument failures keep exit 1; --help documents status 4" {
   run "$BIN" --no-such-flag
   [ "$status" -eq 1 ]
-  run "$BIN" --output "$T/out.md" --image "$T/nope.png" --_selftest-payload -- hi
+  run "$BIN" --output "$T/out.md" --model m --effort e --image "$T/nope.png" --_selftest-payload -- hi
   [ "$status" -eq 1 ]
   run "$BIN" --help
   [ "$status" -eq 0 ]
@@ -333,7 +333,7 @@ schema() { printf '%s\n' '{"type":"object","properties":{},"required":[],"additi
 }
 
 @test "--_selftest-status: requires --_selftest-stream, refuses anything but 100-599, not in --help" {
-  run "$BIN" --output "$T/out.md" --_selftest-status 400 -- hi
+  run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-status 400 -- hi
   [ "$status" -eq 1 ]
   [[ "$output" == *"--_selftest-status requires --_selftest-stream"* ]]
   put "$T/b" "'x'"

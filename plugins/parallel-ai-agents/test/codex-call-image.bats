@@ -37,7 +37,7 @@ setup() {
 # payload（JSON）裡的欄位，用 python3 取——macOS 內建，不假設有 jq
 pyjson() { python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
 
-payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
+payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "$@"; }
 
 # ── 不帶 --image：payload 形狀不變 ─────────────────────────────────────────────
 
@@ -167,7 +167,7 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
 }
 
 @test "--image without a value is refused" {
-  run "$BIN" --output "$T/out.md" --_selftest-payload "p" --image
+  run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "p" --image
   [ "$status" -ne 0 ]
   [[ "$output" == *"missing value for --image"* ]]
 }
@@ -175,7 +175,7 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
 # ── 與背景模式的關係 ──────────────────────────────────────────────────────────
 
 @test "--image with --detach is refused before any run is created" {
-  run env HOME="$T/emptyhome" "$BIN" --detach --_selftest-sleep 1 --output "$T/out.md" --image "$T/small.png" "p"
+  run env HOME="$T/emptyhome" "$BIN" --detach --model m --effort e --_selftest-sleep 1 --output "$T/out.md" --image "$T/small.png" "p"
   [ "$status" -ne 0 ]
   [[ "$output" == *"--image"* ]]
   [[ "$output" == *"--detach"* ]]
@@ -183,7 +183,7 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
 }
 
 @test "--_selftest-payload with --detach is refused" {
-  run env HOME="$T/emptyhome" "$BIN" --detach --_selftest-sleep 1 --output "$T/out.md" --_selftest-payload "p"
+  run env HOME="$T/emptyhome" "$BIN" --detach --model m --effort e --_selftest-sleep 1 --output "$T/out.md" --_selftest-payload "p"
   [ "$status" -ne 0 ]
   [[ "$output" == *"--_selftest-payload"* ]]
 }
