@@ -1540,6 +1540,9 @@ def check_csvs(root, errs, files):
             if (r["key"] or "").lstrip().startswith("#"):
                 errs.append(f"::error file={rel}::key 以 '#' 開頭 —— CSV 沒有註解語法，"
                             "這一列會變成一條真的 lens 送進 reviewer prompt")
+            if not r["key"].isprintable():
+                errs.append(f"::error file={rel}::key {wc(ascii(r['key']))} 含換行、控制字元或看不見的字元（零寬、雙向控制）"
+                            "—— 報表上會看起來像另一條 lens")
 
         profile = path.stem
 

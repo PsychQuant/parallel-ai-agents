@@ -809,6 +809,15 @@ class ValidateTest(unittest.TestCase):
         self.fx.write_lenses('key,focus\nok-one,"f"\n\ufeff,"沒有 key"\n')
         self.assertRed(contains="缺 key 或 focus")
 
+    def test_key_with_invisible_characters_is_error(self):
+        """零寬字元讓 key 看起來就是內建的 security，撞名檢查卻看不出來；換行與 ESC 會弄亂報表。"""
+        for ch in ("\u200b", "\u202e", "\x1b", "\n"):
+            with self.subTest(ch=ascii(ch)):
+                self.fx.write_lenses(f'key,focus\n"secu{ch}rity","f"\n')
+                self.assertRed(contains="看不見的字元")
+        self.fx.write_lenses('key,focus\n中文 key-1,"f"\n')
+        self.assertGreen()
+
     def test_collision_with_override_passes_but_warns(self):
         self.fx.write_lenses('key,focus,needsSrt,override\nsecurity,"刻意取代",,true\n')
         out = self.assertGreen(msg="標了 override")
