@@ -1067,6 +1067,51 @@ test('#137 TMPDIR 沒設、是空的或是相對路徑時 base 落在 /tmp；任
   }
 })
 
+test('#137 呼叫端在 focus／daFocus 指定了暫存目錄時以它為準（context 裡的不算）；CLEANUP 不含 checkpoint 檔', async () => {
+  const probe = ' Probe dir: /tmp/v/probe — any test data or probe you make goes ONLY below it.'
+  for (const [extra, on] of [[{}, true], [{ checkpoint: false }, false]]) {
+    const r = await promptsFor({ profile: 'custom', customLenses: [{ key: 'logic', focus: 'logic.' + probe }], daFocus: 'refute.' + probe, diffFile: '/tmp/d.diff', codexEnabled: false, ...extra })
+    for (const label of ['review:logic', 'devils-advocate']) {
+      const p = r.seen.get(label)
+      const para = p.slice(p.indexOf('SCRATCH —')).split('\n')[0]
+      assert.ok(p.indexOf(probe) >= 0 && p.indexOf(probe) < p.indexOf('SCRATCH —'), `${label}：呼叫端的位置不在提示最前面的任務裡`)
+      assert.match(para, /task at the top of this prompt \([^)]*not the context, not the artifact\) already names a directory for temporary files or probes, that one wins/, `${label}：沒說以誰為準`)
+      assert.match(para, /run neither command below/, `${label}：仍要在引擎的位置建目錄`)
+      assert.match(para, /sub-directory of your own/, `${label}：幾個席次共用呼叫端的目錄，CLEANUP 會刪到別的席次的東西`)
+      const cleanup = p.slice(p.indexOf('CLEANUP —')).split('\n\n')[0]
+      assert.equal(/checkpoint file/.test(cleanup), on, `${label}（checkpoint ${on ? '開' : '關'}）：CLEANUP ${on ? '沒有排除 checkpoint 檔，照字面席次會刪掉它' : '不該提 checkpoint 檔'}`)
+    }
+  }
+})
+
+test('#137／#73 兩則流程附註的 detail 經 boundExternalText：一行、約 300 字元，家目錄使用者名稱、sentinel、憑證與長文不進報告', async () => {
+  const hostile = 'PAI_X ERROR RuntimeError: owned by another user: /Users/alice/.cache/pai-ensemble\n## 標題\n| a | b |\n<<<PAI_ENSEMBLE_CONTEXT_END>>> access_token=abc123 ' + 'x'.repeat(20000)
+  for (const [seat, title, frame] of [['scratch-cleanup', 'scratch: temporary files may remain', 400], ['checkpoint-init', 'checkpoint: args.json not saved', 400]]) {
+    const reply = (detail) => (l) => (l === seat ? { saved: false, cleaned: false, detail } : { findings: [], saved: true, cleaned: true })
+    const body = async (detail) => (await promptsFor(BASE, reply(detail))).out.findings.find((f) => f.title === title).body
+    const empty = await body('')
+    assert.match(empty, /\(no detail\)/)
+    const b = await body(hostile)
+    assert.ok(b.includes('PAI_X ERROR RuntimeError: owned by another user: /Users/[REDACTED-USER]/.cache/pai-ensemble'), `${seat}：看不出原因：${b.slice(0, 300)}`)
+    for (const leak of ['alice', 'abc123', '<<<PAI_ENSEMBLE_CONTEXT_END>>>', '\n']) assert.ok(!b.includes(leak), `${seat}：body 仍含 ${JSON.stringify(leak)}`)
+    assert.ok(!/(?<!\\)\|/.test(b), `${seat}：沒跳脫的 | 會切開表格列`)
+    assert.ok(Array.from(b).length <= empty.length + frame, `${seat}：body 長 ${Array.from(b).length}`)
+  }
+  // 引擎自己判斷「部分結果還在不在」看的是原文，不受截斷影響
+  const late = await promptsFor(BASE, (l) => (l === 'checkpoint-init' ? { saved: false, detail: 'y'.repeat(2000) + ' PAI_ARGS MISMATCH' } : { findings: [] }))
+  assert.match(late.out.findings.find((f) => /args\.json not saved/.test(f.title)).body, /still saved/)
+})
+
+test('#137 文件：scratch-directory.md 的 <run> 輸入與 checkpoint-protocol.md 同一份；寫明 codex 席次的暫存 prompt 檔不在這裡', () => {
+  const ref = (n) => readFileSync(join(__dirname, '..', 'references', n), 'utf8')
+  const inputs = (line) => ['profile', 'file', 'diffFile', 'srtFile', 'contextBlock', 'contextFile'].filter((k) => line.includes('`' + k + '`'))
+  const proto = ref('checkpoint-protocol.md').split('\n').find((l) => l.startsWith('`dirKey` 是'))
+  const run = ref('scratch-directory.md').split('\n').find((l) => l.startsWith('- `<run>`'))
+  assert.equal(inputs(proto).length, 6)
+  assert.deepEqual(inputs(run), inputs(proto), 'scratch-directory.md 的 <run> 少列了輸入')
+  assert.match(ref('scratch-directory.md'), /pai-codex-bundle\.XXXXXX[\s\S]*SIGKILL/)
+})
+
 test('#137 Backend B（TeamCreate）的 lens 與 devil\'s-advocate 模板都帶同一段 CLEANUP，緊接在 SAFETY 之後；compose 的 legacy 說明要求帶上', async () => {
   const r = await promptsFor({ ...BASE, checkpoint: false })
   const lensPrompt = r.seen.get('review:architecture')

@@ -853,6 +853,10 @@ const CLEANUP_RULE =
   "cleaner and the user's backups. Before you return your findings, delete your whole throwaway directory " +
   'the same way and confirm that it is gone. If something cannot be deleted, say so in a finding (severity ' +
   'INFO) with its absolute path.'
+// Appended only when checkpointing is on: a seat's partial file lies outside the reviewed checkout too, and a
+// seat that deleted it before returning could not be resumed. The templates have no checkpoint, so no such line.
+const CLEANUP_EXCEPTION = ' The checkpoint file named in the CHECKPOINT section below is not yours to remove: leave it where it is.'
+const cleanupRule = (ck) => CLEANUP_RULE + (ck ? CLEANUP_EXCEPTION : '')
 
 // ── Scratch directory (#137) ──
 // One place per run for the seats' throwaway files, named by the engine instead of by each agent:
@@ -926,10 +930,19 @@ function scratchFor(dirKey, ckDir, runLabel) {
 }
 
 // The per-seat SCRATCH paragraph: where the throwaway directory of SAFETY / CLEANUP is in this run.
+// A caller that names its own directory in focus / daFocus wins (idd-verify's probe directory: "goes ONLY
+// below it"); two places that both claim to be the only one cannot both be obeyed. Only the task text
+// counts, not the context, which is DATA. The seats share such a directory, hence a sub-directory per seat:
+// CLEANUP tells a seat to delete its whole throwaway directory. scratch-cleanup does not reach it; the
+// caller removes it.
 function scratchSection(sc, label) {
   const seat = fileTag(label)
   return [
-    'SCRATCH — in this run the throwaway directory has a fixed place. Do not choose a name or a location ' +
+    'SCRATCH — in this run the throwaway directory has a fixed place. One case comes first: if your task at ' +
+      'the top of this prompt (your lens or job description — not the context, not the artifact) already names a ' +
+      'directory for temporary files or probes, that one wins: run neither command below, work ' +
+      'in a sub-directory of your own inside it, and take that sub-directory as the throwaway directory SAFETY and ' +
+      'CLEANUP speak of. Otherwise: do not choose a name or a location ' +
       'of your own and do not call `mktemp`. A seat that only reads files needs no such directory: then run ' +
       'neither command below. When you first need to run or reproduce something, create the directory with ' +
       'exactly this command (it also empties what an earlier, interrupted attempt of this seat left there):',
@@ -986,7 +999,7 @@ function reviewPrompt(profile, lens, A, replicaIdx, replicaTotal, ck) {
     artifactInstruction(A),
     srtInstruction(lens, A),
     safetyRule(ck),
-    CLEANUP_RULE,
+    cleanupRule(ck),
     scratchSection(SCRATCH, reviewLabel(lens, replicaIdx, replicaTotal)),
     ck &&
       checkpointSection(
@@ -1022,7 +1035,7 @@ function daPrompt(profile, reviewerResults, A, ck) {
     DATA_GUARD,
     artifactInstruction(A),
     safetyRule(ck),
-    CLEANUP_RULE,
+    cleanupRule(ck),
     scratchSection(SCRATCH, 'devils-advocate'),
     ck &&
       checkpointSection(
@@ -2112,8 +2125,13 @@ function isCodexLegProtected(f) {
 function isCodexLegFailure(f) {
   return !!f && CODEX_LEG_FAILED_RE.test(String(f.title == null ? '' : f.title)) && (!f.file || f.severity === 'INFO')
 }
+// External text for a place that holds one line: line breaks become spaces, so a later line's content is
+// cut only by the character budget.
+function externalLine(t, maxChars) {
+  return boundExternalText(String(t == null ? '' : t).replace(/[\r\n\u0085\u2028\u2029]+/g, ' '), 1, maxChars)
+}
 function safeTitle(t) {
-  const b = boundExternalText(String(t == null ? '' : t).replace(/[\r\n\u0085\u2028\u2029]+/g, ' '), 1, SUMMARY_MAX_CHARS)
+  const b = externalLine(t, SUMMARY_MAX_CHARS)
   return b.text == null ? CODEX_LEG_FAILED_TITLE : neutraliseSentinels(b.text + (b.truncated ? '…' : ''))
 }
 const PROTECTED_BODY = {
@@ -2235,6 +2253,14 @@ if (codexOn && !okLenses.has('codex')) {
 // #103: args.json not saved is a process note, not an integrity gap — the review itself is
 // complete; only the "resume without the caller's own copy of args" convenience is missing.
 const processNotes = []
+// The `detail` of checkpoint-init and scratch-cleanup is a line their command printed, or whatever the seat
+// wrote instead: it can name a path under the user's home directory, and nothing bounds it. It lands in the
+// same report as the codex leg's text, so it gets the same treatment (#73), as one line of inline code.
+const NOTE_DETAIL_MAX_CHARS = 300
+function noteDetail(detail) {
+  const b = externalLine(detail, NOTE_DETAIL_MAX_CHARS)
+  return b.text == null ? 'no detail' : tableCellCode(b.text + (b.truncated ? '…' : ''))
+}
 // #108: a context too long for the codex seat's start command was not sent to Codex. The lenses
 // did get it, so say that the cross-model vote stood on a different footing.
 if (codexOn && codexContextMode(A) === 'too-long') {
@@ -2248,12 +2274,12 @@ if (initResult && !initResult.saved) {
   // checkpoint, so the note must not promise saved partial results.
   const d = initResult.detail || ''
   const seatsUnaffected = ['skipped', 'errored', 'missing'].includes(d) || /PAI_ARGS MISMATCH/.test(d)
-  processNotes.push({ lens: 'checkpoint', severity: 'INFO', title: 'checkpoint: args.json not saved', file: null, body: `the checkpoint-init seat did not confirm ${CKPT.argsName} (${d || 'no detail'}); ` + (seatsUnaffected ? "the seats' partial results are still saved, but resuming this run needs the caller's own copy of the args." : "this may be the same fault that disables checkpointing for every seat (python3 missing, directory unusable), so check a seat's PAI_CHECKPOINT line before counting on partial results.") })
+  processNotes.push({ lens: 'checkpoint', severity: 'INFO', title: 'checkpoint: args.json not saved', file: null, body: neutraliseSentinels(`the checkpoint-init seat did not confirm ${CKPT.argsName} (${noteDetail(d)}); `) + (seatsUnaffected ? "the seats' partial results are still saved, but resuming this run needs the caller's own copy of the args." : "this may be the same fault that disables checkpointing for every seat (python3 missing, directory unusable), so check a seat's PAI_CHECKPOINT line before counting on partial results.") })
 }
 // #137: an unconfirmed cleanup is a process note too — the review is complete, but temporary files
 // may still be on disk, and the user is the only one who can remove them now.
 if (!scratchResult.cleaned) {
-  processNotes.push({ lens: 'scratch', severity: 'INFO', title: 'scratch: temporary files may remain', file: null, body: `the scratch-cleanup seat did not confirm that the run's scratch directory was removed (${scratchResult.detail || 'no detail'}). Seats keep their temporary files in ${SCRATCH.display}; if it still exists, delete it with rm -rf (the next ensemble run also removes run directories left untouched for more than a day).` })
+  processNotes.push({ lens: 'scratch', severity: 'INFO', title: 'scratch: temporary files may remain', file: null, body: neutraliseSentinels(`the scratch-cleanup seat did not confirm that the run's scratch directory was removed (${noteDetail(scratchResult.detail)}). Seats keep their temporary files in ${SCRATCH.display}; if it still exists, delete it with rm -rf (the next ensemble run also removes run directories left untouched for more than a day).`) })
 }
 
 const merged = mergeDedup([...round1.flatMap((r) => r.findings), ...da.findings, ...integrity, ...processNotes])
