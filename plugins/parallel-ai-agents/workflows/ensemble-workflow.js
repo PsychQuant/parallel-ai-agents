@@ -2370,9 +2370,9 @@ const codexThunk = codexOn
   ? () =>
       agent(codexPrompt(profile, A, CKPT), { schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA, label: 'codex', phase: 'review', model: AGENT_MODEL })
         .then((r) => (r == null
-          ? { lens: 'codex', findings: [], ok: false, agentFailure: { kind: 'skipped' } }   // → process gap
-          : { lens: 'codex', findings: codexFindings(r.findings || []), ok: true, label: 'codex', resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
-        .catch((e) => ({ lens: 'codex', findings: [], ok: false, agentFailure: { kind: 'errored', error: e && e.message != null ? e.message : e } }))
+          ? { lens: 'codex', codexSeat: true, findings: [], ok: false, agentFailure: { kind: 'skipped' } }   // → process gap
+          : { lens: 'codex', codexSeat: true, findings: codexFindings(r.findings || []), ok: true, label: 'codex', resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
+        .catch((e) => ({ lens: 'codex', codexSeat: true, findings: [], ok: false, agentFailure: { kind: 'errored', error: e && e.message != null ? e.message : e } }))
   : null
 // #103: rides the same barrier, LAST in the array. The journal is a prefix cache over the calls in
 // dispatch order: the longest unchanged prefix returns cached results, and the first edited, new,
@@ -2405,7 +2405,9 @@ const initResult = initThunk ? round1All[round1All.length - 1] || { saved: false
 const round1 = (initThunk
   ? (codexThunk ? [round1All[reviewThunks.length], ...round1All.slice(0, reviewThunks.length)] : round1All.slice(0, -1))
   : round1All).filter(Boolean)
-const reviewerResults = round1.filter((r) => r.lens !== 'codex')
+// By seat, not by name: a caller may name a lens of its own `codex`.
+const codexResult = round1.find((r) => r.codexSeat)
+const reviewerResults = round1.filter((r) => !r.codexSeat)
 
 // Phase 2: devil's-advocate adversarially refutes the reviewers' judgments (also fail-aware).
 phase('adversarial')
@@ -2430,7 +2432,7 @@ const scratchResult = await agent(scratchCleanupPrompt(SCRATCH), { schema: SCRAT
 // so the verdict cannot be PASS with a core lens missing. A missing Codex lens is a non-blocking
 // INFO process gap (the Claude-lens verdict stands).
 phase('merge')
-const okLenses = new Set(round1.filter((r) => r.ok).map((r) => r.lens))
+const okLenses = new Set(reviewerResults.filter((r) => r.ok).map((r) => r.lens))
 const integrity = []
 for (const l of activeLenses) {
   if (!okLenses.has(l.key)) {
@@ -2440,7 +2442,7 @@ for (const l of activeLenses) {
 if (!da.ok) {
   integrity.push({ lens: 'devils-advocate', severity: 'HIGH', title: 'devils-advocate did not complete', file: null, body: 'the adversarial pass errored — pass judgments were not challenged (fail-closed).' })
 }
-if (codexOn && !okLenses.has('codex')) {
+if (codexOn && !(codexResult && codexResult.ok)) {
   // #27: a DIFFERENT title from the codex agent's own 'cross-model pass incomplete'. The two can
   // never both be present (this one is pushed only when the codex agent returned nothing — no
   // findings of its own), so this is not about mergeDedup; it is about meaning: that one says
@@ -2448,7 +2450,7 @@ if (codexOn && !okLenses.has('codex')) {
   // never finished, so nobody read codex-call's output. Under a shared title the report could not
   // tell them apart. Body shape matches codexFailureBody: one fixed summary line (table-safe), then
   // the runtime's error — external text — bounded and fenced as quoted data, never spliced mid-sentence.
-  const fail = (round1.find((r) => r.lens === 'codex') || {}).agentFailure || { kind: 'unknown' }
+  const fail = (codexResult || {}).agentFailure || { kind: 'unknown' }
   const what = fail.kind === 'skipped'
     ? 'returned no result — the user skipped it, or its API call failed for good (the runtime does not say which)'
     : fail.kind === 'errored' ? 'errored' : 'did not complete (no reason available)'
