@@ -181,6 +181,11 @@ test('#115 存檔鍵：改 agentEffort 換掉 lens 與 DA 的鍵（同改 model�
     }
     assert.notEqual(sonnet.get(label), none.get(label), `${label}：改 model 鍵沒變（對照組）`)
   }
+  // 目錄不分 model、effort 與 tier（參數說明要呼叫端同時跑兩個 run 時用 checkpointRun 分開）
+  const dir = async (extra) => (await runEnsemble({ ...args, ...extra }, allPass)).stats.checkpoint.dir
+  const base = await dir({})
+  for (const extra of [{ agentEffort: 'low' }, { agentModel: 'sonnet' }, { codexServiceTier: 'flex' }]) assert.equal(await dir(extra), base, `${JSON.stringify(extra)} 換了目錄`)
+  assert.notEqual(await dir({ checkpointRun: 'r2' }), base)
 })
 
 test('unknown profile → HIGH harness finding, agents=0', async () => {

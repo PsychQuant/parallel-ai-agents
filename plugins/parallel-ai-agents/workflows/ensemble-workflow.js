@@ -80,7 +80,8 @@
  *                                                     so the engine checks only the SHAPE: [A-Za-z0-9._-], 1-64 characters. Any
  *                                                     other value (wrong shape, non-string) THROWS before any dispatch.
  *                                                     stats.codexServiceTier = the value handed to the codex seat (also
- *                                                     when that seat is then skipped or fails); null when codex is off.
+ *                                                     when that seat is then skipped or fails, or has nothing to review and so
+ *                                                     never runs codex-call); null when codex is off.
  *   priors       : { [lensKey]: string, da?: string } — per-lens pre-sliced prior-round context (academic hybrid;
  *                                                       skill controls the asymmetry by WHICH lenses it includes —
  *                                                       e.g. only reference-verifier + da, never methodology/writing/codex)
@@ -125,7 +126,9 @@
  *                                                     with a control character or backtick, THROWS before any dispatch.
  *   checkpointRun: string | null                     — label of an independent round over the SAME inputs
  *                                                     (#103): its own sub-directory, so a round cut off before
- *                                                     it finished never hands partial results to the next one.
+ *                                                     it finished never hands partial results to the next one. Two runs over
+ *                                                     the same inputs AT THE SAME TIME need different labels, also when only
+ *                                                     agentModel or agentEffort differs: neither changes the directory.
  *                                                     A non-string THROWS before any dispatch.
  *   checkpoint   : boolean                           — false turns checkpointing off; a non-boolean THROWS before any dispatch
  *
@@ -161,7 +164,8 @@
  * changes to arg names, the findings schema, verdict semantics, or fail-closed behavior
  * require a major version bump + a migration note in CHANGELOG.md. profile:'custom' +
  * customLenses/includeLenses + contextBlock (pre-sentinel-wrapped by the consumer if the
- * content is untrusted) + diffFile + agentModel is the supported composition surface.
+ * content is untrusted) and/or contextFile + diffFile + agentModel / agentEffort is the supported
+ * composition surface.
  * Loading it from another plugin: with this plugin enabled, call it by the name above and, as soon as
  * the run starts, compare the returned script file with workflows/ensemble-workflow.js in THIS
  * plugin's install directory. Otherwise pass the whole file as `script`, or pass as `scriptPath` a
