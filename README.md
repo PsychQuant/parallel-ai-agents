@@ -32,7 +32,7 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 > Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），那條路的 reviewer 是
 > 固定的一組 prompt —— **裝了 `pai-lenses` 也不會生效，且同樣沒有警告**。
 
-安裝後可用的六個 skill：
+安裝後可用的七個 skill：
 
 | Skill | 用途 |
 |-------|------|
@@ -41,6 +41,7 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 | `/ensemble-lecture-review` | 教學講義審閱：內容正確性、可讀性、逐字稿覆蓋率（可帶對應逐字稿 `--srt`） |
 | `/ensemble-minutes-review` | 會議記錄審閱：fidelity、completeness、attribution、cross-document + devils-advocate，以會議錄音逐字稿為唯一權威來源，逐條查記錄的陳述，並比對來函、開會通知、前次記錄等佐證文件 |
 | `/ensemble-compose` | 自由組合：跨 profile 挑既有 lens、或自訂 reviewer 角色（`--include` / `--lens` / `--lens-file`），再大量 fan-out |
+| `/ensemble-contribute-lenses` | 把本機寫的 lens 備成 `pai-lenses` 的一條驗證過的分支（不推送；推送與開 PR 的指令由你自己跑）|
 | `/ensemble-eval` | **dev 工具**：對埋好缺陷的 fixture 論文跑 K 次真 ensemble，量偵測率（可選 `--apply-fix` 驗證修稿）；手動跑、不進 CI |
 
 ## 三層 lens 疊加
@@ -55,7 +56,7 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 
 層 ②③ 由各 skill 呼叫 `bin/pai-collect-lens-layers` 蒐集後送進 harness，因此只在**有接 collector** 的 skill 生效：四支 `ensemble-*-review`（code / academic / lecture / minutes），以及帶 `--base <profile>` 的 `/ensemble-compose`（`general` / `custom` 沒有專屬 skill，只走這條）；且僅限 `Workflow` backend。四支 review skill 的 SKILL.md 接線（派發段有 collector 呼叫、派發模板帶 `customLenses` 且 `profile` 是自己的、報表段指示印 provenance 行）由 [`test/skill-lens-wiring.bats`](plugins/parallel-ai-agents/test/skill-lens-wiring.bats) 做結構檢查；`/ensemble-compose` 的接線與「只在 `Workflow` backend 生效」這兩點**沒有**機器閘門。
 
-撞名時預設 first-wins，CSV 標了 `override` 才取代。寫在層 ③ 的 lens 目前**還沒有**回流上游的路徑（實作中，見 [#39](https://github.com/PsychQuant/parallel-ai-agents/issues/39)）。完整契約見
+撞名時預設 first-wins，CSV 標了 `override` 才取代。寫在層 ③ 的 lens 想送回層 ②，用 `/ensemble-contribute-lenses` 備好分支，再自己推送、開 PR。完整契約見
 [`references/lens-layers.md`](plugins/parallel-ai-agents/references/lens-layers.md)。
 
 ## 為什麼
@@ -74,8 +75,9 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 │   │   │   └── plugin.json
 │   │   ├── bin/
 │   │   │   ├── codex-call      # Swift script：直接 HTTP 呼叫 Codex
-│   │   │   └── pai-list-profiles        # 查 PROFILES 真源
-│   │   ├── skills/             # 六個 skill
+│   │   │   ├── pai-list-profiles        # 查 PROFILES 真源
+│   │   │   └── pai-contribute-lenses    # 把本機 lens 備成貢獻分支
+│   │   ├── skills/             # 七個 skill
 │   │   ├── workflows/          # ensemble harness
 │   │   ├── references/         # lens-layers 契約、built-in lens catalog
 │   │   ├── CHANGELOG.md

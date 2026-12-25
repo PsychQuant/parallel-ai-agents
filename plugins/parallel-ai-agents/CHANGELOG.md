@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `pai-lenses` 從獨立 repo 併回本 repo 成為第二個 plugin，並把三層 lens 疊加的文件與 CI 閘門補齊。
 
-> **範圍說明**：本版**不含**層 ③ 的自動回流工具。它原本在同一個 PR 裡，經多輪 6-AI verify
+> **範圍說明**：這一段（#33）**不含**層 ③ 的回流工具；同一個 [Unreleased] 裡的 `/ensemble-contribute-lenses`
+> （見下方 Added）是後來由 #39 重寫的另一份實作。原本的那一份在同一個 PR 裡，經多輪 6-AI verify
 > （HIGH 數 15 → 18 → 32 → 14 → 15 → 4 → 3 → R8 降級 → 11 → 7 → …，逐輪見下方各 Fixed 段；R8 只有 1/6 agent 完成，
 > 不計入序列但其 CRITICAL 已修。R9 的 11 個 HIGH 偏高是因為四個 core lens **從未審過**
 > R8 之後新增的 `scripts/`，那是那批程式碼的第一次真正審閱）後拆出到 **#39**。R3 的 32 個 HIGH 有 **29 個**落在
@@ -68,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`/ensemble-contribute-lenses`（`bin/pai-contribute-lenses`）**：把 `~/.claude/pai-lenses/<profile>.csv` 裡選的 lens 備成公共 lens pack（`pai-lenses`）的一條驗證過的分支。每次都在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑 `validate.py`，全部通過才印出推送與開 PR 的兩行指令；**不推送、不 fork、不呼叫 `gh`**，不碰使用者的工作樹或既有的 clone，任何一步沒過就刪掉臨時目錄。只收既有 profile，新 profile 仍照 `references/lens-layers.md` 手動做。上游已有同名、內容不同的 lens 時要給 `--override-reason KEY=理由`；`override` 欄依上游決定，不照抄本機那一欄。測試用本機 bare repo 當上游走完整條路徑，`[39-NN]` 對應 #39 那 29 個 HIGH。需要 `python3`、`git`、`node`，而且上游的預設分支要已經有 `plugins/pai-lenses`（#39）
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。

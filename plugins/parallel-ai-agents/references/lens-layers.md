@@ -21,7 +21,7 @@
 | 想貢獻，且需要**新 profile** | 層 ① built-in | 改 `workflows/ensemble-workflow.js` 的 `PROFILES` → 跑 `references/regen-builtin-lenses.sh` → bump 兩處 version（**有機械閘門**：`PROFILES` 求值後有任何差異——含 focus 錯字、profile 級欄位——而主 plugin 版本沒增加，CI 紅，#42）|
 | 要**修改或刪除**一條既有的 built-in lens（含 focus 純錯字、改順序、profile 級欄位）| 層 ① built-in | 同上一列：改 `PROFILES` → regen → bump 兩處 version。**同一道機械閘門**——它比的是 `PROFILES` 求值後的整份值，不分新增或修改；純錯字也算（focus 是 reviewer 逐字讀的 prompt），沒有豁免旗標，#42 |
 | 想貢獻，且要**取代**一條既有 lens（`override`）| 層 ② lens pack | 同上，但 CSV 的 `override` 欄填 `true`，**且在 PR 描述寫清楚原本那條為什麼不夠用**。預設不送 —— 見下方警告 |
-| 本機已經寫好，想一次送上去 | — | **自動回流工具尚未就緒**（見 [#39](https://github.com/PsychQuant/parallel-ai-agents/issues/39)）；目前照上面兩列手動做 |
+| 層 ③ 已經寫好，想送進層 ②（既有 profile）| 層 ② lens pack | `/ensemble-contribute-lenses <profile> <key>...`（`bin/pai-contribute-lenses`，#39）：在全新的臨時 clone 裡改 CSV、bump 兩處 version、跑 `validate.py`，備好一條分支。**不推送、不 fork**，推送與開 PR 的兩行指令由你決定要不要跑。新 profile 不收，照上面那一列手動做 |
 
 > ⚠️ **「profile 是否存在」要查真源，不要查 `builtin-lenses.csv`**：該投影由 lens 產生，
 > `lenses: []` 的 profile（如 `custom`）在裡面一列都沒有。用 `bin/pai-list-profiles`。
@@ -251,6 +251,7 @@ security,"（取代內建的 security lens）……",,true
 - `references/builtin-lenses.csv` — 層 ① 的唯讀 catalog（**編它不改變任何行為**；真源是 `PROFILES`）
 - `bin/pai-collect-lens-layers` — 層 ②③ 的蒐集器
 - `bin/pai-parse-lens-csv` — CSV 解析的單一真相源
+- `bin/pai-contribute-lenses` — 層 ③ → 層 ② 的貢獻分支（只到分支備好）
 - 設計 spec（**歷史紀錄**）：`docs/superpowers/specs/2026-07-29-lens-pack-externalization-design.md`
   —— **D1／D7（獨立 repo、平行 repo）與 D7 反駁欄的「不應吃真實 lens repo」已於 #33 推翻**，
   該檔頂部有 superseded banner。D2–D6／D8 仍成立。**現行契約以本檔為準。**

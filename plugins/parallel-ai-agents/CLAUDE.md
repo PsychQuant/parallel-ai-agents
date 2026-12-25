@@ -13,6 +13,7 @@
 | `/parallel-ai-agents:ensemble-lecture-review` | 審教學講義（內容正確性/可讀性/逐字稿覆蓋率）|
 | `/parallel-ai-agents:ensemble-minutes-review` | 審會議記錄（fidelity/completeness/attribution/cross-document + DA；以逐字稿為唯一權威來源，對照佐證文件） |
 | `/parallel-ai-agents:ensemble-compose` | 自由組合：跨 profile 挑 lens + 自訂 reviewer（`--include`/`--lens`/`--lens-file` CSV）|
+| `/parallel-ai-agents:ensemble-contribute-lenses` | 把本機 user 層的 lens 備成 `pai-lenses` 的一條驗證過的分支（`bin/pai-contribute-lenses`；不推送、不 fork、只收既有 profile，#39）|
 | `/parallel-ai-agents:ensemble-eval` | **dev 工具**：對 `eval/fixtures/` 埋好缺陷的論文跑 K 次真 ensemble，容差斷言偵測率（+`--apply-fix` 驗修稿）。手動跑、不進 CI |
 
 `skills/` 底下每個 skill 在這張表與 repo 根目錄的 `README.md` 都要各有一列，`test/skill-docs.bats` 檢查。
