@@ -29,6 +29,7 @@
 #       test/lint-contract-enumerations.sh --selftest   對 test/fixtures/contract-enum-bad/ 必須回非零
 #       test/lint-contract-enumerations.sh --meta-reads [codex-call]   只印檢查 F 抽出的欄位與行號
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--selftest" ]; then

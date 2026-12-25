@@ -368,6 +368,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **開新的 run 被拒時，視為 workflow backend 不可用，不再停住**：code、lecture、academic、compose 改走 legacy 流程，並在報告裡寫出錯誤訊息；`ensemble-eval` 沒有 legacy 流程，停下來、不評分。被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒都不算不可用。各種情形的處置，以及沒有 `TeamCreate` 時怎麼派，寫在新的 `references/engine-dispatch.md`。
 - `references/engine-dispatch.md`「參數寫錯，但拿到了 Run ID」那一列補上漏掉的三種：`invalid agentEffort`、`invalid codexServiceTier`，以及 Codex 開著卻少給 `codexModel`／`codexEffort`。呼叫端看到這三種錯誤時，原本查不到該怎麼做。新測試從 engine 抽出每一個 `throw new Error` 的開頭，逐一比對這一列（#154）。
 - `test/README.md` 的表：`ensemble-workflow.test.mjs` 有兩列（一列還寫著 4 個 skill），刪掉舊的那一列；`pai-collect-lens-layers.bats` 沒有列，補上。`skill-docs.bats` 多一案，查每一支 `.bats` 與 `.test.mjs` 在表裡恰好一列（#85）。
+- 使用者匯出 `CDPATH` 時，`test/lint-*.sh`、`test/run.sh` 與 `references/regen-builtin-lenses.sh` 開頭的相對路徑 `cd` 會跑到別的目錄：`lint-bats.sh` 在那裡找不到任何 bats 檔，照樣回報通過（#37）。現在先拿掉 `CDPATH`。`regen-builtin-lenses.sh` 另外改成以環境變數把路徑交給 node，repo 路徑含單引號時不再語法錯誤（#29）。新測試檔 `test/repo-scripts.bats`。
 - engine 對 `unknown ensemble profile` 與 `no active lenses after composition` 的說明改成「改好參數、開新的 run」，不再叫呼叫端改走 legacy：這兩種都是參數寫錯。
 - `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫，並補上別的 plugin 怎麼載入 engine。新增 `test/skill-dispatch.bats`。
 

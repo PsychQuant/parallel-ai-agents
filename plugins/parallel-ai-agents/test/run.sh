@@ -2,6 +2,8 @@
 # 本地一鍵跑 lint + 測試。
 # 前置：brew install bats-core shellcheck
 set -euo pipefail
+# 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
+unset CDPATH
 cd "$(dirname "$0")/.."
 # 從 git hook 或 linked worktree 的 `rebase --exec` 跑時，環境裡有 GIT_DIR、GIT_INDEX_FILE 等變數，
 # 底下的檢查會照它們去看（甚至寫）呼叫者的 repo。先全部拿掉（#121）。
