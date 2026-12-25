@@ -126,11 +126,13 @@ DIFF_FILE="$(mktemp -t pai-codereview-diff.XXXXXX)"   # ⚠ skill 自管：async
 # 絕對路徑不賭 PATH（同 codex-call 理由）。退出碼：0=有 diff／3=無變更（良性）／其它=錯誤。
 bash "${CLAUDE_PLUGIN_ROOT}/bin/pai-build-diff" "$MODE" ${ARG:+"$ARG"} >"$DIFF_FILE"; rc=$?
 case "$rc" in
-  0) : ;;                                                      # 有變更 → 往下派 ensemble
+  0) printf 'DIFF_FILE=%s\n' "$DIFF_FILE" ;;                  # 有變更 → 印出路徑，往下派 ensemble
   3) rm -f "$DIFF_FILE"; echo "無變更可審 → 停（不空跑 ensemble）"; exit 0 ;;
   *) rm -f "$DIFF_FILE"; echo "diff 建構失敗（見上方 stderr）→ 停"; exit 1 ;;
 esac
 ```
+
+> ⚠️ **記下印出的 `DIFF_FILE=` 那個路徑**：每次 Bash 呼叫都是新的 shell，變數不會留到下一次。以下寫 `$DIFF_FILE` 的地方（指紋、args、prompt、Phase 4.5 的刪除）都填這個路徑的字面值。
 
 > `pai-build-diff` 封裝了全部硬化：ref/N 驗證（防 command injection + dashed-ref）、untracked 新檔的 symlink/FIFO/換行檔名安全處理、`--commits N≥TOT` 用 empty-tree base、所有 git/gh exit-code 檢查、空判定。**要改 diff 邏輯就改 `bin/pai-build-diff` 並更新 `test/pai-build-diff.bats`，不要在這裡重寫 inline**（單一真相源）。契約細節見該 script 與其 bats 測試。
 
@@ -599,8 +601,14 @@ Codex 正常完成（輪詢命令印出 `DONE <path>`）時，照 2b 第 3 步�
 Phase 4 報表 render 完、確定所有 reviewer/Codex/DA 都已讀過 diff 之後，刪掉 temp 檔（含 changed-line 祕密，別累積在 `/tmp`）：
 
 ```bash
-[ -n "${DIFF_FILE:-}" ] && rm -f "$DIFF_FILE"   # 路徑模式沒這個變數 → 條件自動跳過
+f='<Phase 1 印出的路徑>'   # 填字面值：Phase 1 的變數到這裡已經不在（#156）
+case "$f" in
+  */pai-codereview-diff.*) rm -f -- "$f" && [ ! -e "$f" ] && echo "已刪除 $f" ;;
+  *) echo "這不是 Phase 1 建的暫存檔，沒有刪：$f" >&2; exit 1 ;;
+esac
 ```
+
+路徑模式沒有這個檔，不跑這一步。
 
 沒有走到報表就結束、而且不接回時，也要刪掉它；要接回就留著。
 
