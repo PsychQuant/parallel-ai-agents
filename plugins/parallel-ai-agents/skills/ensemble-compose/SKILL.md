@@ -40,7 +40,11 @@ allowed-tools:
 | `academic.number-verifier` | R/Python 重跑 ground-truth、抓幻覺數字 |
 | `lecture.content-accuracy` | 教學內容知識正確性 |
 | `lecture.student-readability` | 零基礎學生可讀性 |
-| `lecture.completeness` | 逐字稿覆蓋率 + 結構完整性 |
+| `lecture.completeness` | 逐字稿覆蓋率（需要 `srtFile`）+ 結構完整性 |
+| `minutes.fidelity` | 記錄對逐字稿的忠實性（需要 `srtFile`） |
+| `minutes.completeness` | 決議、待辦、異議有沒有漏記（需要 `srtFile`） |
+| `minutes.attribution` | 發言與決定歸屬給對的人（需要 `srtFile`） |
+| `minutes.cross-document` | 與佐證文件（來函、開會通知、前次記錄）對照 |
 | `general.perf` | 效能：hot path 複雜度、N+1、不必要重算、快取/批次 |
 | `general.a11y` | 無障礙：ARIA、鍵盤可達性、色彩對比、報讀器 |
 | `general.i18n` | 國際化：硬編字串、日期/數字/貨幣格式、RTL、時區 |
@@ -108,7 +112,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 --lens-file pack.csv — 從 CSV 載入一整包可重用的自訂 lens（見下方 § CSV lens 包）
 --include p.lens — 從某 profile 拉一個內建 lens（可重複）
 --lens 'key: focus 檢查清單' — 自訂 reviewer 角色（可重複）；key 是短名、focus 是給 agent 的具體檢查指示
---base profile   — 基底 profile（預設 custom = 無內建 lens）；給 code/academic/lecture 則先帶入該 profile 全部 lens 再加 include/custom
+--base profile   — 基底 profile（預設 custom = 無內建 lens）；給 code/academic/lecture/minutes/general 則先帶入該 profile 全部 lens 再加 include/custom
 --replicas N     — 每個 lens 複製 N 份獨立實例（預設 1）
 --max-agents N   — agent 上限（預設 16，硬上限 30）
 --codex          — 加 Codex 跨模型盲驗（預設關）

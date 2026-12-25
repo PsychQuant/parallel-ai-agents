@@ -85,3 +85,12 @@ copy_docs() {
   [ "$n" -gt 10 ]
   [ "$bad" -eq 0 ]
 }
+
+@test "ensemble-compose 的內建 lens 表與 references/builtin-lenses.csv 逐條相同（#85）" {
+  python3 -I -c 'import csv, sys
+for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
+    if r["key"]: print(r["profile"] + "." + r["key"])' "$PLUGIN/references/builtin-lenses.csv" | sort > "$BATS_TEST_TMPDIR/catalog"
+  sed -n 's/^| `\([a-z]*\.[a-z0-9-]*\)` |.*/\1/p' "$SKILLS/ensemble-compose/SKILL.md" | grep -v '^profile\.lens$' | sort > "$BATS_TEST_TMPDIR/table"
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/catalog")" -gt 10 ]
+  diff "$BATS_TEST_TMPDIR/catalog" "$BATS_TEST_TMPDIR/table"
+}
