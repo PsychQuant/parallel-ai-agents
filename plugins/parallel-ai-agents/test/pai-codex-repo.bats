@@ -10,6 +10,8 @@
 bats_require_minimum_version 1.5.0   # `run --separate-stderr`
 
 setup() {
+  # 呼叫者環境裡的 GIT_DIR、GIT_INDEX_FILE 等（linked worktree 的 hook 會匯出）先拿掉，否則測試的 commit 落在呼叫者的 repo（#121）
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   BIN="${BATS_TEST_DIRNAME}/../bin/pai-codex-repo"
   T="$(cd "$BATS_TEST_TMPDIR" && pwd -P)"
   export HOME="$T/home"; mkdir -p "$HOME"
