@@ -148,7 +148,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 
 **沒派出的 lens 要列出來。** `origin === "custom"` 且 `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
 在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出`。來源依上面的配對
-（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
+（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。條目帶 `reason: "reserved"` 時改印
+`⚠️ <來源> 的 lens「<key>」用了 harness 自己的席次名，本次沒有派出，請換一個 key`（`codex`、`devils-advocate`、`harness`、`scratch` 不能當 lens 的 key，標 `override` 也一樣）。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
 
 `ensemble-minutes-review` 的 Phase 3 有逐欄的來源表與上述各警告的文案。
 
@@ -267,7 +268,7 @@ perf,"檢查每個 hot path 的時間複雜度與不必要的重算",,
 security,"（取代內建的 security lens）……",,true
 ```
 
-- `key` / `focus` 必填，其餘可選
+- `key` / `focus` 必填，其餘可選；`key` 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（harness 自己的席次名）
 - `needsSrt` / `override` 用同一套 truthy 判準：`1` / `true` / `yes`（不分大小寫）
 - **一個 profile 一個檔**，profile 由檔名決定（`lenses/code.csv`）。層 ③ 也一樣，不合併成單一檔（#41 的決定）：
   兩層同格式，個人的檔可以整檔搬進 pack；代價是要寫好幾個 profile 時得分開編幾個檔

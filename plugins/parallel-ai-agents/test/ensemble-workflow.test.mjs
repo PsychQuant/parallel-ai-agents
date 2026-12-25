@@ -430,6 +430,24 @@ test('#29 stats.lensProvenance 記錄 added / overridden / ignored', async () =>
   assert.equal(byKey.perf.action, 'added', JSON.stringify(prov))
 })
 
+test('#33 lens 用了 harness 自己的席次名 → ignored（reason: reserved），標 override 也一樣；lens 全掛不會被 Codex 席次蓋成 PASS', async () => {
+  const keys = ['codex', 'devils-advocate', 'harness', 'scratch']
+  const labels = []
+  const out = await runEnsemble(
+    { profile: 'custom', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call', checkpoint: false,
+      customLenses: [...keys.map((key) => ({ key, focus: 'x', override: true })), { key: 'mine', focus: 'y' }] },
+    async (_prompt, opts) => {
+      labels.push(opts.label)
+      if (opts.label === 'review:mine') throw new Error('boom')
+      return { findings: [] }
+    }
+  )
+  assert.deepEqual(out.stats.lensProvenance.filter((p) => p.action === 'ignored'),
+    keys.map((key) => ({ key, origin: 'custom', action: 'ignored', reason: 'reserved' })))
+  assert.ok(!labels.some((l) => keys.some((k) => l === `review:${k}`)), labels.join('、'))
+  assert.notEqual(out.verdict, 'PASS', '唯一的 lens 掛了，Codex 席次成功不能讓它變 PASS')
+})
+
 // ── #37 codex leg：artifact 不得經過 wrapper agent 的 context ────────────────
 // #37 的成因：codexPrompt 要 agent 先「讀」 artifact、再把它「寫」回暫存檔，
 // 同一份 bytes 兩次過 context（實測 ~976k token）。tool call 之間的模型延遲

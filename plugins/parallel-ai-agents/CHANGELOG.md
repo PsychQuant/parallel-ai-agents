@@ -251,6 +251,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`bin/pai-parse-lens-csv` 不再安靜截斷 focus（#41）**：某一列的欄位數多於 header（多半是 focus 裡的逗號沒用雙引號包）時 exit 1
   並點名第幾列。原本照收，reviewer 只收到第一個逗號之前的字，錯位的值還可能被當成 `override`。pack 的 CSV 早就由 `validate.py`
   以同一個判定擋下，個人的 CSV 與 `--lens-file` 沒有這道檢查。多出來的欄全是空的（尾端多逗號）仍照收。
+  少一個右引號也 exit 1：原本後面幾列會整段被吞進那一欄，那幾條 lens 就不見了。
+- **`validate.py` 補上幾種「CI 全綠、使用者卻裝不到或少了 lens」的寫法（#33）**：
+  - CSV 少一個右引號（同上）；`plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name`／`owner`。
+  - 字串 `source` 不以 `./` 開頭（`plugins/foo`、`github:o/r`、URL），以及 `{"source": "local"|"path"}`、缺 `source` 欄的物件：
+    Claude Code 的 schema 都不收（以 `claude plugin validate` 2.1.358 實測），原本印「版本一致 ✓」、警告或靜默略過。
+    遠端來源要寫成物件。`./`（plugin 就在 repo 根）是合法寫法，原本靜默略過，現在照樣比對。
+  - 從別的 plugin 搬一個檔進 pack 時，原本把來源目錄當成 pack 的舊位置：從另一個 pack 搬來的 lens 不要求 bump；
+    同一個 PR 新增 pack 時則拿主 plugin 的版本來比、誤紅。
+  - 含 NUL 或過長的字串 `source` 不再讓整道閘門中途停下。
+- **lens 的 key 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源：
+  lens 叫 `codex` 時，全部 lens 都失敗也會因為 Codex 席次成功而判 PASS，devil's-advocate 也看不到它的 finding。現在 harness 把它記為
+  `ignored`（`stats.lensProvenance` 的條目帶 `reason: "reserved"`），pack 的 CSV 由 `validate.py` 擋下。
+- **`test_validate.py` 的 fixture 用固定的版本號（#33、#42）**。原本拿 repo 當下的版本，再「bump」到寫死的 0.3.0：`pai-lenses` 一發
+  0.3.0，兩條測試就永久變紅，照 README 加 lens 的 PR 過不了 CI。
 - **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
   沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。

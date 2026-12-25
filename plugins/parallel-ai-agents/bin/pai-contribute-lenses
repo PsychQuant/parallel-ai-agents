@@ -112,16 +112,23 @@ def pick_local(path, keys, env):
         raise Stop(f"找不到 {path}")
     header, records = read_records(path, label)
     at = header.index("key")
-    rows = [(cells[at].strip(), cells) for cells, _ in records[1:] if len(cells) > at]
-    values = {lens["key"]: lens for lens in parse(Path(__file__).resolve().parent / "pai-parse-lens-csv", path, env)}
+    rows = [(cells[at].strip(), cells, raw) for cells, raw in records[1:] if len(cells) > at]
+    picked = [records[0][1]]
     for key in keys:
-        hits = [cells for k, cells in rows if k == key]
+        hits = [cells for k, cells, _ in rows if k == key]
         if not hits:
-            raise Stop(f"{label} 沒有 {key}；有的是：{'、'.join(values) or '（一條都沒有）'}")
+            raise Stop(f"{label} 沒有 {key}；有的是：{'、'.join(k for k, _, _ in rows if k) or '（一條都沒有）'}")
         if len(hits) > 1:
             raise Stop(f"{label} 有 {len(hits)} 列的 key 都是 {key}，不知道要送哪一條")
         if len(hits[0]) > len(header):
             raise Stop(f"{label} 的 {key} 那一列欄位數多於 header：focus 裡有逗號時要整段用雙引號包住")
+        picked += [raw if raw.endswith(("\n", "\r")) else raw + "\n" for k, _, raw in rows if k == key]
+    # 解析器遇到任何一列壞掉就整份拒收，所以只給它選到的那幾列。
+    with tempfile.TemporaryDirectory() as tmp:
+        only = Path(tmp) / path.name
+        only.write_bytes("".join(picked).encode("utf-8"))
+        values = {lens["key"]: lens for lens in parse(Path(__file__).resolve().parent / "pai-parse-lens-csv", only, env)}
+    for key in keys:
         if key not in values:
             raise Stop(f"{label} 的 {key} 沒有 focus")
     return [values[key] for key in keys]

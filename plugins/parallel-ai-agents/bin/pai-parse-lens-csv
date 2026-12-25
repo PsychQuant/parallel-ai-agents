@@ -13,6 +13,7 @@ CSV，每列 = 一個自訂 lens，輸出 JSON array 到 stdout：
     override 的列才取代同 key 的既有 lens —— 見 #29）
   - 某一列的欄位數多於 header（多半是 focus 裡的逗號沒用雙引號包）→ stderr + exit 1：照收會把 focus
     安靜截斷，錯位的值還可能被當成 override。validate.py 對 pack 的 CSV 是同一個判定
+  - 少一個右引號（後面幾列會被整段吞進這一欄）→ stderr + exit 1
   - 檔案不存在/不可讀 → stderr + exit 1
 
 退出碼：0 成功（含空 array）；1 錯誤；2 用法錯。
@@ -38,7 +39,7 @@ def main():
         # utf-8-sig：吃掉 Excel/Windows 存檔的 BOM，否則首欄 header 變 '﻿key'
         # → 每列 r.get('key') 回 None → 整批 lens 被靜默丟棄。
         with open(path, newline="", encoding="utf-8-sig") as f:
-            for n, row in enumerate(csv.DictReader(f, restkey="__extra__"), start=2):
+            for n, row in enumerate(csv.DictReader(f, restkey="__extra__", strict=True), start=2):
                 if any((v or "").strip() for v in row.get("__extra__") or ()):
                     overflow.append(str(n))
                     continue

@@ -81,7 +81,7 @@ READ_SITES = (
     ( 1, "load_obj：通用 JSON 讀取器",                      "由呼叫端保證：站點 2/3/5 都先 _inside 再呼叫"),
     ( 2, "collector_wiring：skills/…/SKILL.md",             "_inside（R14 新增，第 11 處）"),
     ( 3, "_find_pack_at：git diff --name-status",          "git object"),
-    ( 4, "_find_pack_at：git cat-file -e",                 "git object"),
+    ( 4, "_in_tree（_find_pack_at 用）：git cat-file -e",   "git object"),
     ( 5, "_find_pack_at：git ls-tree",                     "git object"),
     ( 6, "_find_pack_at：git show（候選 plugin.json）",     "git object"),
     ( 7, "check_bumped：pack 自身 plugin.json（pack_name）", "_inside（R13 第九處；R14 requirements F3 補測試，不再列 EXPECTED_SURVIVE）"),
@@ -122,6 +122,10 @@ READ_SITES = (
 # check_marketplace_sync 先 _inside——R14 第十處）、entry 指向的 plugin 目錄與其 plugin.json（站點 1 的呼叫端，
 # 兩層都判）、反向 glob 找到的 plugin.json（站點 1 的呼叫端，_inside）。
 
+
+# harness 用這幾個名字標它自己的席次與 finding 來源，lens 用了會與它們混在一起。
+# 與 `ensemble-workflow.js` 的 RESERVED_LENS_KEYS 同一份（test_validate.py 比對兩邊）。
+RESERVED_LENS_KEYS = ("codex", "devils-advocate", "harness", "scratch")
 
 # marketplace entry 的遠端 source 種類（封閉列舉，R20 DA-4）。列舉內 → 具名跳過版本閘門；
 # 列舉外 → 具名報錯。**不得依性質相似類推第 N+1 種**：要支援新的遠端來源就加在這裡並補一條測試。
@@ -489,6 +493,11 @@ def check_marketplace_sync(root, errs):
     mp_obj = load_obj(mp, mp, errs)
     if mp_obj is None:
         return
+    # 頂層缺 name／owner 時 `claude plugin marketplace add` 直接失敗，兩個 plugin 都裝不到。
+    if not isinstance(mp_obj.get("name"), str) or not mp_obj["name"]:
+        errs.append(f"::error file={prop(mp)}::頂層沒有 name（非空字串）—— Claude Code 拒絕加入這個 marketplace")
+    if not isinstance(mp_obj.get("owner"), dict):
+        errs.append(f"::error file={prop(mp)}::頂層沒有 owner（物件）—— Claude Code 拒絕加入這個 marketplace")
     plugins = mp_obj.get("plugins", [])
     if not isinstance(plugins, list):
         errs.append(f"::error file={prop(mp)}::`plugins` 必須是陣列（現在是 {type(plugins).__name__}）"
@@ -515,8 +524,9 @@ def check_marketplace_sync(root, errs):
         # —— 全部會走到 `pj.is_file()` 為 False → hard error「該處沒有 plugin.json」。
         # 也就是 marketplace 一旦收錄任何第三方遠端 plugin（那正是 marketplace 的用途），
         # CI 直接紅，訊息還把原因說成檔案不存在。
-        # 改成正面判定「這是不是本 repo 的相對路徑」，且**三態**而非二態：
-        # 是 → 納入閘門；明確是遠端 → 略過；判不出來 → 印 warning（不靜默、也不誤紅）。
+        # 現在的規則取自 Claude Code 自己的 schema（`claude plugin validate`，2.1.358 實測）：字串 source
+        # **只收 './' 開頭**，其他寫法（`plugins/foo`、`github:o/r`、URL、空字串）安裝時一律失敗；遠端來源
+        # 是物件形式。所以不是 './' 開頭就是 error；看得出是本 repo 目錄的仍照樣往下比對版本。
         # #33 verify R10 M4：把「有一個叫這個名字的 entry」記下來，供反向檢查用。
         # 先前只要 entry 的 source 形式不合（判不出來的字串、dict 缺 path），反向檢查就報
         # 「marketplace.json 裡沒有指向它的 entry」—— **那句話會把維護者導向「再加一條
@@ -537,24 +547,23 @@ def check_marketplace_sync(root, errs):
         rel = None
         if isinstance(src, str):
             if src.startswith("./"):
-                rel = src[2:]                      # 明確的本 repo 相對路徑
-            elif "://" in src or ":" in src:
-                continue                           # scheme / scp-like / `github:owner/repo`
-            elif src.startswith("/"):
-                rel = src                          # 絕對路徑 —— 交給下面的 containment 報錯
-            elif (repo / src.split("/", 1)[0]).is_dir():
-                rel = src                          # 第一段在本 repo 內存在 → 當相對路徑
+                rel = src[2:]                      # `./` 本身（plugin 就在 repo 根）是合法的，rel 為空字串
             else:
-                emit(f"::warning file={prop(mp)}::判不出 {wc(entry.get('name'))} 的 source {wc(repr(src))} "
-                      "是本 repo 路徑還是遠端來源 —— **未納入版本閘門**。"
-                      "本 repo 內的 plugin 請用 './' 開頭的相對路徑")
-                continue
+                errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 是 {wc(repr(src))} —— "
+                            "字串 source 必須以 './' 開頭，Claude Code 不收其他寫法，使用者會裝不到。"
+                            "遠端來源要寫成物件，例如 {\"source\": \"github\", \"repo\": \"owner/repo\"}")
+                if src.startswith("/") or (src and ":" not in src and "\x00" not in src
+                                           and (repo / src.split("/", 1)[0]).is_dir()):
+                    rel = src                      # 看得出指的是哪裡 → 照樣做下面的 containment 與版本比對
+                else:
+                    continue
         elif isinstance(src, dict):
             # **三態**（R20 DA-4）：R19 只分「本地 dict」與「其他」，於是合法的遠端物件形式
             # `{"source":"github",…}`（`pai-lenses` 在 main 上就是這個形狀）被當成「既不是字串也不是
             # 物件」硬報錯——對一個 dict 說它不是物件。但只把條件放寬成「非 str 非 dict 才報」，會用
             # 一個假陽性換到**兩個靜默跳過**（不認得的 dict source、`source` 缺席／null）。所以三態：
-            #   (1) 本地 → 照常進版本閘門；(2) **列舉內**的遠端 → 具名跳過（不是靜默）；
+            #   (1) 沒有 `source`、或寫成 local／path → Claude Code 沒有這種來源，error，但照樣比對版本；
+            #   (2) **列舉內**的遠端 → 具名跳過（不是靜默）；
             #   (3) 其他 → 具名報錯。REMOTE_SOURCES 是封閉列舉，不得依性質相似類推。
             kind = src.get("source")
             if not (kind is None or kind in ("local", "path")):
@@ -565,6 +574,8 @@ def check_marketplace_sync(root, errs):
                     errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source.source 是 "
                                 f"{wc(repr(kind))}，不在認得的來源列舉內 —— 版本閘門不知道該不該比對它")
                 continue
+            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 是 {wc(repr(src))} —— "
+                        "Claude Code 沒有這種來源，使用者會裝不到。本 repo 內的 plugin 用 './' 開頭的字串")
             rel = src.get("path")
             # R18 security S-4：`path` 是 fork 可控的 JSON 值，型別沒有被檢查。給它一個 int／list／
             # dict／bool／含 NUL 的字串，下面的 `repo_abs / rel` 就拋 TypeError，被 gate() 當成
@@ -573,10 +584,6 @@ def check_marketplace_sync(root, errs):
             if rel is not None and not isinstance(rel, str):
                 errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source.path 不是字串"
                             f"（type={type(rel).__name__}）—— 版本閘門無法用它組路徑")
-                continue
-            if isinstance(rel, str) and "\x00" in rel:
-                errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source.path 含 NUL —— "
-                            "作業系統不接受這種路徑，版本閘門無法比對")
                 continue
         elif src is None:
             # R20 DA-4：`source` 缺席／null 先前也是靜默跳過。第三態，具名。
@@ -588,8 +595,12 @@ def check_marketplace_sync(root, errs):
             errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 既不是字串也不是物件"
                         f"（type={type(src).__name__}）—— 版本閘門不認得這種寫法")
             continue
-        if not rel:
-            continue                           # github/url/npm 等物件式遠端來源
+        if rel is None:
+            continue                           # 物件形式缺 path（上面已報 error）
+        if "\x00" in rel:
+            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 含 NUL —— "
+                        "作業系統不接受這種路徑，版本閘門無法比對")
+            continue
         # #33 verify R5：先前直接 `repo / rel` 組路徑，完全沒有 containment 檢查。
         # 三條逃逸路徑實測都成立：(1) 絕對路徑 —— pathlib 的 `/` 遇絕對右運算元會**整段
         # 取代**左邊（`Path('/repo') / '/tmp/x'` == `/tmp/x`）；(2) `..` 不做正規化；
@@ -616,15 +627,21 @@ def check_marketplace_sync(root, errs):
         # 「目錄本身是 symlink」與「目錄合法但底下某層是 symlink」兩種形狀。
         # 登記用 normpath 而非 resolve：反向檢查那側枚舉的是 repo 內的實際目錄，
         # 兩側必須用同一種正規化才比得起來。
-        resolved = (repo / rel).resolve()
-        pj = (resolved / ".claude-plugin" / "plugin.json").resolve()
+        try:
+            resolved = (repo / rel).resolve()
+            pj = (resolved / ".claude-plugin" / "plugin.json").resolve()
+            pj_there = pj.is_file()
+        except OSError as e:                       # 路徑過長等；接在這裡，後面的 entry 與反向檢查才會照跑
+            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 無法解析（{wc(e.strerror)}）："
+                        f"{wc(repr(src))} —— 版本閘門無法比對")
+            continue
         outside = [p for p in (resolved, pj) if not _inside(p, repo_abs)]
         if outside:
             errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source {wc(repr(src))} "
                         f"解析後落在 repo 外（{wc(outside[0])}）—— 可能是 symlink。"
                         "版本閘門只能比對本 repo 內的 plugin")
             continue
-        if not pj.is_file():
+        if not pj_there:
             errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 指向 {wc(src)}，"
                         "但該處沒有 .claude-plugin/plugin.json")
             continue
@@ -641,7 +658,9 @@ def check_marketplace_sync(root, errs):
         if not ent_name:
             errs.append(f"::error file={prop(mp)}::有一個指向 {wc(rel)} 的 entry 沒有 name —— "
                         "使用者 `/plugin install <name>@<marketplace>` 沒有名字可用")
-        elif pj_name and ent_name != pj_name:
+        elif not isinstance(pj_name, str) or not pj_name:
+            errs.append(f"::error file={prop(pj)}::plugin.json 沒有 name（非空字串）—— Claude Code 拒絕安裝這個 plugin")
+        elif ent_name != pj_name:
             errs.append(f"::error file={prop(mp)}::entry name '{wc(ent_name)}' 與 {wc(rel)} 的 "
                         f"plugin.json name '{wc(pj_name)}' 不一致 —— 兩者必須相同，"
                         "否則使用者用哪一個名字都可能裝不到")
@@ -739,6 +758,13 @@ def check_marketplace_sync(root, errs):
 
 
 
+def _in_tree(repo, ref, path):
+    """`path` 在 `ref` 的樹裡嗎。"""
+    # READ-SITE 4/24
+    return subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"],
+                          cwd=repo, capture_output=True).returncode == 0
+
+
 def _find_pack_at(repo, ref, pj_rel, name):
     """找出 `pj_rel` 這個檔在 `ref` 時的舊路徑（用來偵測 pack 改名）。找不到回 None。
 
@@ -753,6 +779,10 @@ def _find_pack_at(repo, ref, pj_rel, name):
     # （改目錄通常也改 plugin 名），git 就把它判成 A+D 而非 R —— 但同一次改名裡
     # 其他檔案（README/LICENSE/scripts）仍是 R100。取多數決還原舊的 pack 根目錄。
     pack_rel = pj_rel[: -len("/.claude-plugin/plugin.json")]
+    # pack 在 ref 就在現在的路徑 → 不是改名。先問這一句：git 把「從別處搬進 pack 的一個檔」也報成 rename，
+    # 下面的投票就會把那個來源目錄當成 pack 的舊位置 —— 從別的 pack 搬進來的 lens 於是不要求 bump。
+    if _in_tree(repo, ref, pj_rel):
+        return None
     # READ-SITE 3/24
     dt = subprocess.run(["git", "diff", "--name-status", "-M", ref, "HEAD"],
                         cwd=repo, capture_output=True, text=True, errors="replace")
@@ -771,8 +801,8 @@ def _find_pack_at(repo, ref, pj_rel, name):
                 old_pack = old_path[: -(len(suffix) + 1)]
                 # #33 verify R12（logic L3 / DA-6）：下面這個守衛與 `candidate != pj_rel` 在**目前的
                 # 入口條件**（`old_path.endswith("/" + suffix)`）下依構造不可達 —— old_pack == pack_rel
-                # 蘊含 old_path == new_path，而 git 不會對同一條路徑輸出 R。R11 寫的「互為後盾」是假的；
-                # 「沒改名時回 None」真正 load-bearing 的是 name 分支的 `path != pj_rel`。
+                # 蘊含 old_path == new_path，而 git 不會對同一條路徑輸出 R。
+                # 「沒改名時回 None」由函式開頭的 `_in_tree(repo, ref, pj_rel)` 負責。
                 # 保留為防禦（入口一放寬就會變回 load-bearing，R11 #5 才剛動過隔壁），
                 # 對應的兩個 mutation 靶列在 EXPECTED_SURVIVE、不算「可能缺測試」。
                 if old_pack != pack_rel:
@@ -780,10 +810,9 @@ def _find_pack_at(repo, ref, pj_rel, name):
         if votes:
             old_pack = max(votes, key=votes.get)
             candidate = f"{old_pack}/.claude-plugin/plugin.json"
-            # READ-SITE 4/24
-            if candidate != pj_rel and subprocess.run(
-                    ["git", "cat-file", "-e", f"{ref}:{candidate}"],
-                    cwd=repo, capture_output=True).returncode == 0:
+            # 舊位置在 HEAD 還有一份 plugin.json → 那個 plugin 沒有搬走，只是有檔案搬過來
+            #（新增 pack 的同一個 PR 從主 plugin 搬一個檔進來時，會拿主 plugin 的版本來比）。
+            if _in_tree(repo, ref, candidate) and not _in_tree(repo, "HEAD", candidate):
                 return candidate
     if not name:
         return None
@@ -804,10 +833,8 @@ def _find_pack_at(repo, ref, pj_rel, name):
             obj = json.loads(blob.stdout)
         except json.JSONDecodeError:
             continue
-        # #33 verify R11 #4：契約是「找出**舊**路徑」—— 與現路徑相同就不是改名，回 None。
-        # 先前在沒改名時退回這條 name 比對、找到現路徑並回傳，呼叫端把「非 None」當「有改名」，
-        # 於是每一個沒碰 lens 的 PR 都在綠燈上印「（偵測到純目錄改名，內容零變動）」。
-        if isinstance(obj, dict) and obj.get("name") == name and path != pj_rel:
+        # 現路徑不會出現在這裡（函式開頭已回 None），所以找到的一定是**舊**路徑。
+        if isinstance(obj, dict) and obj.get("name") == name:
             return path
     return None
 
@@ -1449,7 +1476,9 @@ def check_csvs(root, errs, files):
         # 反推看不出重複欄位（DictReader 會覆蓋），也看不出多餘欄位（跑進 restkey）。
         try:
             with path.open(newline="", encoding="utf-8-sig") as fh:        # READ-SITE 18/24
-                reader = csv.DictReader(fh, restkey="__extra__", restval=None)
+                # strict：少一個右引號時，非 strict 的 csv 把後面幾列整段當成這一欄的內容、不報錯，
+                # 後面的 lens 就不見了，而合成後的那一列形狀仍然合法。
+                reader = csv.DictReader(fh, restkey="__extra__", restval=None, strict=True)
                 fieldnames = list(reader.fieldnames or [])
                 rows = list(reader)
         except (OSError, UnicodeDecodeError, csv.Error) as e:
@@ -1522,6 +1551,11 @@ def check_csvs(root, errs, files):
             errs.append(f"::error file={rel}::同一檔內 key 重複：{wc('、'.join(dup))} —— "
                         "後面那條會被 harness 判為 ignored、一個 agent 都不會派，"
                         "但這個檔案看起來仍有那麼多條 lens")
+            continue
+        reserved = sorted(k for k in seen_keys if k in RESERVED_LENS_KEYS)
+        if reserved:
+            errs.append(f"::error file={rel}::{wc(reserved)} 是 harness 自己的席次名（{wc(', '.join(RESERVED_LENS_KEYS))}），"
+                        "不能當 lens 的 key —— harness 會判為 ignored，一個 agent 都不會派")
             continue
         if builtin_keys is not None:
             clash = sorted(

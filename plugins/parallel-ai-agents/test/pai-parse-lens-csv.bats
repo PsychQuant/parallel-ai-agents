@@ -161,3 +161,10 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jlen)" -eq 1 ]
 }
+
+@test "少一個右引號 → exit 1，不把後面的 lens 吞進這一欄（#41）" {
+  printf 'key,focus\nalpha,"look for A, and B\nbeta,"look for C"\ngamma,"look for D"\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *'"key"'* ]]
+}

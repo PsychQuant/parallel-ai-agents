@@ -2073,6 +2073,11 @@ const customs = (Array.isArray(A.customLenses) ? A.customLenses : [])
 // Fold the layers in order, recording what happened to each incoming lens. Replacement is IN PLACE:
 // the devil's-advocate reads the reviewers' write-ups in lens order, so quietly moving an overridden
 // lens to the end of the set would change what it sees for reasons unrelated to the override.
+//
+// Reserved keys: the harness tags its own seats and findings with these names ('codex' is how the
+// fail-closed check tells the Codex seat from the lens reviewers), so a custom lens may not use one.
+// Same list as RESERVED_LENS_KEYS in pai-lenses' validate.py (compared by its test_validate.py).
+const RESERVED_LENS_KEYS = ['codex', 'devils-advocate', 'harness', 'scratch']
 const lensProvenance = []
 const slotByKey = new Map()
 const originBySlot = [] // origin of whichever lens currently OCCUPIES each slot (an override changes it)
@@ -2080,6 +2085,10 @@ let assembled = []
 for (const [origin, group] of [['builtin', profile.lenses], ['include', included], ['custom', customs]]) {
   for (const l of group) {
     if (disabled.includes(l.key)) continue
+    if (RESERVED_LENS_KEYS.includes(l.key)) {
+      lensProvenance.push({ key: l.key, origin, action: 'ignored', reason: 'reserved' })
+      continue
+    }
     const lens = { key: l.key, focus: l.focus, ...(l.needsSrt ? { needsSrt: true } : {}) }
     const slot = slotByKey.get(l.key)
     if (slot === undefined) {

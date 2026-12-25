@@ -470,7 +470,7 @@ MUTATIONS = [
      "    moved_pj = None"),
     ("bump 比較（tn <= tp）", "    elif tn <= tp:\n", "    elif False:\n"),   # `\n`：#42 的層 ① 那一行後面帶註解，兩者才各自唯一
     ("entry name 缺席", "        if not ent_name:", "        if False:"),
-    ("entry name 與 plugin.json 不符", "        elif pj_name and ent_name != pj_name:",
+    ("entry name 與 plugin.json 不符", "        elif ent_name != pj_name:",
      "        elif False:"),
     ("兩個 entry 指向同一目錄", "        if resolved in claimed_paths:", "        if False:"),
     ("lenses/ 下 symlink", "        if p.is_symlink():", "        if False:"),
@@ -511,11 +511,18 @@ MUTATIONS = [
     ("純改名判定放寬（跨 profile 的 R100 也算純改名）",
      '        if parts[0] == "R100" and len(parts) == 3 and parts[1].rsplit("/", 1)[-1] == parts[2].rsplit("/", 1)[-1]:',
      '        if parts[0] == "R100":'),
-    # R12（logic L3 / DA-6）：git 分支的兩個守衛依構造不可達（見檔尾 EXPECTED_SURVIVE），
-    # 「沒改名時回 None」真正 load-bearing 的只有 name 分支這一個。
-    ("純改名偵測不得在沒改名時回現路徑（name 分支）",
-     '        if isinstance(obj, dict) and obj.get("name") == name and path != pj_rel:',
-     '        if isinstance(obj, dict) and obj.get("name") == name:'),
+    # 「沒改名時回 None」由函式開頭的 `_in_tree(repo, ref, pj_rel)` 負責。
+    ("pack 在 base 就在現路徑時不算改名（別的 pack 搬一條 lens 進來要 bump）",
+     "    if _in_tree(repo, ref, pj_rel):", "    if False:"),
+    ("舊位置在 HEAD 還在時不算改名（新增 pack 時從主 plugin 搬檔）",
+     ' and not _in_tree(repo, "HEAD", candidate):', ":"),
+    ("字串 source 不以 './' 開頭要報錯（Claude Code 不收）",
+     """            if src.startswith("./"):
+                rel = src[2:] """, """            if True:
+                rel = src[2:] if src.startswith("./") else src """),
+    ("plugin.json 缺 name 要報錯", "        elif not isinstance(pj_name, str) or not pj_name:", "        elif False:"),
+    ("lens 的 key 不得是 harness 的席次名", "        if reserved:", "        if False:"),
+    ("pack CSV 少一個右引號要報錯（strict）", 'restval=None, strict=True)', "restval=None)"),
     ("entry name 登記在所有 continue 之前",
      "            if entry[\"name\"] in entry_names:", "            if False:"),
     ("description 版號前綴",
@@ -566,14 +573,11 @@ MUTATIONS = [
      '"\\x1e", ', '"\\x07", '),
     ("V1 `##[` 中和（emit）", '    t = t.replace("##[", "##⟦")', "    t = t"),
     ("emit 截斷保留命令頭", "    if len(msg) > 4000:", "    if False:"),
-    # R12 DA-6：這兩個守衛在目前的入口條件（`old_path.endswith("/" + suffix)`）下**依構造不可達**
+    # R12 DA-6：這個守衛在目前的入口條件（`old_path.endswith("/" + suffix)`）下**依構造不可達**
     # （old_pack == pack_rel ⟺ old_path == new_path，git 不會對同路徑輸出 R）。保留為防禦（R11 #5 才
-    # 剛放寬過隔壁的入口），但它們**永遠殺不掉**——列在 EXPECTED_SURVIVE，不算「可能缺測試」的存活。
+    # 剛放寬過隔壁的入口），但它**永遠殺不掉**——列在 EXPECTED_SURVIVE，不算「可能缺測試」的存活。
     ("pack 內部改名不投票（依構造不可達，保留為防禦）",
      "                if old_pack != pack_rel:", "                if True:"),
-    ("純改名偵測 git 分支（依構造不可達，保留為防禦）",
-     "            if candidate != pj_rel and subprocess.run(",
-     "            if subprocess.run("),
 ]
 
 MUTATIONS += [
@@ -2567,7 +2571,6 @@ MUTATIONS += [
 
 EXPECTED_SURVIVE = {
     "pack 內部改名不投票（依構造不可達，保留為防禦）",
-    "純改名偵測 git 分支（依構造不可達，保留為防禦）",
     # R12 修法後 LineSanitiser 對**每一段**獨立判 `lstrip().startswith("::")`、不再靠行首旗標——
     # 換回 splitlines() 只會多切幾段、多消毒幾次，方向安全。靶保留是為了讓日後有人再引入行首旗標、使這個突變變成被殺時印出 ⚠（rc 不變，沒有任何測試會失敗）。
     "輸出邊界的行定義（runner 的，不是 splitlines）",
