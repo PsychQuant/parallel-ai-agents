@@ -2115,16 +2115,33 @@ function mergeDedup(all) {
   // findings key on LENS::title (so two independent lenses raising similar null-file findings do
   // NOT collapse — preserving the cross-lens corroboration that is the ensemble's whole point).
   // Unknown severities rank 0 so a malformed severity can't NaN-scramble the comparison or sort.
+  // One title can stand for two places (a reviewer reports "missing input validation" at line 10 and at line
+  // 90): the finding that stays then carries the other place's line and text in its body. The same line, or
+  // no line and the same text, is the same place and adds nothing.
   const rank = (s) => SEVERITY_RANK[s] ?? 0
-  const byKey = new Map()
+  const bySeverity = (a, b) => rank(b.severity) - rank(a.severity) // a stable sort: the first of equals stays first
+  const groups = new Map()
   for (const f of all) {
     const fileKey = (f.file || '').toLowerCase()
     const title = (f.title || '').trim().toLowerCase()
     const key = fileKey ? `${fileKey}::${title}` : `${f.lens || ''}::${title}`
-    const prev = byKey.get(key)
-    if (!prev || rank(f.severity) > rank(prev.severity)) byKey.set(key, f)
+    if (groups.has(key)) groups.get(key).push(f)
+    else groups.set(key, [f])
   }
-  return [...byKey.values()].sort((a, b) => rank(b.severity) - rank(a.severity))
+  return [...groups.values()].map((group) => {
+    const [kept, ...rest] = group.sort(bySeverity)
+    const textOf = (f) => String(f.body ?? '').trim()
+    const lines = new Set([kept.line]), texts = new Set([textOf(kept)])
+    const notes = []
+    for (const f of rest) {
+      const newText = !texts.has(textOf(f))
+      if (f.line == null ? !newText : lines.has(f.line)) continue
+      notes.push(`Also reported ${f.line == null ? 'under the same title' : `at line ${f.line}`} (${f.lens}, ${f.severity})${newText ? `:\n${f.body}` : ', in the same words.'}`)
+      lines.add(f.line)
+      texts.add(textOf(f))
+    }
+    return notes.length ? { ...kept, body: [kept.body, ...notes].join('\n\n') } : kept
+  }).sort(bySeverity)
 }
 
 // ── Orchestration ──
@@ -2515,9 +2532,8 @@ const PROTECTED_BODY = {
 }
 // Codex's findings as the report sees them. Every CAPTURED failure finding is folded into ONE with
 // only the canonical fields (no line / extra keys of the first report): the canonical title, INFO,
-// file:null, body rebuilt by codexFailureBody. Folded, not one per report: under one title they would
-// share a mergeDedup key and all but one reason would vanish; codexFailureBody bounds each report on
-// its own share of the budget so every reason survives.
+// file:null, body rebuilt by codexFailureBody. Folded here, not left to mergeDedup (one title, one key):
+// codexFailureBody bounds each report on its own share of the budget, so every reason survives.
 const CODEX_TOOL = CODEX_TOOLS[codexMode(A)]
 const CODEX_REPO_FAILURE = {
   lead: 'pai-codex-repo failure (codexMode "repo")',
