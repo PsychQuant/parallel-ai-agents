@@ -148,6 +148,8 @@ PY
   [ "$status" -eq 3 ]
   [ "$(grep -c '^| `' <<<"$output")" -eq 1 ]
   grep -qF '| `request:ws_only` |' <<<"$output"
+  check   # 兩條路都有的只在 request: 底下列一次
+  [[ "$output" != *"ws-request:ws_only"* ]]
 }
 
 @test "token refresh: a field the ChatGPT login passes as None is not one it sends" {
@@ -233,6 +235,13 @@ PY
   stops "$f" "    pub fn quote_as_char" $'    fn a(&self) -> bool { let t = self.kind(); t == "response.new" }\n    pub fn quote_as_char' "kind"
   stops "$f" "    pub fn quote_as_char" $'    fn a(&self) -> bool { HANDLED.contains(&self.kind()) }\n    pub fn quote_as_char' "kind"
   stops "$f" "    pub fn quote_as_char" $'    fn a(&self) -> bool { self.kind() == other }\n    pub fn quote_as_char' "other"
+  for use in 'is_new(self.kind())' 'if let Some(h) = handler_for(self.kind()) { return h(self); }' \
+    'match handler_for(self.kind()) { Some(h) => h(self), None => false }' \
+    'if let "response.new" = self.kind() { return true; }' 'let ResponsesStreamEvent { kind: name, .. } = &self; name == "response.new"' \
+    'let kind = shorten(self.kind()); kind == "new"' '(self.kind(), 1) == ("response.new", 1)'; do
+    stops "$f" "    pub fn quote_as_char" "    fn a(&self) -> bool { $use }
+    pub fn quote_as_char" "kind"
+  done
   f="$CODEX/codex-api/src/endpoint/responses_websocket.rs"
   stops "$f" 'const FAILED_KIND: &str = "response.failed";' 'use crate::kinds::FAILED_KIND;' "FAILED_KIND"
 }
@@ -353,6 +362,7 @@ stub_gh() {
 case "\$1 \$2" in
   "issue list") printf '%s\n' "\$*" >"$BATS_TEST_TMPDIR/list.args"; cat "$BATS_TEST_TMPDIR/issues.json" ;;
   "issue view") cat "$BATS_TEST_TMPDIR/comments.json" ;;
+  "api "*) echo "\${LOCKED:-true}" ;;
   "issue create") printf 'create\n' >>"$BATS_TEST_TMPDIR/gh.log"; for a; do printf '%s\n' "\$a"; done >"$BATS_TEST_TMPDIR/create.args"
     echo "https://github.com/example/repo/issues/321" ;;
   *) printf '%s %s\n' "\$2" "\$3" >>"$BATS_TEST_TMPDIR/gh.log" ;;
@@ -444,6 +454,16 @@ open_issue() {
   open_issue
   [ "$status" -eq 1 ]
   [ -z "$output" ]
+}
+
+@test "open-issue: a report that an earlier run could not lock is locked now, and nothing runs on it" {
+  stub_gh
+  issues "$TITLE" request:another request:brand_new
+  LOCKED=false open_issue
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/gh.log")" = "lock 7" ]
+  [[ "$stderr" == *"#7 之前沒有鎖定"* ]]
 }
 
 @test "open-issue: gh that prints no issue URL is a failure" {

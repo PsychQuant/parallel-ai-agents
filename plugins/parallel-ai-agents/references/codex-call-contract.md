@@ -406,7 +406,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 | 從變數帶入，變數可能沒設 | 先確認解析有結果。空值以前原樣送到後端，現在 exit `1` |
 
 - 值從哪裡來由呼叫端決定。本 plugin 的 skill 依 `references/codex-governance.md` 從 codex-pro 解析；其他呼叫端可以照用，也可以自己指定。
-- 只想知道「通不通」的小呼叫（例如額度探測）也算新的呼叫，一樣要給兩個。把 exit `1` 當成「不知道」處理的探測程式不會報錯，但從此問不出結果，要特別檢查。
+- 只想知道「通不通」的小呼叫（例如額度探測）也算新的呼叫，一樣要給兩個。把 exit `1` 當成「不知道」處理的探測程式不會報錯，但從此問不出結果，要特別檢查。已知的一個是 issue-driven-dev（7.1.0）的 `scripts/close-stage.py`：它的額度探測不帶 `--model`，換版後永遠答「不知道」，「額度用完就不自動合併」那一條因此失效，要先改它再升級。
 - engine（`workflows/ensemble-workflow.js`）同時改：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` 時在派發前 throw。
 
 ### 遷移說明：失敗時的 exit code 與終態（#89、#93）

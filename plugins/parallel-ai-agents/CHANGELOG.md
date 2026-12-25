@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **不適用的差異**記在 `test/codex-protocol-accepted.json`，每筆要有理由；目前 7 筆，都是只屬於 WebSocket 那條路的項目。
   - **目前的差異**：對 `rust-v0.180.0` 與 codex-plugin-cc `v1.0.6` 有 21 項，例如 `request:tools`、`request:prompt_cache_key`、`event:response.output_item.added`、`refresh:refresh_reason`、`refresh:application/json`（官方以 JSON 更新 token，`codex-call` 送表單格式）。第一次排程執行會把它們開成一張 issue；這一版沒有改 `codex-call`。
   - **沒有跑過的**：workflow 還沒有在 GitHub Actions 上執行過，自動跑 `/idd-all` 的 job 也沒有；它要的 IDD 前提只在本機以 IDD 的檢查程式驗過。
-  - 測試：`test/codex-protocol-conformance.bats`，38 個 case（`grep -c "^@test" test/codex-protocol-conformance.bats`），離線；`codex-call-auth.bats` 補上 ChatGPT 登入那條路的 HTTP 401。
+  - 測試：`test/codex-protocol-conformance.bats`，39 個 case（`grep -c "^@test" test/codex-protocol-conformance.bats`），離線；`codex-call-auth.bats` 補上 ChatGPT 登入那條路的 HTTP 401。
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
