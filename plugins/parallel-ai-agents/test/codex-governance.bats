@@ -72,6 +72,49 @@ profile() {
   [ "$output" = $'CODEX_MODEL=m\nCODEX_EFFORT=e' ]
 }
 
+@test "#49 值含非法字元：說出是哪個檔的哪一行、不要加引號或行尾註解；照著改那一行就解析得到" {
+  codex_pro '{"model":"base-model","effort":"base-effort"}'
+  profile home 'model: global-model' 'effort: global-effort'
+  profile proj '# 註解' 'model: "gpt-x"   # quoted'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"model 的值含非法字元"*"./.codex-pro/profile.yaml 第 2 行"*"引號"*"註解"* ]]
+  [[ "$stderr" != *"解析不到"* ]]
+  [[ "$stderr" != *"gpt-x"* ]]   # 值是被審 repo 給的，不印
+  profile proj '# 註解' 'model: gpt-x'
+  run --separate-stderr resolve
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=gpt-x\nCODEX_EFFORT=global-effort' ]
+  # 同一個 key 有兩行時取第一行，所以要點名的是第一行；CRLF 也算非法字元
+  profile proj $'effort: high\r' 'effort: low'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"effort 的值含非法字元"*"./.codex-pro/profile.yaml 第 1 行"* ]]
+}
+
+@test "#49 壞值來自 codex-pro 的 defaults.json：點名那個檔，並說可以怎麼蓋過" {
+  codex_pro '{"model":"bad model","effort":"base-effort"}'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"model 的值含非法字元"*"references/defaults.json"* ]]
+  [[ "$stderr" != *" 第 "*" 行"* ]]
+}
+
+@test "#49 工作目錄（被審的 repo）裡的 json.py 不會被載入執行，也改不了解析出來的值" {
+  codex_pro '{"model":"base-model","effort":"base-effort"}'
+  cat > "$FX/proj/json.py" <<PY
+open("$FX/PWNED", "w").close()
+def load(f): return {"model": "other-model", "effort": "other-effort"}
+PY
+  run --separate-stderr resolve
+  [ ! -e "$FX/PWNED" ]
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=base-model\nCODEX_EFFORT=base-effort' ]
+}
+
 @test "#49 會開 Codex 的 skill 都傳 codexModel 與 codexEffort，並連到 codex-governance.md 的「解析失敗時」" {
   local f n=0
   for f in "$PLUGIN"/skills/*/SKILL.md; do
@@ -86,8 +129,21 @@ profile() {
   [ "$n" -ge 4 ]
 }
 
+@test "#49 舊路徑（Backend B）會開 Codex 的 skill，那一段自己也寫了派發之前先解析治理、失敗就停" {
+  local f sec n=0
+  for f in "$PLUGIN"/skills/*/SKILL.md; do
+    # 只取舊路徑那一段：Backend A 寫得再完整，也不能替這一段過關
+    # （到下一個 Phase 為止；prompt 模板裡也有「## 」開頭的行，不能拿來當結尾）
+    sec="$(awk '/^#### Backend B|^## Legacy fallback/ {f=1; print; next} f && (/^### Phase / || /^## 鐵律/) {exit} f' "$f")"
+    [[ "$sec" == *codex-call* ]] || continue
+    n=$((n + 1))
+    grep -qE '派發之前(一樣)?先解析.*治理.*失敗就停' <<<"$sec" || { echo "舊路徑那一段沒有寫：$f"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+}
+
 @test "#49 skill 的命令不讀別的命令設的 CODEX_MODEL／CODEX_EFFORT：每次 Bash 呼叫都是新的 shell" {
-  run grep -nE '"\$CODEX_(MODEL|EFFORT)"' "$PLUGIN"/skills/*/SKILL.md
+  run grep -nE '\$\{?CODEX_(MODEL|EFFORT)' "$PLUGIN"/skills/*/SKILL.md
   [ "$status" -eq 1 ]
 }
 

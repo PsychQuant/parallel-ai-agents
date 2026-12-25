@@ -19,22 +19,24 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 |------|------|
 | `pai-build-diff.bats` | `../bin/pai-build-diff`（ensemble-code-review 的 diff 模式建構器）|
 | `pai-codex-bundle.bats` | `../bin/pai-codex-bundle` ＋ `../bin/pai-codex-bundle-dir`（Codex leg 的 artifact 組裝器：檔案直通 `--prompt-file`、目錄組成有上限的 bundle；#45）|
-| `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，4 個 skill 的底層）|
 | `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，六個 ensemble skill 的底層）|
 | `skill-dispatch.bats` | `../skills/ensemble-*/SKILL.md` 與 `../references/engine-dispatch.md` 怎麼呼叫 engine（#154）：六個都以 `name: "<plugin 名稱>:<meta.name>"` 呼叫、不傳 `scriptPath`、啟動後核對 script、指到處置表；處置表每一列的情形與做法；backend 不可用時有 legacy 流程的四個改走 legacy、eval 不評分。只檢查文字，不啟動 Claude Code |
 | `pai-artifact-fingerprint.test.mjs` | `../bin/pai-artifact-fingerprint`（審閱對象的內容指紋）：在拋棄式 repo 上真的執行，斷言哪些變動讓指紋改變、哪些不會，失敗時 stdout 空且 exit 非零，以及不執行被審 repo 設定的程式 |
 | `pai-parse-lens-csv.bats` | `../bin/pai-parse-lens-csv`（ensemble-compose 的 `--lens-file` CSV 解析器）|
+| `pai-collect-lens-layers.bats` | `../bin/pai-collect-lens-layers`（三層 lens 疊加的層 ②③ 蒐集器：lens 包與使用者自己的 lens；#29）。全部用拋棄式的假 cache 與假使用者目錄 |
 | `pai-parse-verdict.bats` | `../bin/pai-parse-verdict`（ensemble-academic-review `--auto-iterate` 的 verdict tag 解析器）|
 | `pai-iterate-decide.test.mjs` | `../bin/pai-iterate-decide`（`--auto-iterate` 主迴圈的純狀態機：halt / 套 fix / mode 交替 / focus-rotation）|
 | `pai-iter-commit.bats` | `../bin/pai-iter-commit`（`--auto-iterate` 的 per-round checkpoint commit + 空輪防護）|
 | `pai-eval-grade.test.mjs` | `../bin/pai-eval-grade`（eval 評分器：detect 容差聚合 / fix 修稿驗證 —— eval 裡唯一確定性、可單元測的部分）。#74：integrity 紀錄的判定用**真的 harness 輸出**釘住（每一種「leg 沒跑完」各跑一次）——harness 改 title 而 grader 沒跟上會紅 |
 | `pai-bound-external.test.mjs` | `../bin/pai-bound-external`（舊路徑 Backend B 把 codex-call 失敗輸出截斷、遮罩、加 fence 的 filter；#72）。它載入 harness 裡 `pai-external-text` 標記之間那一段，所以這裡釘的是**兩邊一致**（同一批輸入經真的 harness 與經這支，body 相同）、fail-closed（harness 壞掉時絕不把輸入原樣印出）與兩份 SKILL.md 的接線 |
 | `codex-call-error-extract.bats` | `../bin/codex-call` 的 SSE error 訊息提取（`--selftest-error-extract`）—— **macOS-only**（codex-call 是 `#!/usr/bin/swift` script），在非 macOS 環境自我 skip |
-| `codex-profile.bats` | repo root `.codex-pro/profile.yaml`（#48 專案層 codex-pro profile pin）—— 用 `references/codex-governance.md` 同組正規式鎖住解析後字面、重複 key、git 追蹤；fixture 三層優先序（不依賴 codex-pro cache）；形狀驗證拒絕注入。與 governance 文件是連動點（codex-pro#18 / #19）|
-| `plugin-manifest.bats` | `../.claude-plugin/plugin.json` 與 repo 根目錄 `marketplace.json` 的 description（#86）：不含版本號、兩處相同、最多 400 字元（版本紀錄只放 CHANGELOG）|
+| `codex-profile.bats` | repo root `.codex-pro/profile.yaml`（#48 專案層 codex-pro profile pin）—— 從 `references/codex-governance.md` 抽出解析命令實際執行，鎖住解析後字面、重複 key、git 追蹤；fixture 三層優先序（不依賴 codex-pro cache）；形狀驗證拒絕注入。與 governance 文件是連動點（codex-pro#18 / #19）|
+| `plugin-manifest.bats` | `../.claude-plugin/plugin.json` 與 repo 根目錄 `marketplace.json` 的 description（#86）：不含版本號（兩段與三段都算）、兩處相同、最多 400 字元；`version` 兩處相同（版本紀錄只放 CHANGELOG）|
 | `codex-call-image.bats` | `../bin/codex-call` 的圖片輸入（`--image`；#87）—— **macOS-only**（另需 `sips` 產生測試圖）。每一則都帶 `--_selftest-payload` 或在送出前就被拒絕：HOME 不隔離憑證，沒帶鉤子又通過驗證的呼叫會真的發 HTTPS |
 | `codex-governance.bats` | `../references/codex-governance.md` 的解析命令（#49）：從文件抽出來真的執行——codex-pro 缺席、或哪一層都沒給 model／effort 時非零結束並說怎麼辦；另查會開 Codex 的 skill 都傳兩個值、都寫明解析失敗就停，而且不寫模型的世代名稱 |
 | `codex-call-required.bats` | `../bin/codex-call` 的 `--model` 與 `--effort` 必填（#49）：少給、空值都在送出或建立 run 之前拒收（同步 exit 4，`--detach` exit 1）；worker 不替缺值的 run 補值 —— **macOS-only**。每一則都帶 selftest 鉤子 |
+| `codex-governance.bats` | `../references/codex-governance.md` 的解析命令（#49）：從文件抽出來真的執行——codex-pro 缺席、或哪一層都沒給 model／effort 時非零結束並說怎麼辦，值含非法字元時點名哪個檔的哪一行；另查會開 Codex 的 skill 都傳兩個值、都寫明解析失敗就停，而且不寫模型的世代名稱 |
+| `codex-call-required.bats` | `../bin/codex-call` 的 `--model` 與 `--effort` 必填（#49）：少給、空值、`--detach` 都在建立 run 之前 exit 1；worker 不替缺值的 run 補值 —— **macOS-only**。每一則都帶 selftest 鉤子 |
 | `codex-call-args.bats` | `../bin/codex-call` 的參數解析（#80）：不認得的旗標要報錯、不得當成 PROMPT；`--` 結束旗標；PROMPT 只能給一次 —— **macOS-only**。每一則都帶 `--_selftest-payload`（背景模式那則帶 `--_selftest-sleep`），解析錯放行時也不會發 HTTPS |
 | `codex-call-json-schema.bats` | `../bin/codex-call` 的結構化輸出（`--json-schema`；#92）—— **macOS-only**。請求端用 `--_selftest-payload`、回覆端用 `--_selftest-stream`（把 SSE 事件檔餵進與真實串流相同的收尾邏輯）、背景模式用 `--_selftest-sleep`；每一則都帶鉤子或在送出前就被拒絕，不會發 HTTPS |
 | `codex-call-stream-framing.bats` | `../bin/codex-call` 的 SSE 分幀（#28）：切在 UTF-8 字中間、切在事件中間、最後一個事件沒有結尾空行、壞位元組，以及已有錯誤時不處理殘留事件 —— **macOS-only**。每一則都帶 `--_selftest-stream`，用 `--_selftest-cuts` 依位元組位移切段重播（`all` 在同一個程序內窮舉每個切點）、用 `--_selftest-end timeout` 以逾時結束重播，另有一則把每個位元組都切開的逐位元組重播，不會發 HTTPS |
@@ -48,7 +50,8 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `contract-run-id.bats` | `../references/codex-call-contract.md` §6 的跨 uid 列與 `../bin/codex-call`（#77）：worker 的 argv 帶著 run id，契約就必須寫明別的 uid 讀得到它、讀到之後能以檔名植入，以及它和 HOME 注入的組合。只比對文字，不是 macOS-only。前三案是 selftest |
 | `codex-call-force-reap.bats` | `../bin/codex-call` 的 `--force-reap` 送訊號順序（#53）：每個 SIGTERM／SIGKILL 的前一次 `ps` 必須列出那個 pid，`ps` 失敗時不沿用舊清單 —— **macOS-only**。送訊號與等待的每一則都走 `--_selftest-reap`（`ps` 的答案照劇本給，等待印成 `wait`），不查也不動任何程序；最後一案只比對契約 §9；真的終止 worker 的路徑在 `codex-call-detach.bats` |
 | `codex-protocol-conformance.bats` | `codex-protocol-conformance.py`（#123）：從官方 Codex 原始碼與 `codex-call` 抽出協定清單、做集合比對，並把差異開成 issue。全部離線：官方檔案與 `codex-call` 用 `fixtures/codex-protocol/` 的虛構檔，`git`／`gh` 用 stub。只有第一則讀真的 `../bin/codex-call` 與 `codex-protocol-accepted.json`：抽取程式認不得 `codex-call` 的寫法時它會紅，補上或記下一項差異不會。說明見下面「官方協定的每日檢查」|
-| `skill-docs.bats` | repo 根目錄的 `README.md` 與 `../CLAUDE.md` 的 skill 表（#85）：`skills/` 底下每個目錄在兩個檔都要各有一列。前幾案是 selftest，在拋棄式副本上證明檢查會紅 |
+| `skill-docs.bats` | repo 根目錄的 `README.md` 與 `../CLAUDE.md` 的 skill 表（#85）：`skills/` 底下每個目錄在兩個檔都要各有一列。前幾案是 selftest，在拋棄式副本上證明檢查會紅。另查本表：每一支 `.bats` 與 `.test.mjs` 恰好一列 |
+| `repo-scripts.bats` | 維護者在 repo 裡跑的 script 不受呼叫者環境影響：使用者匯出 `CDPATH` 時三支 `lint-*.sh`、`run.sh` 與 `../references/regen-builtin-lenses.sh` 仍看自己所在的 plugin；repo 路徑含單引號時 catalog 照樣重生。另以兩支假測試實際執行 `run.sh` 與 CI 的 node 測試迴圈：一支失敗時其餘照跑、整體仍失敗 |
 | `bats-teardown-safety.bats` | 護欄：macOS-only 的 `codex-call-*.bats` 在 setup 自我 skip 時，teardown 不能動到外部環境（#152：skip 發生在 `mktemp` 之前，teardown 卻 `rm -rf` 了繼承來的 `$TMP`）。以 `TMP` 指向 canary 目錄（並帶入同名的 `SETUP_DONE`、`BASE`、`HOME_ORIG`）跑每一支、斷言 canary 還在；detach 的 teardown 以 `chflags` stub 斷言沒有往下做；另外靜態地斷言每一支有 `teardown()` 而且 setup 會 skip 的 bats 檔都有 `SETUP_DONE` 記號（先證明少了記號的副本會紅）。macOS + swift 上那幾支不 skip，本檔自己 skip。新增會 skip 的 bats 檔若有 teardown，teardown 以 setup 設的記號開頭 |
 | `lint-bats.sh` | 護欄：bats 檔內不得有裸 `!` 斷言（errexit 不觸發，斷言變 no-op；round 6 RC11）。`--selftest` 對 `fixtures/lint-bats-bad.bats` 必須拒絕 |
 | `lint-changelog-counts.sh` | 護欄：CHANGELOG 每個「N 個 case（`grep -c "^@test" <file>`）」宣稱，N 必須等於那條命令此刻的輸出（RC13 第五度復發後機械化，#37 round 10）。`--selftest` 對 `fixtures/changelog-count-bad.md` 拒絕 |
@@ -61,7 +64,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 
 `pai-parse-verdict.bats` 涵蓋：**last-match（防 echoed instruction 範例造成假收斂的 regression）**、`{N}` placeholder 不匹配、嚴格大寫、查無 tag → 非零、stdin/file。
 
-`pai-build-diff.bats` 涵蓋：5 種模式（`--diff`/`--base`/`--since`/`--commits`/`--pr`）、退出碼契約（0 有 diff／3 無變更／1 錯誤）、ref/N 驗證（injection、dashed-ref、0/leading-zero、位數溢位）、untracked 安全（symlink no-follow、FIFO no-hang、換行檔名 C-quote）、empty-tree base、未知 mode 的多位元組 regression。
+`pai-build-diff.bats` 涵蓋：5 種模式（`--diff`/`--base`/`--since`/`--commits`/`--pr`）、退出碼契約（0 有 diff／3 無變更／1 錯誤）、ref/N 驗證（injection、dashed-ref、0/leading-zero、位數溢位）、untracked 安全（symlink no-follow、FIFO no-hang、換行檔名 C-quote）、empty-tree base、未知 mode 的多位元組 regression、SKILL.md 建立與刪除 diff 暫存檔的命令（在兩個 shell 裡照抄執行，#156）。
 
 `ensemble-workflow.test.mjs` 涵蓋 harness 的 **fail-closed 不變式**：unknown profile、空 lens 組合、core lens 被 skip（null）/ error（throw）/ devil's-advocate 缺席 → 一律 HIGH integrity（不可假 PASS）、codex 缺席 → INFO 非阻塞（#27：codex-call 回報的失敗原因——title 是標準 title 加至多一個括號限定語、且 file 為 null 或本來就是 INFO 才捕獲：強制 INFO、多筆合成一筆且各自有界、只帶標準欄位；title 以該片語開頭的其他 finding 保留自己的嚴重度／file，但 body 一樣受保護——經 `boundExternalText()` 剝字元／遮罩憑證（整段文字上的 PEM 與跨行引號值、再逐行；全數字值只有 token 計數欄位保留；#73：再遮家目錄路徑裡的使用者名稱、信箱、帳號識別的 key 與內文裡的 `org-…`／`user-…` id，一般診斷文字原樣保留）／反引號串與 sentinel 先處理再頭部優先截斷，組成「inline code 單行摘要＋一律 fence 框起來的 UNTRUSTED 引用」、整段 ≤ 3000 code point，sentinel 中和最後再做一次；對抗輸入下的線性時間；agent 本身未完成用不同 title 並區分 skip／errored，錯誤訊息 ≤ 3 行／300 code point）、mergeDedup 對 malformed severity 穩健。把「null-skip fail-open」的修正鎖死成 regression。（純 node，無框架；把 workflow script body 包成可 import 的 async 函式、注入 mock globals 實跑。）checkpoint（#103）那幾案另外把 prompt 裡組好的 python 讀檔器、紀錄命令與 args 比對程式抽出來，以暫存目錄當 `HOME` **實際執行**（需要 python3），並比對 JS 與 python 算出的雜湊。
 

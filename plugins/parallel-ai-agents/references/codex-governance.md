@@ -24,29 +24,43 @@ fi
 
 # 解析（per codex-pro profile-contract.md §2：defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層）：
 # 路徑用 argv 傳給 python，不內插進程式碼字串（#48 verify finding #11）
-CODEX_MODEL=$(python3 - "$CP_DEFAULTS" <<'PY'
+# `-I`：工作目錄是被審的 repo，少了它，那裡的 json.py 會被當成標準庫載入執行。
+CODEX_MODEL=$(python3 -I - "$CP_DEFAULTS" <<'PY'
 import json, sys; print(json.load(open(sys.argv[1])).get('model') or '')
 PY
 )
-CODEX_EFFORT=$(python3 - "$CP_DEFAULTS" <<'PY'
+CODEX_EFFORT=$(python3 -I - "$CP_DEFAULTS" <<'PY'
 import json, sys; print(json.load(open(sys.argv[1])).get('effort') or '')
 PY
 )
 # profile.yaml overlay（扁平 YAML regex parse，不依賴 PyYAML；同 key 取第一個命中）：
 # ⚠ project 層是 **cwd 相對**（契約 §2 原文），不是 repo root——從子目錄跑會靜默掉回上一層。錨定語意由 codex-pro#19 追蹤。
+MODEL_FROM="$CP_DEFAULTS"; EFFORT_FROM="$CP_DEFAULTS"   # 值來自哪個檔，出錯時要說得出來
 for PF in "$HOME/.codex-pro/profile.yaml" "./.codex-pro/profile.yaml"; do
   [ -f "$PF" ] || continue
-  M=$(grep -E '^model:' "$PF" | head -1 | sed 's/^model:[[:space:]]*//'); [ -n "$M" ] && CODEX_MODEL="$M"
-  E=$(grep -E '^effort:' "$PF" | head -1 | sed 's/^effort:[[:space:]]*//'); [ -n "$E" ] && CODEX_EFFORT="$E"
+  M=$(grep -E '^model:' "$PF" | head -1 | sed 's/^model:[[:space:]]*//'); [ -n "$M" ] && { CODEX_MODEL="$M"; MODEL_FROM="$PF"; }
+  E=$(grep -E '^effort:' "$PF" | head -1 | sed 's/^effort:[[:space:]]*//'); [ -n "$E" ] && { CODEX_EFFORT="$E"; EFFORT_FROM="$PF"; }
 done
 # 形狀驗證（#48 verify finding #1）：這兩個值會進 shell 命令列（engine 組 codex-call 命令）與 HTTP body，
 # 而 profile.yaml 是 repo 內、fork PR 可改的檔案。只准 [A-Za-z0-9._-]，否則 fail-fast——靜默送出比失敗糟（#205 判準）。
-case "$CODEX_MODEL"  in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: model 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 model: <名稱>，或改跑 codexEnabled=false）" >&2; exit 1 ;; esac
-case "$CODEX_EFFORT" in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: effort 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 effort: <等級>，或改跑 codexEnabled=false）" >&2; exit 1 ;; esac
+# 兩種原因分開說，補救方法不同；不印那個值（被審的 repo 給的）。
+check_value() { # $1 = key、$2 = 值、$3 = 值來自哪個檔
+  case "$2" in
+    '')
+      echo "✗ codex governance: $1 解析不到，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 $1: <值>，或改跑 codexEnabled=false）" >&2
+      return 1 ;;
+    *[!A-Za-z0-9._-]*)
+      N=$(grep -nE "^$1:" "$3" | head -1 | cut -d: -f1)
+      echo "✗ codex governance: $1 的值含非法字元，拒絕送出。值來自 $3${N:+ 第 $N 行}：只能有英文字母、數字與 . _ -，不要加引號、行尾註解或空白，換行用 LF。" >&2
+      echo "  profile.yaml 就改那一行（寫在較低的層沒有用）；defaults.json 則在 ~/.codex-pro/profile.yaml 寫一行 $1: <值> 蓋過它。或改跑 codexEnabled=false" >&2
+      return 1 ;;
+  esac
+}
+check_value model "$CODEX_MODEL" "$MODEL_FROM" && check_value effort "$CODEX_EFFORT" "$EFFORT_FROM" || exit 1
 printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 ```
 
-> **連動點**：`test/codex-profile.bats` 的 `resolve_field` / `resolve_layers` 逐字鏡像上面這段。codex-pro#18（引號 / 註解 / 重複 key 語意）與 codex-pro#19（project 層 cwd 錨定）改契約時，本段與該 bats 必須一起改。
+> **連動點**：`test/codex-governance.bats` 與 `test/codex-profile.bats` 都從本檔抽出上面這段實際執行，沒有另抄一份。codex-pro#18（引號 / 註解 / 重複 key 語意）與 codex-pro#19（project 層 cwd 錨定）改契約時，改這一段，再看兩支 bats 的期望值。
 
 成功時 stdout 恰好兩行：`CODEX_MODEL=<值>`、`CODEX_EFFORT=<值>`。每次 Bash 呼叫都是新的 shell，變數不會留到下一次，所以把印出的**字面值**寫進 Workflow args `codexModel` / `codexEffort`（#22 契約），或寫進直呼 `bin/codex-call` 的 `--model` / `--effort`。
 

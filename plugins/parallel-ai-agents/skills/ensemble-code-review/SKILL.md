@@ -126,11 +126,13 @@ DIFF_FILE="$(mktemp -t pai-codereview-diff.XXXXXX)"   # ⚠ skill 自管：async
 # 絕對路徑不賭 PATH（同 codex-call 理由）。退出碼：0=有 diff／3=無變更（良性）／其它=錯誤。
 bash "${CLAUDE_PLUGIN_ROOT}/bin/pai-build-diff" "$MODE" ${ARG:+"$ARG"} >"$DIFF_FILE"; rc=$?
 case "$rc" in
-  0) : ;;                                                      # 有變更 → 往下派 ensemble
+  0) printf 'DIFF_FILE=%s\n' "$DIFF_FILE" ;;                  # 有變更 → 印出路徑，往下派 ensemble
   3) rm -f "$DIFF_FILE"; echo "無變更可審 → 停（不空跑 ensemble）"; exit 0 ;;
   *) rm -f "$DIFF_FILE"; echo "diff 建構失敗（見上方 stderr）→ 停"; exit 1 ;;
 esac
 ```
+
+> ⚠️ **記下印出的 `DIFF_FILE=` 那個路徑**：每次 Bash 呼叫都是新的 shell，變數不會留到下一次。以下寫 `$DIFF_FILE` 的地方（指紋、args、prompt、Phase 4.5 的刪除）都填這個路徑的字面值。
 
 > `pai-build-diff` 封裝了全部硬化：ref/N 驗證（防 command injection + dashed-ref）、untracked 新檔的 symlink/FIFO/換行檔名安全處理、`--commits N≥TOT` 用 empty-tree base、所有 git/gh exit-code 檢查、空判定。**要改 diff 邏輯就改 `bin/pai-build-diff` 並更新 `test/pai-build-diff.bats`，不要在這裡重寫 inline**（單一真相源）。契約細節見該 script 與其 bats 測試。
 
@@ -162,7 +164,7 @@ esac
 >
 > **暫存檔（#137）**：席次要執行或重現東西時，暫存檔放在 engine 指定的 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，回報前自己刪掉；run 結束時另外多派一個 `scratch-cleanup` agent 再清一次（不算在 `maxAgents` 與 `stats.agents`）。沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO、`stats.scratch.cleaned` 為 false，照那則 INFO 寫的位置手動刪。位置、規則與清不到的情形見 `references/scratch-directory.md`。
 >
-> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <來源>`。路徑模式：hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR"` 的輸出，`inputs:` 寫那個路徑。diff 模式：hash 是同一個工具對 `"$DIFF_FILE"` 的輸出，`inputs:` 寫 `pai-build-diff -C <repo 的絕對路徑> <mode> <ref 或 N>`；重算時以這些參數把 diff 建到新的 `mktemp` 暫存檔（權限也算在 hash 裡）、算它的 hash、刪掉它（`pai-build-diff` 的 exit 3 表示現在沒有變更，算不同）；`$DIFF_FILE` 已經刪掉時不能接回。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
+> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <來源>`。路徑模式：hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR" ${CONTEXT_FILE:+"$CONTEXT_FILE"}` 的輸出，`inputs:` 寫給它的路徑。diff 模式：hash 是同一個工具對 `"$DIFF_FILE" ${CONTEXT_FILE:+"$CONTEXT_FILE"}` 的輸出，`inputs:` 寫 `pai-build-diff -C <repo 的絕對路徑> <mode> <ref 或 N>`；重算時照協定的 diff 模式命令：以這些參數把 diff 建到新的 `mktemp` 暫存檔（權限也算在 hash 裡）、連同 args 裡的 `contextFile`（有的話）算 hash、刪掉它（`pai-build-diff` 的 exit 3 表示現在沒有變更，算不同；0 與 3 以外是工具失敗，不接回，不要拿空檔去算）；`$DIFF_FILE` 已經刪掉時不能接回。`$CONTEXT_FILE` 是傳給 engine 的 `contextFile`；用了它就一定要算進去，否則 context 檔改過也照樣接回，報告會混用兩個版本的 context（#117）。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。
@@ -613,8 +615,14 @@ Codex 正常完成（輪詢命令印出 `DONE <path>`）時，照 2b 第 3 步�
 Phase 4 報表 render 完、確定所有 reviewer/Codex/DA 都已讀過 diff 之後，刪掉 temp 檔（含 changed-line 祕密，別累積在 `/tmp`）：
 
 ```bash
-[ -n "${DIFF_FILE:-}" ] && rm -f "$DIFF_FILE"   # 路徑模式沒這個變數 → 條件自動跳過
+f='<Phase 1 印出的路徑>'   # 填字面值：Phase 1 的變數到這裡已經不在（#156）
+case "$f" in
+  */pai-codereview-diff.*) rm -f -- "$f" && [ ! -e "$f" ] && echo "已刪除 $f" ;;
+  *) echo "這不是 Phase 1 建的暫存檔，沒有刪：$f" >&2; exit 1 ;;
+esac
 ```
+
+路徑模式沒有這個檔，不跑這一步。
 
 沒有走到報表就結束、而且不接回時，也要刪掉它；要接回就留著。
 

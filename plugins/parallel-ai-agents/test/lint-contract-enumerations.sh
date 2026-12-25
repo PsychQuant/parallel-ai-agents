@@ -35,6 +35,7 @@
 #       test/lint-contract-enumerations.sh --selftest   把現行的契約與 code 各改壞一處，每一份都必須被抓到
 #       test/lint-contract-enumerations.sh --meta-reads [codex-call]   只印檢查 F 抽出的欄位與行號
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--selftest" ]; then

@@ -41,7 +41,8 @@ workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒
 
 - Claude Code orchestrated teams（TeamCreate、SendMessage）
 - **Codex OAuth token**（`~/.codex/auth.json`）— 由 codex CLI 在首次登入時建立（`codex-call --auth api-key` 不需要它，改用環境變數裡的 API key，#112）。本 plugin 自帶 wrapper `bin/codex-call` 直接讀這個檔案、走 OAuth refresh + HTTP 直連 `chatgpt.com/backend-api`，不再 spawn `codex exec` subprocess（避免 stdin/stdout pipe 互鎖造成的 hang）
-- **python3**（語法維持 3.8 相容）：`bin/pai-collect-lens-layers`、`bin/pai-parse-lens-csv`、`bin/pai-codex-bundle-dir`（#45：目錄模式 Codex leg 的組裝器；單一檔案的直通路徑不需要 python3）
+- **python3**（語法維持 3.8 相容）：`bin/pai-artifact-fingerprint`、`bin/pai-collect-lens-layers`、`bin/pai-parse-lens-csv`、`bin/pai-codex-bundle-dir`（#45：目錄模式 Codex leg 的組裝器；單一檔案的直通路徑不需要 python3）
+- **node**：`bin/pai-iterate-decide`（academic 的 `--auto-iterate`）、`bin/pai-eval-grade`（ensemble-eval）、`bin/pai-bound-external`（Backend B 的 Codex 輸出）。Workflow 的 harness 在 Claude Code 裡執行，不需要另外裝 node
 - Swift toolchain（Xcode CLT 內建；用 `#!/usr/bin/swift` shebang **釘 CLT swift**，第一次跑會 compile cache）。⚠️ 不用 `#!/usr/bin/env swift` —— env 會解到 PATH 上第一個 swift（如 swiftly / Homebrew 安裝的版本），破壞「就用內建 CLT swift」的確定性假設。
 
 ## bin/codex-call

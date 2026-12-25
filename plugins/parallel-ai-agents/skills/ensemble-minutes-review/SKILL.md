@@ -22,7 +22,8 @@ allowed-tools:
 # /ensemble-minutes-review — 會議記錄 Ensemble 審閱
 
 會議記錄的品質關卡不是文筆，是**每一條陳述是否站得住**。這份 skill 派出四個角度互不重疊的
-審閱者，加一個魔鬼代言人，全部以逐字稿為唯一權威來源。
+審閱者，加一個魔鬼代言人。逐字稿是唯一權威來源；讀它的是 fidelity、completeness、attribution 三席，
+cross-document 對照佐證文件，魔鬼代言人只看會議記錄與其他席次的結論，兩者都拿不到逐字稿。
 
 ## 為什麼不用 academic 或 lecture profile
 
@@ -90,12 +91,13 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 
 > ⚠️ **拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知**（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。呼叫不成時（被擋下、被拒、參數寫錯）照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md) 處理；本 skill 沒有 legacy 流程，workflow backend 不可用時停下來告訴使用者。
 
-> ⚠️ **`args` 是物件，不是字串。** 傳字串時 `profile` 解析為 `undefined`，harness 回
+> ⚠️ **`args` 是物件，不是字串。** 合法的 JSON 字串 harness 會自己解析；不是合法 JSON，或多包了一層引號時，
+> `profile` 解析為 `undefined`，harness 回
 > `unknown ensemble profile` 且 **0 個 agent 被派出**——workflow 會「成功」結束，
 > 只在 findings 裡留一條 harness 層級的 HIGH。看到 `agents: 0` 就是踩到這個。
 >
-> ⚠️ **`agentModel` 一定要給。** 不給時 agent 繼承 session 的 main-loop model，
-> 高階 session 單輪 ensemble 曾燒掉 56–109 萬 token 並在 session limit 撞死 lens agent。
+> ⚠️ **`agentModel` 一定要給。** 不給時 harness 用 `opus`（#20 起不再繼承
+> session 的 model）。#20 之前繼承高階 session，單輪曾燒掉 56–109 萬 token，並在 session limit 撞死 lens agent。
 > 事實核對用 `sonnet` 即可；記錄爭議大或篇幅長再考慮 `opus`。
 
 ### Phase 3：讀結果
