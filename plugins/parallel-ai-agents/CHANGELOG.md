@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **每天檢查 `codex-call` 有沒有包含官方 Codex 的協定（#123）**。`codex-call` 直接講後端的協定，官方 client 加了欄位或事件時，之前沒有任何東西會發現。新的 `test/codex-protocol-conformance.py` 從 `openai/codex` 的原始碼抽出請求欄位、SSE 事件、token 更新的欄位與 service tier 的線路值，與 `bin/codex-call` 的同樣四份清單做集合比對；`openai/codex-plugin-cc` 用的 app-server 名稱先經對照表翻成同一組名稱再比。
+  - **排程**：`.github/workflows/codex-protocol.yml` 每天跑一次，官方版本沒變就結束，每個版本的官方檔案只下載一次。有差異時開一張 issue，逐項列出官方位置與 `codex-call` 位置；已經有開著的報告就不開第二張。抽取失敗時 job 變紅，不會當成沒有差異。
+  - **`/idd-all --review`**：在新開的 issue 上自動跑、停在 verified。預設關閉，需要維護者裝 Claude GitHub App、設 secret 與 repository variable；步驟在 `test/README.md`。
+  - **不適用的差異**記在 `test/codex-protocol-accepted.json`，每筆要有理由；目前是空的。
+  - **目前的差異**：對 `rust-v0.180.0` 與 codex-plugin-cc `v1.0.6` 有 23 項，例如 `request:tools`、`request:prompt_cache_key`、`event:response.output_item.done`、`refresh:refresh_reason`。第一次排程執行會把它們開成一張 issue；這一版沒有改 `codex-call`。
+  - **沒有跑過的**：workflow 還沒有在 GitHub Actions 上執行過，自動跑 `/idd-all` 的 job 也沒有。
+  - 測試：`test/codex-protocol-conformance.bats`，26 個 case（`grep -c "^@test" test/codex-protocol-conformance.bats`），離線；`codex-call-auth.bats` 補上 ChatGPT 登入那條路的 HTTP 401。
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
@@ -22,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--detach` 支援 `--auth`；`meta.json` 的 `auth` 不是已知的值時 worker 以失敗結束，不改走另一條路。
   - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`、§7 三個新的測試鉤子、§9 五項新增的已知限制。
   - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。
-  - 測試：`test/codex-call-auth.bats`，41 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。
+  - 測試：`test/codex-call-auth.bats`，42 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。
 - **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時重印到 stderr（stdout 仍只有 `DONE <path>`）。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（worker 不改寫它，run 目錄在回報後就刪除），改成由 `--poll` 重印。
 - **`codexServiceTier`：Codex 那一席的 service tier 由呼叫端指定（#122）**。原本 `codex-call --service-tier` 寫死成 `fast`。沒給、`null` 或 `''` 時仍是 `fast`，命令列與 2.26.0 逐字相同，codex 席次的存檔鍵也不變。`codex-call` 把 `fast`／`priority` 翻成 `priority`、`flex` 翻成 `flex`，其他名稱原樣送出（例如 `ultrafast`），所以 engine 只檢查形狀（`[A-Za-z0-9._-]`，1 到 64 字元）；形狀不對或不是字串時在派發前 throw，codex 關閉時也一樣。`stats.codexServiceTier` 是交給 codex 席次的 tier（那一席之後被略過或出錯時照樣回報），codex 關閉時是 `null`；這是 engine 交出去的值，backend 實際用了哪個 tier 要等 #111。由 codex-pro 的 profile 提供預設這一半沒有做。external-consumer contract 的派發前 throw 從三種變成四種。
 - **`agentEffort`：指定 lens reviewer 與 devil's-advocate 的 effort（#115）**。值是 `low`、`medium`、`high`、`xhigh`、`max`；套到每個 lens（含各 replica）與 devil's-advocate，兩者用同一個值。驅動 codex-call 的包裝 agent、`checkpoint-init` 與 `scratch-cleanup`（#137）做的是機械性的工作，維持原設定（不帶 effort／`low`）。沒給、`null` 或 `''` 時不送 effort，每個 `agent()` 的 prompt 與 opts 與 2.26.0 逐字相同。明寫的不合法值在派發前 throw，比照 `agentModel`。`stats.dispatchEffort` 回報要求的 effort（沒給時是 `null`），early-return 的結果也帶；和 `dispatchModel` 一樣是要求值，不是量到的值。存檔：給了 effort 時，lens 與 devil's-advocate 的席次鍵加上 effort，改 effort 和改 model 一樣讓這些席次從頭做；codex 席次的鍵不變；沒給時鍵與 2.26.0 相同，舊的部分結果照樣接回。external-consumer contract 的派發前 throw 從三種變成四種。

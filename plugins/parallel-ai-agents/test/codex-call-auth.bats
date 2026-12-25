@@ -376,6 +376,13 @@ os.replace(p+".new",p)' "$meta"
   [ "$output" = 'HTTP 429: {"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}' ]
 }
 
+# #123：兩種要分得出來的失敗——429（用量用完）與 401（登入失效）——在兩條路上都要模擬到
+@test "http error, chatgpt route 401: the status and the backend's own wording reach the caller" {
+  run httperr 401 '{"error":{"code":"token_expired","type":"invalid_request_error","message":"sign in again"}}'
+  [ "$status" -eq 0 ]
+  [ "$output" = 'HTTP 401: {"error":{"code":"token_expired","type":"invalid_request_error","message":"sign in again"}}' ]
+}
+
 @test "http error, api-key 401: says the key was rejected and does not mention codex login" {
   run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 401 '{"error":{"code":"invalid_api_key","type":"invalid_request_error","message":"Incorrect API key provided"}}' --auth api-key
   [ "$status" -eq 0 ]

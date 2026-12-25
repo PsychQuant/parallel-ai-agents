@@ -36,6 +36,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `codex-call-stream-framing.bats` | `../bin/codex-call` 的 SSE 分幀（#28）：切在 UTF-8 字中間、切在事件中間、最後一個事件沒有結尾空行、壞位元組，以及已有錯誤時不處理殘留事件 —— **macOS-only**。每一則都帶 `--_selftest-stream`，用 `--_selftest-cuts` 依位元組位移切段重播（`all` 在同一個程序內窮舉每個切點）、用 `--_selftest-end timeout` 以逾時結束重播，另有一則把每個位元組都切開的逐位元組重播，不會發 HTTPS |
 | `codex-call-auth.bats` | `../bin/codex-call` 的 `--auth chatgpt\|api-key` 與用量行（#112）—— **macOS-only**。請求端用 `--_selftest-request`（URL、method、header 名稱；`Authorization` 只印長度）與 `--_selftest-payload`，回覆端用 `--_selftest-stream`，非 200 的訊息用 `--_selftest-http-error`，背景模式用 `--_selftest-sleep`；兩個 key 變數在 setup 清掉，逐則給假值。每一則都帶鉤子或在送出前就被拒絕，不會發 HTTPS |
 | `codex-call-detach.bats` | `../bin/codex-call` 的背景模式（`--detach`／`--poll`／`--abort`／`--force-reap`；#37）—— **macOS-only**、95 case；全部走同一條 detach／lock／claim／poll 路徑，只用 `--_selftest-*` 旗標把 HTTP 換成 sleep＋寫檔（任何沒帶 selftest 旗標的 detach 都會真的發 HTTPS）。**不可與另一組 bats 在同一 checkout 並行**（`own_workers` 斷言是 checkout 級） |
+| `codex-protocol-conformance.bats` | `codex-protocol-conformance.py`（#123）：從官方 Codex 原始碼與真的 `../bin/codex-call` 抽出協定清單、做集合比對，並把差異開成 issue。全部離線：官方檔案用 `fixtures/codex-protocol/` 的虛構檔，`git`／`gh` 用 stub。抽取程式認不得 `codex-call` 的寫法時這裡會紅。說明見下面「官方協定的每日檢查」|
 | `skill-docs.bats` | repo 根目錄的 `README.md` 與 `../CLAUDE.md` 的 skill 表（#85）：`skills/` 底下每個目錄在兩個檔都要各有一列。前幾案是 selftest，在拋棄式副本上證明檢查會紅 |
 | `bats-teardown-safety.bats` | 護欄：macOS-only 的 `codex-call-*.bats` 在 setup 自我 skip 時，teardown 不能動到外部環境（#152：skip 發生在 `mktemp` 之前，teardown 卻 `rm -rf` 了繼承來的 `$TMP`）。以 `TMP` 指向 canary 目錄（並帶入同名的 `SETUP_DONE`、`BASE`、`HOME_ORIG`）跑每一支、斷言 canary 還在；detach 的 teardown 以 `chflags` stub 斷言沒有往下做。macOS + swift 上那幾支不 skip，本檔自己 skip。新增會 skip 的 bats 檔若有 teardown，teardown 以 setup 設的記號開頭 |
 | `lint-bats.sh` | 護欄：bats 檔內不得有裸 `!` 斷言（errexit 不觸發，斷言變 no-op；round 6 RC11）。`--selftest` 對 `fixtures/lint-bats-bad.bats` 必須拒絕 |
@@ -53,6 +54,48 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 
 `ensemble-workflow.test.mjs` 涵蓋 harness 的 **fail-closed 不變式**：unknown profile、空 lens 組合、core lens 被 skip（null）/ error（throw）/ devil's-advocate 缺席 → 一律 HIGH integrity（不可假 PASS）、codex 缺席 → INFO 非阻塞、mergeDedup 對 malformed severity 穩健。把「null-skip fail-open」的修正鎖死成 regression。（純 node，無框架；把 workflow script body 包成可 import 的 async 函式、注入 mock globals 實跑。）checkpoint（#103）那幾案另外把 prompt 裡組好的 python 讀檔器、紀錄命令與 args 比對程式抽出來，以暫存目錄當 `HOME` **實際執行**（需要 python3），並比對 JS 與 python 算出的雜湊。
 `ensemble-workflow.test.mjs` 涵蓋 harness 的 **fail-closed 不變式**：unknown profile、空 lens 組合、core lens 被 skip（null）/ error（throw）/ devil's-advocate 缺席 → 一律 HIGH integrity（不可假 PASS）、codex 缺席 → INFO 非阻塞（#27：codex-call 回報的失敗原因——title 是標準 title 加至多一個括號限定語、且 file 為 null 或本來就是 INFO 才捕獲：強制 INFO、多筆合成一筆且各自有界、只帶標準欄位；title 以該片語開頭的其他 finding 保留自己的嚴重度／file，但 body 一樣受保護——經 `boundExternalText()` 剝字元／遮罩憑證（整段文字上的 PEM 與跨行引號值、再逐行；全數字值只有 token 計數欄位保留；#73：再遮家目錄路徑裡的使用者名稱、信箱、帳號識別的 key 與內文裡的 `org-…`／`user-…` id，一般診斷文字原樣保留）／反引號串與 sentinel 先處理再頭部優先截斷，組成「inline code 單行摘要＋一律 fence 框起來的 UNTRUSTED 引用」、整段 ≤ 3000 code point，sentinel 中和最後再做一次；對抗輸入下的線性時間；agent 本身未完成用不同 title 並區分 skip／errored，錯誤訊息 ≤ 3 行／300 code point）、mergeDedup 對 malformed severity 穩健。把「null-skip fail-open」的修正鎖死成 regression。（純 node，無框架；把 workflow script body 包成可 import 的 async 函式、注入 mock globals 實跑。）
+
+## 官方協定的每日檢查（#123）
+
+`codex-call` 直接講後端的協定，所以官方 client 會送的欄位、會處理的事件，它都要能送、能處理。`codex-protocol-conformance.py` 檢查這件事，`.github/workflows/codex-protocol.yml` 每天跑一次。
+
+**比什麼**：四份清單，做集合比對。官方有、`codex-call` 沒有的是差異；只在 `codex-call` 有的是允許的。
+
+| 清單 | 官方來源（`openai/codex`） | `codex-call` |
+|------|------|------|
+| `request:` 請求欄位（巢狀寫成 `text.format.schema`） | `codex-api/src/common.rs` 的 `ResponsesApiRequest` | `buildRequestBody` |
+| `event:` SSE 事件（官方只寫一行 log 的不算處理） | `codex-api/src/sse/responses.rs` | `processEvent` |
+| `refresh:` token 更新的欄位 | `login/src/oauth/client.rs` | `refreshIfNeeded` |
+| `tier:` service tier 的線路值 | `protocol/src/config_types.rs` | `buildRequestBody` |
+
+第二個基準 `openai/codex-plugin-cc` 講的是本機 `codex app-server` 的 JSON-RPC，名稱不同，所以先用程式裡的 `APP_SERVER` 對照表翻成上面的名稱；對照表沒有的名稱以 `app-server:` 開頭列為差異。
+
+**不比的**：HTTP header（官方散在多個檔案裡組）、欄位的值，以及 `input` 裡每一項的內部欄位。
+
+**手動跑**（需要網路；官方檔案每個版本只下載一次，放在 `~/.cache/codex-protocol`）：
+
+```bash
+python3 test/codex-protocol-conformance.py check; echo "exit $?"   # 0 沒有差異、3 有差異、1 沒有比成
+```
+
+**每日的流程**：
+
+1. 查兩個官方 repo 最新的正式版 tag。版本、`codex-call`、比對程式與 `codex-protocol-accepted.json` 都和上次比過的相同就結束。「上次比過哪個版本」記在 Actions cache 的 key 裡，不寫進 repo；cache 沒了只會多比一次。
+2. 比對。官方改了寫法或搬了檔案而抽不出來時，job 變紅，訊息寫出是哪個檔、找不到什麼；修好之前每天都會紅。
+3. 有差異就開一張 IDD 格式的 issue，列出每一項的官方位置與 `codex-call` 位置。已經有開著的報告時不開第二張：差異相同就不動，不同就留言。
+4. 在新開的 issue 上跑 `/idd-all --pr --review`，停在 verified。**這一步預設不跑**，見下面的設定。
+
+**一項差異有兩種結束方式**：在 `codex-call` 補上；或不適用（例如 `codex-call` 不送工具），在 `codex-protocol-accepted.json` 加一筆 `"<差異>": "<理由>"`。只關 issue 而兩樣都不做，下一次官方出新版時會再開一張。
+
+**維護者要做的設定**：
+
+- 步驟 1 到 3 不需要設定，用的是 workflow 自帶的 `GITHUB_TOKEN`。
+- 步驟 4 要三樣，缺一不可：安裝 [Claude GitHub App](https://github.com/apps/claude)；secret `ANTHROPIC_API_KEY` 或 `CLAUDE_CODE_OAUTH_TOKEN` 其中一個；repository variable `CODEX_PROTOCOL_IDD_ALL` 設成 `true`。這個 job 有寫入權限，打開之前先替 `main` 設 branch protection。沒打開時，在開出來的 issue 上手動執行 `/idd-all #N --review`。
+- 公開 repo 連續 60 天沒有活動時，GitHub 會停用排程的 workflow，要到 Actions 頁面重新啟用。
+
+**結果到 codex-pro**：走 codex-pro 既有的 re-vendor 流程，這裡不推送。本機的 Codex CLI 與這項檢查無關（比的是原始碼），不需要為它升級。
+
+**429 與 401**：兩條路（ChatGPT 登入、API key）都在 `codex-call-auth.bats` 模擬。真實發生過的：429 `usage_limit_reached`（方案的週用量用完，見 #112），案例用的就是這個 `code`。401 還沒有真實案例；發生時把回應內容去掉帳號資訊，加成一個案例。
 
 ## 跑法
 

@@ -1,0 +1,97 @@
+name: codex-protocol
+
+# 每天看官方 Codex client 有沒有出新版；有就抽出它的協定清單、與 bin/codex-call 做集合比對，有差異就開 issue（#123）。
+# 比對程式與維護者的設定步驟：plugins/parallel-ai-agents/test/README.md 的「官方協定的每日檢查」。
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write   # 開 issue、在開著的 issue 上留言
+    concurrency: codex-protocol
+    outputs:
+      issue: ${{ steps.issue.outputs.issue }}
+    defaults:
+      run:
+        working-directory: plugins/parallel-ai-agents
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Latest official releases
+        id: latest
+        run: python3 test/codex-protocol-conformance.py latest | tee -a "$GITHUB_OUTPUT"
+        shell: bash   # 有 pipefail：預設的 shell 沒有，latest 失敗會被 tee 蓋掉
+
+      # 這個 key 就是「上次比過哪個版本」的紀錄：官方的兩個版本、codex-call、比對程式與已記下的差異都沒變，
+      # 就不再比一次。job 失敗時不存，所以沒比成的版本隔天會再比。restore-keys 只比官方版本，讓 codex-call
+      # 改過之後重比時不必重新下載官方檔案。
+      - name: Record of the last comparison
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .codex-protocol
+          key: codex-protocol-${{ steps.latest.outputs.codex }}-${{ steps.latest.outputs.plugin }}-${{ hashFiles('plugins/parallel-ai-agents/bin/codex-call', 'plugins/parallel-ai-agents/test/codex-protocol-*.py', 'plugins/parallel-ai-agents/test/codex-protocol-*.json') }}
+          restore-keys: codex-protocol-${{ steps.latest.outputs.codex }}-${{ steps.latest.outputs.plugin }}-
+
+      # 結束碼 1（沒有比成：下載或抽取失敗）讓 job 變紅；只有 3 是「有差異」。
+      - name: Compare
+        id: compare
+        if: steps.cache.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          CODEX: ${{ steps.latest.outputs.codex }}
+          PLUGIN: ${{ steps.latest.outputs.plugin }}
+        run: |
+          rc=0
+          python3 test/codex-protocol-conformance.py check \
+            --codex-ref "$CODEX" --plugin-ref "$PLUGIN" --cache "$GITHUB_WORKSPACE/.codex-protocol" > "$RUNNER_TEMP/report.md" || rc=$?
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]
+
+      - name: Open an issue for the differences
+        id: issue
+        if: steps.compare.outputs.rc == '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 test/codex-protocol-conformance.py open-issue "$RUNNER_TEMP/report.md" >> "$GITHUB_OUTPUT"
+
+  # 在新開的 issue 上跑 /idd-all。一律帶 --review：停在 verified，merge 與發版由維護者做。
+  # 預設不跑：需要 Claude 的憑證與 Claude GitHub App，而且這個 job 有寫入權限，所以由維護者以
+  # repository variable 打開。步驟見 README。沒打開時 issue 照開，手動執行 `/idd-all #N --review`。
+  idd-all:
+    needs: conformance
+    if: needs.conformance.outputs.issue != '' && vars.CODEX_PROTOCOL_IDD_ALL == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write   # claude-code-action 用它換 Claude GitHub App 的 token
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugin_marketplaces: |
+            https://github.com/anthropics/claude-plugins-official.git
+            https://github.com/PsychQuant/parallel-ai-agents.git
+            https://github.com/PsychQuant/codex-pro.git
+            https://github.com/PsychQuant/issue-driven-development.git
+          plugins: |
+            issue-driven-dev@issue-driven-development
+          # 引號不能拿掉：沒有引號時 YAML 把 ` #` 之後當成註解，只剩 `/idd-all`——那會跑每一張 open issue，也沒有 --review
+          prompt: "/issue-driven-dev:idd-all #${{ needs.conformance.outputs.issue }} --pr --review"
