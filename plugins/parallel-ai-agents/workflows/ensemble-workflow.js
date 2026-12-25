@@ -2700,12 +2700,12 @@ if (codexOn && codexContextMode(A) === 'too-long') {
   processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: context not sent', file: null, body: `contextBlock is ${codexOwnContext(A).length} characters, over the ${CODEX_CONTEXT_MAX_CHARS}-character limit of the codex seat's start command, so the engine left it out of ${codexMode(A) === 'repo' ? 'what it handed to pai-codex-repo' : 'the prompt it handed to codex-call'}; the reviewer lenses did receive it.` +
     (A.contextFile ? ' contextFile was sent.' : ' contextFile has no such limit.') +
     // a caller's own program in front of codex-call (idd-verify's records the exit code and swaps the prompt file)
-    (/^(?:.*\/)?codex-call$/.test(A.codexCallPath || 'codex-call') ? '' : ' codexCallPath is not codex-call itself: if it replaces the prompt, what Codex saw is what that program sent.') })
+    (codexMode(A) === 'repo' || /^(?:.*\/)?codex-call$/.test(A.codexCallPath || 'codex-call') ? '' : ' codexCallPath is not codex-call itself: if it replaces the prompt, what Codex saw is what that program sent.') })
 }
 // #125: a run in repo mode says what Codex read. Not when the seat failed (its one INFO finding already
 // names the mode) or had nothing to review.
 const codexRepoTree = (codexResult && codexResult.repoTree) || null
-if (codexOn && codexMode(A) === 'repo' && codexResult && codexResult.ok && (A.diffFile || A.file || A.contextFile || A.contextBlock) && !codexResult.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
+if (codexOn && codexMode(A) === 'repo' && codexResult && codexResult.ok && (A.diffFile || A.file || A.contextFile || codexContextMode(A) !== 'none') && !codexResult.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
   processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: read the repository itself', file: null, body: neutraliseSentinels(codexRepoNote(codexRepoTree)) })
 }
 if (initResult && !initResult.saved) {

@@ -3357,6 +3357,9 @@ test('#108 contextBlock 超過 8,000 字元時不送給 Codex：命令維持 --p
   // codexCallPath 指向會換掉 prompt 檔的包裝（idd-verify）：引擎不知道 Codex 實際收到什麼，不能一口咬定
   const [wrapped] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat' }, allPass))
   assert.match(wrapped.body, /codexCallPath is not codex-call itself: .*what that program sent/)
+  // repo 模式不跑 codexCallPath 那支程式，只用它的目錄（#125）
+  const [repo] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat', codexMode: 'repo' }, allPass))
+  assert.match(repo.body, /left it out of what it handed to pai-codex-repo; .*contextFile has no such limit\.$/)
   assert.equal(rOver.stats.integrity, 0, '這則 INFO 不算 integrity gap')
   // codex 關閉、或沒有 artifact（context 本身就是 codex-call 的 prompt）時沒有這則 INFO
   assert.deepEqual(note(await runEnsemble({ ...base, contextBlock: over, codexEnabled: false }, allPass)), [])
@@ -4475,8 +4478,11 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   })
   assert.ok(hole.findings.some((f) => f.title === 'kept'))
   assert.ok(!hole.findings.some((f) => f.title === 'codex: read the repository itself'))
-  const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined }, repoSeat({ findings: [] }))
-  assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  // 沒有東西可審：指紋行與空白不算（席次也是這樣判斷的）
+  for (const contextBlock of [undefined, `artifact sha256: ${'0'.repeat(64)} inputs: --diff\n\n`]) {
+    const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined, contextBlock }, repoSeat({ findings: [] }))
+    assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  }
 })
 
 test('#125 engine 組的命令實跑 bin/pai-codex-repo（codex 是替身）：啟動 → 輪詢 → 讀 → 刪除；沒有 codex 時第一步就失敗', async () => {

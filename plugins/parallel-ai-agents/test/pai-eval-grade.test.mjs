@@ -238,6 +238,11 @@ test('流程附註（context not sent／args.json not saved／scratch／lenses d
     const { runs: [r], defects: [d] } = grade(bait, input)
     assert.deepEqual([r.findings, r.integrity, r.notes, d.hits], [0, 0, 4, 0])
   }
+  // #125：repo 模式多一則，body 裡有 "not a git commit" 這類字
+  const repo = await ensemble({ ...ARGS, codexMode: 'repo' }, async (_p, o) => (o.label === 'codex' ? { findings: [] } : { findings: [], saved: true, cleaned: true }))
+  assert.deepEqual(repo.findings.map((f) => f.title), ['codex: read the repository itself'])
+  const { runs: [rr], defects: [rd] } = grade(bait, repo)
+  assert.deepEqual([rr.findings, rr.integrity, rr.notes, rd.hits], [0, 0, 1, 0])
   // 同樣的 title 但帶 file、或掛在別的 lens 名下的是真實 finding
   const real = grade(bait, [
     { lens: 'correctness', severity: 'LOW', title: 'scratch: temporary files may remain', file: null, body: 'b' },

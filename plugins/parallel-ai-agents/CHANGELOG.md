@@ -331,7 +331,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     harness 自己的分法一致（它只把標準 title、無 file 的那一筆收成失敗回報）。
   - **行為改變**：title 只是「含有」那兩段字的 finding 不再被排除，會參與命中判定。
   - issue-driven-dev 的 verify gate 與文件還只認得舊的 title，在那個 repo 追蹤：PsychQuant/issue-driven-development#966。
-  - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`checkpoint: args.json not saved`
+  - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`codex: read the repository itself`（#125）、`checkpoint: args.json not saved`
     （#103）、`scratch: temporary files may remain`（#137）、`lenses dropped by the agent ceiling`（`maxAgents`）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
     也不表示 run 壞掉。它們的 body 裡有 `errored` 這類字，原本會被當成一般 finding 比對；現在另外計數，列在
     每個 run 的 `notes`。
