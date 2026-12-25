@@ -74,6 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 沒有改成不經 argv 傳 id：三個命令在 argv 收 id 是穩定介面，只改 worker 一處 id 照樣讀得到，而 `--force-reap` 靠 worker 的 argv 找程序。
   - `bin/codex-call` 這一項只改註解。
   - 測試：新增 `test/contract-run-id.bats`，3 個 case（`grep -c "^@test" test/contract-run-id.bats`）：worker 的 argv 帶 id 而契約沒揭露、或 argv 不再帶 id 而契約還這樣寫，都會紅。只比對文字，Linux 上也跑。
+- **`codex-call --force-reap` 不再對舊清單上的 pid 送 SIGKILL（#53）**。等待 worker 結束的迴圈每 250 ms 查一次 `ps`；`ps` 失敗時原本沿用上一次的清單（最多 2 s 前），然後對它送 SIGKILL，pid 若已退出、被別的程序拿去用就會殺錯。issue 給的三個做法裡採第二個：那一輪跳過，下一輪重查。
+  - 每個訊號只送給剛剛那一次 `ps` 列出的 pid。2 s 到時 `ps` 剛好失敗，就再等至多 2 s，有新的答案才送 SIGKILL；瞬時失敗不會讓這個命令失效。
+  - `ps` 一直不回答時不再送訊號：印 `FAILED worker did not terminate`、exit 2、run 保留（token 與 exit code 沒有新增），stderr 說不知道 worker 停了沒有，不再說 `survived SIGKILL`。
+  - `ps` 正常時的行為與時間不變；`ps` 失敗時整個命令最多多等約 4 s（SIGTERM、SIGKILL 之後各 2 s）。第一次 `ps` 就失敗仍是 exit 1、不動手。
+  - 測試：新增 `test/codex-call-force-reap.bats`（macOS-only），8 個 case（`grep -c "^@test" test/codex-call-force-reap.bats`），用新的測試鉤子 `--_selftest-reap` 照劇本給 `ps` 的答案，不動任何程序。
 
 ## [2.26.0] - 2026-11-02
 

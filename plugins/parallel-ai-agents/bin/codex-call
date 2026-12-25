@@ -1548,22 +1548,66 @@ func workerPids(forRun id: String) -> [pid_t]? {
     return pids
 }
 
+/// #53: SIGTERM → 2 s → SIGKILL, with killHolder's discipline (R3-H2/H3): every signal goes to a pid
+/// the immediately preceding `ps` named. A `ps` that fails (fork pressure) is a third answer, neither
+/// "gone" nor "still those pids": this loop used to fall back to a list up to 2 s old and SIGKILL it,
+/// when those pids may have exited and been reused. Now that round is skipped and the next one asks
+/// again, so one failed `ps` neither disables the escape hatch nor lets it signal a guess.
+/// `found` must be the answer `ps` just gave. Returns the last answer; nil = `ps` stopped answering.
+func reapWorkers(_ found: [pid_t], ps: () -> [pid_t]?, send: (pid_t, Int32) -> Void, wait: () -> Void) -> [pid_t]? {
+    func waitUntilGone() -> [pid_t]? {
+        for attempt in 1...16 {                            // 8 × 250 ms = 2 s for the worker to exit …
+            wait()
+            if let left = ps(), left.isEmpty || attempt >= 8 { return left }
+        }
+        return nil                                         // … and up to 2 s more for `ps` to answer at all
+    }
+    for pid in found { send(pid, SIGTERM) }
+    let afterTerm = waitUntilGone()
+    guard let left = afterTerm, !left.isEmpty else { return afterTerm }
+    for pid in left { send(pid, SIGKILL) }
+    return waitUntilGone()
+}
+
+/// nil = every worker is gone. Anything else is why the run must be left in place.
+func reapProblem(_ left: [pid_t]?) -> String? {
+    guard let left = left else { return "ps stopped answering after the worker was signalled, so whether it stopped is not known; nothing was sent to a pid from an older ps answer (try --force-reap again)" }
+    return left.isEmpty ? nil : "worker pid(s) \(left) survived SIGKILL"
+}
+
+/// `--_selftest-reap SPEC` (#53): reapWorkers() against scripted `ps` answers, one line per step. Looks up
+/// and signals no process. SPEC: answers separated by `;`, the last one repeating — pids joined by `,`,
+/// empty = no worker left, `x` = ps failed. The first is the answer doForceReap has before any signal.
+func selftestReap(_ spec: String) -> Never {
+    let script = spec.components(separatedBy: ";")
+    var calls = 0
+    func ps() -> [pid_t]? {
+        let answer = script[min(calls, script.count - 1)]; calls += 1
+        if answer == "x" { print("ps failed"); return nil }
+        let pids = answer.split(separator: ",").map { f -> pid_t in
+            guard let pid = pid_t(f) else { die("--_selftest-reap: '\(f)' is not a pid") }
+            return pid
+        }
+        print("ps " + (pids.isEmpty ? "none" : pids.map { String($0) }.joined(separator: " ")))
+        return pids
+    }
+    guard let found = ps(), !found.isEmpty else { die("--_selftest-reap: the first answer must name a pid") }
+    let left = reapWorkers(found, ps: ps, send: { pid, sig in print((sig == SIGKILL ? "KILL " : "TERM ") + String(pid)) }, wait: {})
+    print(reapProblem(left) ?? "gone"); exit(0)
+}
+
 func doForceReap(id: String) -> Never {
     guard validRunId(id) else { die("invalid run id (expected 32 alphanumerics): \(id)") }
     let dir = runDir(id)
     var isDir: ObjCBool = false
     let haveDir = FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue
-    guard var left = workerPids(forRun: id) else { die("force-reap: cannot enumerate processes (ps failed) — refusing to act without an identity source") }
-    if !haveDir && left.isEmpty { die("unknown run id: \(id) (no run directory and no worker process carries this id)") }
-    if !left.isEmpty {
-        for pid in left { kill(pid, SIGTERM) }
-        for _ in 0..<8 { usleep(250_000); left = workerPids(forRun: id) ?? left; if left.isEmpty { break } }
-        if !left.isEmpty {
-            for pid in left { kill(pid, SIGKILL) }
-            for _ in 0..<8 { usleep(250_000); left = workerPids(forRun: id) ?? left; if left.isEmpty { break } }
-        }
-        if !left.isEmpty {
-            log("force-reap: worker pid(s) \(left) survived SIGKILL — run left in place" + (haveDir ? " at \(dir)" : ""))
+    guard let found = workerPids(forRun: id) else { die("force-reap: cannot enumerate processes (ps failed) — refusing to act without an identity source") }
+    if !haveDir && found.isEmpty { die("unknown run id: \(id) (no run directory and no worker process carries this id)") }
+    if !found.isEmpty {
+        let left = reapWorkers(found, ps: { workerPids(forRun: id) },
+                               send: { pid, sig in _ = kill(pid, sig) }, wait: { usleep(250_000) })
+        if let why = reapProblem(left) {
+            log("force-reap: \(why) — run left in place" + (haveDir ? " at \(dir)" : ""))
             print("FAILED worker did not terminate"); exit(2)
         }
     }
@@ -1779,6 +1823,7 @@ struct Args {
     var selftestClassify: (String, Int)?  // hidden test hook (R4-L1): --_selftest-classify DOMAIN CODE
     var selftestPrelockSleep: Int?        // hidden test hook (Codex R4 #3): worker sleeps BEFORE locking
     var selftestIgnoreTerm = false        // hidden test hook (round 7 R7-M05): the selftest worker ignores SIGTERM
+    var selftestReapSpec: String?         // hidden test hook (#53): scripted `ps` answers for --force-reap's signalling
     var selftestGcAge: Int?               // hidden test hook (DA 3.3): override the 24 h GC age
     var pollWait: Int?                    // --poll <id> [--wait N]      # --wait: block inside codex-call up to N s (1-120); never use a shell sleep --wait N: block inside codex-call (R4-1); nil = flag absent
 }
@@ -1846,6 +1891,7 @@ func parseArgs() -> Args {
         case "--_selftest-prelock-sleep": a.selftestPrelockSleep = Int(next()) ?? 0
         case "--_selftest-claim-age": die("--_selftest-claim-age was removed in 2.23.0: taking over a run is decided by the `claim` fcntl lock, not by age — there is no threshold to override")
         case "--_selftest-ignore-term": a.selftestIgnoreTerm = true
+        case "--_selftest-reap": a.selftestReapSpec = next()   // hidden test hook (#53), see selftestReap
         case "--_selftest-gc-age": a.selftestGcAge = Int(next()) ?? 0
         case "--wait": a.pollWait = Int(next()) ?? -1
         case "--detach": a.detach = true
@@ -1936,6 +1982,7 @@ if let (domain, code) = a.selftestClassify {   // R4-L1: the catch block is unre
     print(statusToken(for: NSError(domain: domain, code: code, userInfo: [NSLocalizedDescriptionKey: "probe"])))
     exit(0)
 }
+if let spec = a.selftestReapSpec { selftestReap(spec) }   // #53: `ps` cannot be made to fail from bats
 if let raw = a.selftestErrorExtract {
     guard let data = raw.data(using: .utf8),
           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
