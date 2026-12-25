@@ -399,6 +399,41 @@ test('#48 codexModel / codexEffort args 原樣進 codex-call 命令列，service
     'engine 用了治理 snapshot 而非 caller 傳入的值（#23：snapshot 只服務不傳參的 legacy caller）')
 })
 
+// #122：service tier 由呼叫端以 codexServiceTier 指定；沒給（含 null、''）維持 fast，命令列與 2.26.0 逐字相同。
+test('#122 codexServiceTier 進 codex-call 命令列並回報在 stats；沒給維持 fast、codex 關閉時 stats 為 null、略過時仍回報交出的值', async () => {
+  const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', codexServiceTier: 'ultrafast' })
+  assert.ok(p.includes(`--service-tier 'ultrafast' `), 'codex-call 命令列沒有帶 codexServiceTier')
+  assert.ok(!p.includes(`--service-tier 'fast'`), '給了 codexServiceTier 仍送出 fast')
+  const base = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
+  for (const v of [null, '', undefined]) {
+    assert.equal(await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', codexServiceTier: v }), base, `codexServiceTier=${JSON.stringify(v)} 改了 codex 的 prompt`)
+  }
+  assert.ok(base.includes(`--service-tier 'fast' `))
+  const on = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', codexServiceTier: 'flex' }, allPass)
+  assert.equal(on.stats.codexServiceTier, 'flex')
+  const dflt = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc' }, allPass)
+  assert.equal(dflt.stats.codexServiceTier, 'fast')
+  const off = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false, codexServiceTier: 'flex' }, allPass)
+  assert.equal(off.stats.codexServiceTier, null, 'codex 關閉卻回報 tier')
+  // 回報的是交給 codex 席次的值：那一席被略過（null）時照樣回報
+  const skipped = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', codexServiceTier: 'flex' }, skip('codex'))
+  assert.equal(skipped.stats.codexServiceTier, 'flex')
+})
+
+test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也一樣）', async () => {
+  for (const bad of ["fast'; id", 'fast tier', 'x'.repeat(65), 3, true, ['fast'], { t: 'fast' }]) {
+    for (const codexEnabled of [true, false]) {
+      let calls = 0
+      await assert.rejects(
+        runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled, codexCallPath: '/bin/cc', codexServiceTier: bad }, async () => { calls++; return { findings: [] } }),
+        /invalid codexServiceTier/,
+        `codexServiceTier=${JSON.stringify(bad)} 沒有 throw`
+      )
+      assert.equal(calls, 0, `codexServiceTier=${JSON.stringify(bad)} 在 throw 之前已經派發了 agent`)
+    }
+  }
+})
+
 // ── #103 checkpoint：席次邊做邊寫部分結果，中斷後接回時從檔案接著做 ──────────────
 // workflow script 不能讀寫檔案，所以檔案全由 agent 照 prompt 裡組好的命令寫；這裡把那些
 // 命令從 prompt 抽出來真的執行（HOME 指到暫存目錄），而不是只比對字串。

@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
 - **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身只在沒有 `file`／`diffFile` 時收到），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock`，所以 `daFocus` 不能引用只寫在 `contextBlock` 的內容，也不能要它去讀逐字稿。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次；`ensemble-compose` 的 `--focus` 說明補上同一件事。行為不變（沒有新增 `daContext`，devil's-advocate 的 prompt 不變），新增一則測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
+### Added
+
+- **`codexServiceTier`：Codex 那一席的 service tier 由呼叫端指定（#122）**。原本 `codex-call --service-tier` 寫死成 `fast`。沒給、`null` 或 `''` 時仍是 `fast`，命令列與 2.26.0 逐字相同，codex 席次的存檔鍵也不變。`codex-call` 把 `fast`／`priority` 翻成 `priority`、`flex` 翻成 `flex`，其他名稱原樣送出（例如 `ultrafast`），所以 engine 只檢查形狀（`[A-Za-z0-9._-]`，1 到 64 字元）；形狀不對或不是字串時在派發前 throw，codex 關閉時也一樣。`stats.codexServiceTier` 是交給 codex 席次的 tier（那一席之後被略過或出錯時照樣回報），codex 關閉時是 `null`；這是 engine 交出去的值，backend 實際用了哪個 tier 要等 #111。由 codex-pro 的 profile 提供預設這一半沒有做。external-consumer contract 的派發前 throw 從三種變成四種。
 
 ## [2.26.0] - 2026-11-02
 
