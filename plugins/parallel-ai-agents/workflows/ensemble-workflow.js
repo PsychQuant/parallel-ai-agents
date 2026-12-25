@@ -498,10 +498,14 @@ const PEM_RE = /-----BEGIN [A-Z0-9 ]*-----[^\uE000]*?(?:-----END [A-Z0-9 ]*-----
 //   group 2 — double-quoted value ("token": "…", token="…");
 //   group 3 — single-quoted value ('client_secret': '…').
 // The value's END is found by scanQuotedEnd (a scanner, not a regex, so each value is walked once).
+// KV_SEP: the separator may run over a line break, and the next line may start with the `| ` that the
+// poll command puts in front of every continuation line of a FAILED reason (see codexPollCommand).
+const KV_GAP = String.raw`(?:\s|(?<=\n)\|)*`
+const KV_SEP = `${KV_GAP}[:=]${KV_GAP}`
 const QUOTED_OPEN_RE = new RegExp(
-  String.raw`(?<!\\)\\+"${SECRET_KEY}\\+"\s*[:=]\s*(\\+)"` +
-  String.raw`|"?${SECRET_KEY}"?\s*[:=]\s*(")` +
-  String.raw`|'?${SECRET_KEY}'?\s*[:=]\s*(')`, 'gi')
+  String.raw`(?<!\\)\\+"${SECRET_KEY}\\+"${KV_SEP}(\\+)"` +
+  `|"?${SECRET_KEY}"?${KV_SEP}(")` +
+  `|'?${SECRET_KEY}'?${KV_SEP}(')`, 'gi')
 // → { end, closed }. Escaped JSON (L = opening run length ≥ 1): the value ends at a quote preceded by
 // a backslash run of AT MOST L (a longer run is an escape one level deeper — \"abc\\\"def\" is ONE
 // value); a plain double-quoted value ends at a quote preceded by an EVEN run (\\" is an escaped
@@ -611,8 +615,12 @@ function maskUnquoted(line) {
 const LINE_MASKS = [
   // JWT, whole or truncated (header only, header.payload, header.payload.partial-signature)
   [/\beyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}/g, '[REDACTED-JWT]'],
-  // Bearer / Basic credentials of any length
+  // Bearer / Basic credentials of any length; in any other case (the scheme name is case-insensitive)
+  // only a value of 16+ characters or with a digit in it, so "basic checks" stays readable
   [/\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+\/=-]+/g, `$1$2${REDACTED}`],
+  [/\b(bearer|basic)(\s+)(?=[A-Za-z0-9._~+\/=-]{16}|[A-Za-z._~+\/=-]*[0-9])[A-Za-z0-9._~+\/=-]+/gi, `$1$2${REDACTED}`],
+  // scheme://user:password@host (slashes also JSON-escaped): the whole user part goes, the host stays
+  [/(:\\?\/\\?\/)[^\s\/?#":<>\uE000]*:[^\s\/?#"<>\uE000]*@/g, `$1${REDACTED}@`],
   // unquoted header-style Authorization / Cookie: the whole rest of the line is the credential
   [/\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*[:=]\s*)(?!["'\\])[^\n\uE000]*/gi, `$1$2${REDACTED}`],
   [null, maskUnquoted],
@@ -627,9 +635,10 @@ const EXIT_SUFFIX_RE = / ?\(exit code -?\d+\)[ \t]*$/
 // Covered: the value of any credential key (SECRET_KEY) — quoted (any length, spaces and newlines
 // included; unterminated → to end of line), escaped JSON at any depth (a deeper-escaped quote inside
 // the value does not end it), a [..] / {..} container, or unquoted (see maskUnquoted); any PEM block;
-// Authorization / Cookie header values to end of line; Bearer / Basic + a token68 credential; JWTs,
-// even truncated to one or two segments; sk-… keys. NOT covered: a credential with no key at all, or
-// under a key that names no credential (only the shapes above catch it).
+// Authorization / Cookie header values to end of line; Bearer / Basic + a token68 credential (other
+// than in that exact case: 16+ characters or a digit); user:password@ in a URL; JWTs, even truncated
+// to one or two segments; sk-… keys. NOT covered: a credential with no key at all, or under a key
+// that names no credential (only the shapes above catch it).
 function maskSecrets(s) {
   const suffixes = []
   let t = s.split('\n').map((line) => {
@@ -652,6 +661,10 @@ function maskSecrets(s) {
 //     replaced by a marker. Everything else in the path stays, so "which file" is still readable.
 //     The name runs to the next separator, whitespace, quote, bracket or `:` — a name with a space in
 //     it is masked only up to the space. /Users/<name> (a placeholder) and ~/… are left alone.
+//   - the same path encoded into a directory name (Claude Code writes a working directory as
+//     -Users-<name>-Developer-…, for example under ~/.claude/projects/): after a path separator, the
+//     part after -Users- or -home- up to the next `-`. A name that itself holds a character encoded
+//     as `-` is masked only up to there.
 //   - an email address (ASCII local part @ dotted domain), whole — and, when the pre-clamp cut the
 //     text, an address the cut left unfinished at the very end (local part @ partial domain);
 //   - an account id standing in prose, in the backend's own format: org-… / user-… followed by 16+
@@ -663,11 +676,12 @@ function maskSecrets(s) {
 // directory names UNDER the home directory (they are kept on purpose — see above).
 // Every pattern is anchored so the scan stays linear on adversarial input (test #73 T7).
 const HOME_PATH_RE = /([\\/](?:Users|home)[\\/]+)[^\\/\s"'`<>|:*?,;()[\]{}=&#\u2018\u2019\u201C\u201D\uE000]+/g
+const ENCODED_HOME_RE = /([\\/]-(?:Users|home)-)[^\\/\s"'`<>|:*?,;()[\]{}=&#\u2018\u2019\u201C\u201D\uE000-]+/g
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/g
 const EMAIL_CUT_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$/
 const BARE_ACCOUNT_ID_RE = /(?<![A-Za-z0-9])(org|user)-(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,}/g
 function maskLocalIdentity(s, cut = false) {
-  let t = s.replace(HOME_PATH_RE, '$1[REDACTED-USER]').replace(EMAIL_RE, '[REDACTED-EMAIL]')
+  let t = s.replace(HOME_PATH_RE, '$1[REDACTED-USER]').replace(ENCODED_HOME_RE, '$1[REDACTED-USER]').replace(EMAIL_RE, '[REDACTED-EMAIL]')
   if (cut) t = t.replace(EMAIL_CUT_RE, '[REDACTED-EMAIL]')
   return t.replace(BARE_ACCOUNT_ID_RE, `$1-${REDACTED}`)
 }

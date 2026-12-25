@@ -310,13 +310,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     **遮罩憑證**（`maskSecrets()`；每行結尾的 ` (exit code N)` 先換成佔位字元，任何遮罩都跨不過、吃不到）：
     - **先對整段文字**：PEM 區塊（`-----BEGIN …-----` 到 `-----END …-----`，不論 key；沒有 END 的遮到文字結尾）；
       敏感 key 底下的**引號值**遮到收尾引號為止、**可以跨行**（雙引號、單引號、跳脫過的 JSON——引號前任意個
-      反斜線，值裡**更深一層**跳脫的引號 `\"abc\\\"def\"` 不會結束值）；完全沒有收尾引號的只遮到該行結尾
-      （一個落單的引號不能吞掉後面所有診斷行）。
+      反斜線，值裡**更深一層**跳脫的引號 `\"abc\\\"def\"` 不會結束值）；值從下一行才開始也算，包括那一行帶著
+      輪詢命令加的 `| `（#76）；完全沒有收尾引號的只遮到該行結尾（一個落單的引號不能吞掉後面所有診斷行）。
     - **再逐行**：`[..]`／`{..}` 值遮到同一行裡對應的收尾括號；未加引號的值——key 有引號（JSON，
       `"token":123`）時遮到下一個 JSON 分隔字元，key 沒引號（`password=abc,def`、`x-api-key: k1`）時遮到
       空白為止（逗號、`&`、`;` 可以是密碼的一部分；query string 後面的參數會一起被遮——過度遮罩、不會外洩）；
-      `Authorization`／`Cookie` 標頭值遮到行尾；`Bearer`／`Basic` 後接 token68 字元集的憑證；完整或殘缺
-      （只剩 header 或 header.payload）的 JWT；`sk-…`。
+      `Authorization`／`Cookie` 標頭值遮到行尾；`Bearer`／`Basic` 後接 token68 字元集的憑證（其他大小寫，例如
+      `bearer`，只在值有 16 個字元以上或含數字時遮，`basic checks` 這類文字不動）；網址裡的 `使用者:密碼@`
+      （host 留著）；完整或殘缺（只剩 header 或 header.payload）的 JWT；`sk-…`。
     - 敏感 key：名稱**包含** `token`／`secret`／`api_key`／`password`／`passwd`／`passphrase`／`credential`／
       `private_key`／`authorization`／`cookie`（任何位置、大小寫不拘：`secret_key`、`AWS_SECRET_ACCESS_KEY`、
       `password_hash`、`session_token_v2`、`secretValue`），或**最後一段恰為** `pass`／`pwd`（`DB_PASS`、
@@ -375,6 +376,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     不影響（`file://`、`/System/Volumes/Data`、`/var/home`），兩種分隔字元與 JSON 跳脫過的寫法都算
     （`C:\Users\<name>\…`、`\/Users\/<name>\/…`）。名稱到下一個分隔字元、空白、引號、括號或 `:` 為止。
     `~/…`、`$HOME/…`、佔位寫法 `/Users/<name>` 與不在家目錄底下的路徑（`/tmp`、`/var/folders`、`/usr`）不動。
+    同一條路徑被編碼成目錄名時也遮（Claude Code 的 `~/.claude/projects/-Users-<name>-…` 與 session 暫存目錄）：
+    路徑分隔字元之後的 `-Users-`／`-home-` 到下一個 `-` 為止。
   - **信箱**：整個位址換成 `[REDACTED-EMAIL]`（ASCII local part＋帶句點的網域）；pre-clamp 把文字截斷時，
     結尾被截成「local part＋半個網域」的也遮。
   - **帳號識別**：key 名稱**包含** `account_id`／`user_id`／`org_id`／`organization`／`email`／`username`
@@ -385,7 +388,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **刻意不遮**：`plan_type`、request id、run id、HTTP 狀態、錯誤類型——這些是判斷「該重試還是該停手」要看的，
     也不指出帳號是誰的。
   - **不涵蓋**（依形狀遮罩的邊界）：不在上述路徑形狀裡的使用者名稱（單獨一個字、主機名稱）、含空白的家目錄
-    名稱（只遮到空白為止）、不在 `/Users`／`/home` 底下的家目錄（`/root`、自訂位置）、沒有 key 的 UUID、
+    名稱（只遮到空白為止；編碼成目錄名時只遮到第一個 `-`）、不在 `/Users`／`/home` 底下的家目錄（`/root`、自訂位置）、沒有 key 的 UUID、
     家目錄**底下**的目錄名稱（刻意保留，否則看不出是哪個檔案）。URL 路徑裡剛好有 `/home/<x>` 或 `/Users/<x>`
     的那一段也會被遮（過度遮罩、不會外洩）。
   - 同一步也作用在受保護 finding 的 title 與 integrity 路徑（agent 本身 errored 時 runtime 的錯誤訊息）上。
@@ -394,7 +397,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     不被吃掉、信箱、帳號 key 與內文 id、title 與 integrity 路徑、冪等、被 pre-clamp 截斷的信箱、對抗輸入下的
     線性時間。對修正前的 engine 實跑：T1、T2、T3、T5、T6、T6b 是紅的；T4（一般診斷文字**逐字不變**）與 T7
     （線性時間）在修正前就是綠的——它們是護欄，守的是這一步自己：把 id 規則放寬到不要求數字、或把路徑規則
-    擴到 `/usr`／`/tmp` → T4 紅；拿掉信箱規則開頭的 lookbehind → T7 紅。
+    擴到 `/usr`／`/tmp` → T4 紅；拿掉信箱規則開頭的 lookbehind → T7 紅。編碼過的目錄名（與 #27 的小寫 scheme、
+    網址帳密、`| ` 之後的值）由 `test/pai-bound-external.test.mjs` 測，含不該遮的反例。
 
 - **eval grader 認 integrity 紀錄不再靠「剛好比對得到」（#74）。** `bin/pai-eval-grade` 過去用子字串
   `/did not complete|cross-model pass incomplete/` 比對 title。#27 把 codex agent 死亡的 title 改成
