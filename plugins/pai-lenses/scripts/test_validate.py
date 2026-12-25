@@ -3228,8 +3228,8 @@ sys.exit(1 if red else 0)
         self.assertEqual(M.named_items("oracle: 甲（→ selfcheck 1）", []), [], "沒有項目表就沒有點名")
 
     def test_mutation_every_oracle_inverted_target_names_an_existing_item(self):
-        """#119：每一個 `oracle-inverted` 靶的說明都點得出至少一個存在的項目，寫著「selfcheck N」的每個 N 都是現在的項次。點不出來不影響判定（會跑整套），但每一靶多花一整套的時間；
-        `CHECKS` 的項次或探針改名而說明沒跟著改時，這一條會紅。"""
+        """#119：每一個 `oracle-inverted` 靶的說明都點得出至少一個存在的項目，寫著「selfcheck N、M」的每個項次都存在。點不出來不影響判定（會跑整套），但每一靶多花一整套的時間；
+        探針改名、項次刪掉而說明沒跟著改時，這一條會紅。它**看不出**項次整批位移（在 `CHECKS` 中間插一項）：號碼還在，只是指到別項——那時判定不變，只是慢。"""
         sys.path.insert(0, str(HERE)); import mutation_check as M
         if not M.SELFCHECK.is_file():
             self.skipTest("非 monorepo 佈局，沒有 oracle_selfcheck.py")
@@ -3240,7 +3240,7 @@ sys.exit(1 if red else 0)
         targets = [e[0] for e in M.MUTATIONS if M.suite_of(e) == "oracle-inverted"]
         self.assertGreater(len(targets), 100)
         self.assertEqual([d for d in targets if not M.named_items(d, rows)], [], "這些靶的說明沒有點名任何一個存在的項目")
-        self.assertEqual([(n, d) for d in targets for n in re.findall(r"selfcheck\s+(\d+)", d) if n not in keys], [], "說明寫的項次不存在")
+        self.assertEqual([(n, d) for d in targets for m in re.finditer(r"selfcheck(?:\.py)?\s*(?:第\s*)?(\d+(?:\s*[、／與]\s*\d+)*)", d) for n in re.findall(r"\d+", m.group(1)) if n not in keys], [], "說明寫的項次不存在")
 
     def test_mutation_oracle_inverted_runs_the_named_items_first(self):
         """#119：被殺的靶先前也要把整套跑完。點名的項目紅了就判殺，不跑整套；沒紅才跑整套，由整套決定，所以說明點錯時該殺的照樣殺、該存活的照樣存活。
@@ -3342,6 +3342,8 @@ sys.exit(1 if red else 0)
             rc, out = run({"9": "once"}, "--no-cache")
             tail = out[out.index("\n存活（"):]
             self.assertIn("9 紅過一次，單獨重跑沒有再紅", tail)
+            rc, out = run({"8": "once"})     # 紅過一次的是點名的項目、接著整套全綠：原因同樣要留下來
+            self.assertIn("存活 1", out); self.assertIn("8 紅過一次，單獨重跑沒有再紅", out[out.index("\n存活（"):])
 
     def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
         """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""

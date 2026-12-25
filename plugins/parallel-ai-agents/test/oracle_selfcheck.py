@@ -1563,7 +1563,10 @@ def run_items(groups, checks, only=None):
     for key, label, _names, fn in groups:
         if only is not None and key not in only:
             continue
-        probs = fn()
+        try:
+            probs = fn()
+        except Exception as e:   # 一組檢查自己當掉也是紅，而且後面的照跑：不接的話整套在這裡結束、紅的項目那一行印不出來
+            probs = ["檢查本身中途例外：%s: %s" % (type(e).__name__, e)]
         for x in probs:
             print("✗ %s：%s" % (label, x))
         if probs:
@@ -1603,7 +1606,12 @@ def items_problems():
 
     def group(key, probs):
         return (key, "組 " + key, ("稱呼 " + key,), lambda: ran.append(key) or probs)
+
+    def crash():
+        ran.append("gc")
+        raise StopIteration("沒有下一個")
     groups = (group("ga", []), group("gb", ["壞了"]))
+    crashing = (("gc", "組 gc", ("稱呼 gc",), crash),) + groups
     checks = [("甲", {}, [PROBES / "probe-a.yml"], 0, "好"), ("乙", {}, ["--selftest-x"], 0, "好"), ("丙", {}, [HERE / "ci-log-filter-c.yml"], 0, "好"), ("丁", {}, ["--min-comparable", "1", PROBES / "probe-d.yml"], 0, "好")]
     outs = {"probe-a.yml": (0, "好"), "--selftest-x": (1, "好"), "ci-log-filter-c.yml": (0, "壞"), "--min-comparable": (None, "錨點不見了")}
 
@@ -1614,6 +1622,7 @@ def items_problems():
     globals()["run_check"] = fake_run_check
     try:
         for what, only, want_ran, want_red, want_line in (
+                ("一組檢查自己當掉：記成紅、後面的照跑", {"gc", "gb"}, ["gc", "gb"], ["gc", "gb"], "（紅的項目 2 個：gc、gb）"),
                 ("不給 --only：全部都跑", None, ["ga", "gb", "probe-a.yml", "--selftest-x", "ci-log-filter-c.yml", "--min-comparable"], ["gb", "2", "3", "4"], "（紅的項目 4 個：gb、2、3、4）"),
                 ("只選編號項目：別的編號與各組都不跑", {"2"}, ["--selftest-x"], ["2"], "（紅的項目 1 個：2）"),
                 ("只選一組：編號項目都不跑", {"gb"}, ["gb"], ["gb"], "（紅的項目 1 個：gb）"),
@@ -1621,7 +1630,7 @@ def items_problems():
             del ran[:]
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                red = run_items(groups, checks, only)
+                red = run_items(crashing if only and "gc" in only else groups, checks, only)
             lines = [l for l in buf.getvalue().splitlines() if l.startswith("（紅的項目")]
             if ran != want_ran or red != want_red or lines != ([want_line] if want_line else []):
                 problems.append("逐項執行：%s：跑了 %s、紅 %s、紅的那一行 %s" % (what, ran, red, lines))
@@ -1657,7 +1666,7 @@ def items_problems():
     return problems
 
 
-ITEMS_CASE_COUNT = 4   # `items_problems` 裡 `run_items` 的案數（`--selftest-matcher` 的摘要印它）
+ITEMS_CASE_COUNT = 5   # `items_problems` 裡 `run_items` 的案數（`--selftest-matcher` 的摘要印它）
 
 
 def main():
