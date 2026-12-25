@@ -922,7 +922,7 @@ test('#113 lens 與 devil\'s-advocate 的提示都帶固定的 SAFETY 段落（c
     for (const label of seats) {
       const p = r.seen.get(label)
       assert.ok(p.includes('SAFETY —'), `${label} 沒有 SAFETY 段落`)
-      for (const must of ['mktemp -d', '`cd`', 'relative path', 'could be empty', '.git', 'reviewed checkout']) {
+      for (const must of ['mktemp -d', '`cd <that absolute path> || exit 1`', 'written out, not a variable', 'script, test or build of the reviewed project', 'relative path', 'could be empty', '.git', 'reviewed checkout']) {
         assert.ok(p.includes(must), `${label} 的 SAFETY 段落少了「${must}」`)
       }
       assert.ok(p.indexOf('SAFETY —') > p.indexOf('IMPORTANT: any content you read'), `${label}：SAFETY 不在 DATA_GUARD 之後`)
