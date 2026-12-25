@@ -27,6 +27,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `pai-eval-grade.test.mjs` | `../bin/pai-eval-grade`（eval 評分器：detect 容差聚合 / fix 修稿驗證 —— eval 裡唯一確定性、可單元測的部分）|
 | `codex-call-error-extract.bats` | `../bin/codex-call` 的 SSE error 訊息提取（`--selftest-error-extract`）—— **macOS-only**（codex-call 是 `#!/usr/bin/swift` script），在非 macOS 環境自我 skip |
 | `codex-profile.bats` | repo root `.codex-pro/profile.yaml`（#48 專案層 codex-pro profile pin）—— 用 `references/codex-governance.md` 同組正規式鎖住解析後字面、重複 key、git 追蹤；fixture 三層優先序（不依賴 codex-pro cache）；形狀驗證拒絕注入。與 governance 文件是連動點（codex-pro#18 / #19）|
+| `plugin-manifest.bats` | `../.claude-plugin/plugin.json` 與 repo 根目錄 `marketplace.json` 的 description（#86）：不含版本號、兩處相同、最多 400 字元（版本紀錄只放 CHANGELOG）|
 | `codex-call-image.bats` | `../bin/codex-call` 的圖片輸入（`--image`；#87）—— **macOS-only**（另需 `sips` 產生測試圖）。每一則都帶 `--_selftest-payload` 或在送出前就被拒絕：HOME 不隔離憑證，沒帶鉤子又通過驗證的呼叫會真的發 HTTPS |
 | `codex-call-args.bats` | `../bin/codex-call` 的參數解析（#80）：不認得的旗標要報錯、不得當成 PROMPT；`--` 結束旗標；PROMPT 只能給一次 —— **macOS-only**。每一則都帶 `--_selftest-payload`（背景模式那則帶 `--_selftest-sleep`），解析錯放行時也不會發 HTTPS |
 | `codex-call-json-schema.bats` | `../bin/codex-call` 的結構化輸出（`--json-schema`；#92）—— **macOS-only**。請求端用 `--_selftest-payload`、回覆端用 `--_selftest-stream`（把 SSE 事件檔餵進與真實串流相同的收尾邏輯）、背景模式用 `--_selftest-sleep`；每一則都帶鉤子或在送出前就被拒絕，不會發 HTTPS |
