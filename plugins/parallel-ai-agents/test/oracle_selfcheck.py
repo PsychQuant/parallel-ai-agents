@@ -132,9 +132,9 @@ CHECKS = [
     ("payload 脈絡：heredoc 內文裡的運算式", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "ctx-heredoc.yml"], 1, "繞過"),
     ("payload 脈絡：算術裡的運算式", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "ctx-arith.yml"], 1, "繞過"),
     ("payload 脈絡：運算式規則關掉、正面文法接受非字面（突變）", {}, [PROBES / "ctx-comment.yml"], 1, "繞過",
-     {"lint": [('        elif not drop_nonliteral:\n            raise FlatReject("非字面的 runner 運算式")',
-                '        elif not drop_nonliteral:\n            out.append("")'),
-               ('    if not declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
+     {"lint": [('        else:\n            raise FlatReject("非字面的 runner 運算式")',
+                '        else:\n            out.append("")'),
+               ('    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
                 '    if False:')]}),
     # R42（mutation 全輪，靶 406 重新錨定）：payload 不得依賴運算式前面的命令成功。`bash -e` 下 `false` 之後腳本就停了，
     # 每一組 payload 都要先 `|| :`；拿掉之後神諭量不到外流、只剩 fail-closed 的「繞過」（沒有「把 PR 文字印到 stdout」那句來源分類）。

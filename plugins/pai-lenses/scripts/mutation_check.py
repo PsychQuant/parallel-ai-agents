@@ -1557,9 +1557,9 @@ MUTATIONS += [
     ('FLAT：觸發條件的 `\\||` 守衛拿掉（R42）',
      '        if text.startswith("||", i) and (i == 0 or text[i - 1] != "\\\\"):',
      '        if text.startswith("||", i):', 'lint'),
-    ('FLAT：非字面的 runner 運算式照樣代換（R42）',
-     '        elif not drop_nonliteral:\n            raise FlatReject("非字面的 runner 運算式")',
-     '        elif not drop_nonliteral:\n            out.append("")', 'lint'),
+    ('FLAT：非字面的 runner 運算式照樣代換（R42；#81 起是第二層）',
+     '        else:\n            raise FlatReject("非字面的 runner 運算式")',
+     '        else:\n            out.append("")', 'lint'),
     ('FLAT：群組尾巴的換行規則拿掉（R42）',
      '    if ok and nl_pos:',
      '    if False:', 'lint'),
@@ -2193,6 +2193,13 @@ MUTATIONS += [
     ('FLAT：觸發了的宣告 step 不檢查 `env:` 的鍵（#90 → restrict-i90-env-keys-declared-workflow-level、restrict-r42-declared-startup-env）',
      '    if denied:\n        print(where + "[--strict] step',
      '    if denied and not declared:\n        print(where + "[--strict] step', 'lint'),
+    # #81（R4′）：非字面的 runner 運算式在宣告的 step 也擋。
+    ('FLAT：宣告了 `# LOG-FILTER:` 的 step 放行非字面的 runner 運算式（#81 → bypass-i81-declared-step-expression）',
+     '    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
+     '    if not declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):', 'lint'),
+    ('FLAT：靠管線過濾的 step 放行非字面的 runner 運算式（#81 → bypass-r40-ghexpr-unquoted 的訊息）',
+     '    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
+     '    if declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):', 'lint'),
 ]
 
 EXPECTED_SURVIVE = {
@@ -2206,6 +2213,10 @@ EXPECTED_SURVIVE = {
     # （路徑必須是單一未加引號字面）擋下，拿掉 TAIL 的 `(?!-)` 判定相同。**關掉它，哪一行輸出會變：沒有**（R44 實測五種寫法，基準與突變版逐字相同）。
     # 保留這一層是為了 R1 哪天改動時文法不單獨放行選項形狀的路徑；PIPED_RE 那一層另有靶（上面「路徑可以以 `-` 開頭」）。
     "FLAT：過濾器路徑可以以 `-` 開頭（R44 第 4 列 → bypass-r44-python-option-path）",
+    # #81：`flat_step_rules` 的 R4（#81 起宣告的 step 也管）用同一個 `gh_literal` 先擋下帶非字面運算式的每一種 step，`flat_substitute` 的兩個呼叫點都在它之後——
+    # 沒有任何輸入走得到這一支，關掉它沒有一行輸出會變。保留是為了 R4 哪天改動時文法不單獨放行；R4 自己另有兩個靶（清單最後），
+    # 兩層一起拿掉時的外流由 `oracle_selfcheck.py` 的「payload 脈絡：運算式規則關掉、正面文法接受非字面（突變）」釘著。
+    "FLAT：非字面的 runner 運算式照樣代換（R42；#81 起是第二層）",
     # R14 requirements F3：R13 把「pack_name 讀取的 containment」放進這裡，理由是「讀取結果不輸出」——假的：
     # check_bumped 的「找不到名為 X 的 pack」會 print(pack_name)，守衛拿掉時 repo 外 symlink 的 name 就進 log。
     # DA-5 預言的後門一輪之後就實現了。現在它有測試網（test_pack_name_containment_keeps_outside_name_out_of_log），

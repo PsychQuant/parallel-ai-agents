@@ -25,7 +25,7 @@
 # **兩種模式從 R42 起是兩套判準**（#33 verify R41）：兩者共用 YAML 的白名單解析與 `shell_scan`（先跑、看不懂就 PARSE）。之後——
 #   · `--strict`：整條規則鏈是 `flat_step_rules`。靠管線過濾的 step 用**正面文法**：只收點名的形狀，文法的補集一律 RULE
 #     （產生式與已知限制見「`--strict` 的正面文法」一節）；宣告了 `# LOG-FILTER:` 的 step 只在觸發時（寫出來的管線、提到
-#     `$GITHUB_ENV`／`$GITHUB_PATH`）套用同一套產生式。
+#     `$GITHUB_ENV`／`$GITHUB_PATH`）套用同一套產生式。run 裡非字面的 `${{ … }}` 兩種 step 都擋（#81）。
 #   · 預設模式：R1（過濾或宣告）、fd 流向（`_analyse`）、啟動時讀的 env 鍵、非字面的 runner 運算式。**不檢查** `$GITHUB_ENV`／
 #     `$GITHUB_PATH` 的寫入（R40 的 `github_env_write` 兩種模式共用，R42 隨 pipefail 模擬一起刪除），也不模擬 pipefail。
 # 神諭（test/oracle.py）只在它自己用的 bash 落在下面這個集合時才對帳——詞法模型（bash 5.3 的 `${ cmd; }`、`FL_BUILTINS`／`FL_KEYWORDS`）
@@ -211,8 +211,8 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 291（改動 fixture 請同步改這個數字）" >&2
     fail=1
   fi
-  if [ "${n_rule}" -ne 512 ]; then
-    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 512" >&2
+  if [ "${n_rule}" -ne 514 ]; then
+    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 514" >&2
     fail=1
   fi
   if [ "${fail}" -ne 0 ]; then exit 1; fi
@@ -220,12 +220,12 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: parse-red 是 ${n_parse} 個，預期恰好 160（先前這一類完全沒有下限）" >&2
     exit 1
   fi
-  if [ "${n_msg}" -ne 117 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 117" >&2
+  if [ "${n_msg}" -ne 119 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 119" >&2
     exit 1
   fi
-  if [ "${n_each}" -ne 36 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 36" >&2
+  if [ "${n_each}" -ne 37 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 37" >&2
     exit 1
   fi
   echo "lint-ci-log-filter selftest ok: ${n_pass} 正向通過、${n_rule} 條規則紅、${n_parse} 條解析紅、${n_msg} 張訊息斷言（來源逐一比對相符）、${n_each} 張逐步斷言；${cg}"
@@ -2722,9 +2722,9 @@ def _logical_lines(code_lines):
 #      `|` 與 `|&`（`||` 不算）；(b) 宣告了 `# LOG-FILTER:` 的 step 裡，`trap` 動作字串裡的管線（R44：前一版只認 (a)——`flat_trigger` 看
 #      文字裡的 `|`、`flat_declared` 的 `piped` 只看運算子詞元，「觸發」與「要求」用了兩把尺，`trap 'false | true' EXIT` 因此不要求 pipefail）。
 #      靠管線過濾的 step 恆為有管線。pipefail 的來源只有兩個：shell 是關鍵字 `bash`（或樣板自帶 `-o pipefail`）、run 開頭的 `set` 前綴。
-#   P3（靠管線過濾的 step）：run 文字裡的 `${{ … }}` 只有字面常數與 GH_SAFE_EXPRS 的八個欄位；字面常數在剖析**之前**代換，
-#      與 runner 同序。宣告的 step 只要沒有觸發（沒有寫出來的管線、沒提到 `$GITHUB_ENV`／`$GITHUB_PATH`）就不在此列：非字面的 `${{ … }}` 放行（#33 的 R42 決策 (f)，#81）；
-#      一旦觸發，文法不收非字面運算式，照樣 RULE。
+#   P3（每一個 step，**含宣告了 `# LOG-FILTER:` 的**）：run 文字裡的 `${{ … }}` 只有字面常數與 GH_SAFE_EXPRS 的八個欄位；字面常數在剖析**之前**代換，
+#      與 runner 同序。宣告交代的是「這個 step 的輸出為什麼不過濾」，不是「run 文字可以由 PR 決定」：runner 在 bash 之前代換，宣告 `none — prints no PR text` 的 step 裡一句
+#      `echo "${{ …title }}"` 就把 PR 文字印進 log（#81 的 R4′；R42 決策 (f) 當時沒有納入，宣告而沒有觸發的 step 因此放行）。預設模式不變（只管靠管線過濾的 step）。
 # **已知不涵蓋（照性質寫，不是拼法清單；#33 verify R41 → R42；L6 的 errexit 一句是 R43 第 21 列 → R44）**：
 #   L1 step 呼叫的程式：腳本、直譯器與它們的 `-c`／`-e` 字串（`bash -c "…$X…"`、`python3 -c '…os.environ["GITHUB_"+"ENV"]…'`），
 #      以及這些程式按名字打開的檔案——命令參數給的路徑不是 shell 的重導向，`dd of=/dev/tty`、`tee /proc/"$PPID"/fd/1`（要加雙引號；未加引號的
@@ -3464,9 +3464,11 @@ def flat_trigger(text):
     return "|" in "".join(rest) or FL_GH_RE.search(text) is not None
 
 
-def flat_substitute(text, drop_nonliteral=False):
+def flat_substitute(text, allow_newline=False):
     """runner 運算式先代換（runner 在 bash 之前代換，所以依構造與 runner 同序）：字面常數換成它的值、GH_SAFE 換成 `0`。
-    非字面的運算式：預設拒絕（值看不到，文法無從判斷 bash 看到什麼）；`drop_nonliteral` 時刪掉——只給 `flat_trigger` 的第二種讀法用。"""
+    字面值含換行：預設拒絕；`allow_newline` 時照樣代換——只給 `flat_trigger` 的第二種讀法用（它只找 `|`，結果不進文法）。
+    非字面的運算式一律拒絕（值看不到，文法無從判斷 bash 看到什麼）。這是**第二層**：`flat_step_rules` 的 R4／R4′ 已經先擋下帶它的每一種 step（#81），
+    保留是為了 R4 哪天改動時文法不單獨放行。"""
     out, k = [], 0
     for a, b, inner in runner_exprs(text):
         out.append(text[k:a])
@@ -3476,14 +3478,14 @@ def flat_substitute(text, drop_nonliteral=False):
         elif GH_LITERAL_RE.fullmatch(inner):
             if v.startswith("'"):
                 val = v[1:-1].replace("''", "'")
-                if "\n" in val and not drop_nonliteral:
+                if "\n" in val and not allow_newline:
                     raise FlatReject("字面運算式的值含換行")
                 out.append(val)
             elif v == "null":
                 out.append("")
             else:
                 out.append(v)
-        elif not drop_nonliteral:
+        else:
             raise FlatReject("非字面的 runner 運算式")
         k = b
     out.append(text[k:])
@@ -3491,15 +3493,13 @@ def flat_substitute(text, drop_nonliteral=False):
 
 
 def _fl_declared_trigger(text):
-    """宣告不過濾的 step 的觸發。R4′（連宣告的 step 也擋非字面運算式）不在 R42 的範圍（#33 的 R42 決策紀錄 (f)），所以這裡可能有
-    非字面的運算式：它們的值看不到，觸發改看兩種讀法，任一觸發就要進文法——原文（運算式的字面也算），以及字面代換、非字面刪掉的
-    結果（代換後才相鄰的 `\\` 與 `||` 在 bash 裡是管線）。已知不涵蓋：非字面運算式的**值**本身帶 `|` 或結尾的 `\\`——宣告的 step
-    由作者承諾，其餘規則都信任宣告。"""
-    return flat_trigger(text) or flat_trigger(flat_substitute(text, drop_nonliteral=True))
+    """宣告不過濾的 step 的觸發。看兩種讀法，任一觸發就要進文法——原文（運算式的字面也算），以及字面常數代換之後的結果
+    （代換後才相鄰的 `\\` 與 `||` 在 bash 裡是管線）。走到這裡的 run 文字只剩字面常數與 GH_SAFE_EXPRS：非字面的運算式由 R4′ 先擋（#81）。"""
+    return flat_trigger(text) or flat_trigger(flat_substitute(text, allow_newline=True))
 
 
 def flat_step_rules(where, name, ok, declared, logical, env_names, text, tmpl):
-    """`--strict` 的整條規則鏈（R42；#90 把三條 env 規則併成一條）：R1 → R4 → `env:` 的鍵（`_fl_env_key_denied`）→ 正面文法 → pipefail。
+    """`--strict` 的整條規則鏈（R42；#90 把三條 env 規則併成一條）：R1 → R4（宣告的 step 也管，#81 的 R4′）→ `env:` 的鍵（`_fl_env_key_denied`）→ 正面文法 → pipefail。
     第一條不過的印一行 RULE、回傳 1；全過回傳 0。"""
     if not ok:
         if any(FL_NEUT_NEAR_RE.search(l) for l in logical):
@@ -3509,9 +3509,10 @@ def flat_step_rules(where, name, ok, declared, logical, env_names, text, tmpl):
             print(where + "step '%s' 的 run 區塊既沒有經 neutralise.py，也沒有 `# LOG-FILTER:` 註解說明為何不過濾" % name,
                   file=sys.stderr)
         return 1
-    if not declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):
-        print(where + "step '%s' 靠管線過濾，而 run 裡直接寫了 runner 運算式 `${{ … }}`（純字面常數與 GitHub 產生的編號／SHA 除外）——"
-              "runner 在 bash 解析之前代換，值裡的 PR 文字可以收掉引號與群組；改經 step 的 `env:` 傳進來" % name, file=sys.stderr)
+    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):
+        print(where + "step '%s' %s，而 run 裡直接寫了 runner 運算式 `${{ … }}`（純字面常數與 GitHub 產生的編號／SHA 除外）——"
+              "runner 在 bash 解析之前代換，值裡的 PR 文字可以收掉引號與群組；改經 step 的 `env:` 傳進來"
+              % (name, "宣告了 `# LOG-FILTER:`（宣告不放寬這一條）" if declared else "靠管線過濾"), file=sys.stderr)
         return 1
     triggered = not declared or _fl_declared_trigger(text)
     if not triggered:

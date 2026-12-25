@@ -1,0 +1,17 @@
+# #81（R4′）：原名 `good-r40-ghexpr-declared-step`（EXPECT: pass）——R40 的運算式規則當時只管靠管線過濾的 step。`matrix.*` 是作者寫的值，這一步不外流；
+# 擋下它是 R4′ 的代價，與靠管線過濾的 step 相同（lint 看不出一個運算式的值從哪裡來，`matrix.*` 也能經 `fromJSON(needs.*.outputs…)` 帶進 PR 文字）。
+# 出路：改經 step 的 `env:`（見 `good-i81-declared-step-expression-via-env`）。預設模式照收：`good-r44-default-twin-declared-ghexpr`。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-MSG: 宣告了 `# LOG-FILTER:`（宣告不放寬這一條），而 run 裡直接寫了 runner 運算式
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: declared step with a matrix expression
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo "${{ matrix.os }}"

@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **代價**：規則只看鍵名、不看值，所以靠管線過濾的 step 與觸發了的宣告 step 不能再寫 `env: PYTHONPATH: src`、
   `PYTHONUNBUFFERED: "1"`、`GITHUB_TOKEN`（改用 `GH_TOKEN`）、`NODE_ENV`、`LC_ALL`；只給一個命令用時，在群組裡寫 `env NAME=值 命令 …`。
   預設模式不變。
+- **`lint-ci-log-filter.sh --strict`：宣告了 `# LOG-FILTER:` 的 step 也擋 run 裡非字面的 `${{ … }}`（#81，R42 裁判報告的 R4′）**。
+  前一版信任宣告：寫著「prints no PR text」的 step 裡一句 `echo "${{ github.event.pull_request.title }}"` 會把 PR 標題直接印進 log，
+  而 lint 放行。現在兩種 step 用同一條規則：只收字面常數與 GitHub 產生的編號／SHA，其餘改經 step 的 `env:` 傳進來。
+  **代價**：`${{ matrix.os }}` 這類作者自己寫的值在宣告的 step 裡也要改經 `env:`。預設模式不變。
 
 ## [2.25.0] - 2026-10-08
 
