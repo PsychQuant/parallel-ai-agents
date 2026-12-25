@@ -3268,6 +3268,11 @@ test('#73 T8b 失敗回報看本文的形狀，不只看標題：沒有 file 的
   // 標題像失敗回報、本文帶結果行 → 就算席次給了別的嚴重度或 file 也保護（中間沒有分隔字元的 CrossModel 也算）
   const { f } = await codexFindingTitled({ severity: 'LOW', title: 'CrossModel pass incomplete: HTTP 401', file: 'a.js', body }, (x) => /^CrossModel/.test(x.title))
   assert.ok(!f.body.includes('sekrit73') && fencedPart(f.body), `body 沒被保護：${f.body}`)
+  // 席次漏寫 (exit code N) 時，還有 codex-call 自己的 stderr 前綴可認；前綴從 codex-call 的原始碼取，不寫死
+  const prefix = /func log\(_ msg: String\) \{\s*FileHandle\.standardError\.write\(Data\("([^\\"]+)\\\(msg\)/.exec(readFileSync(join(__dirname, '..', 'bin', 'codex-call'), 'utf8'))
+  assert.ok(prefix, '找不到 codex-call 的 log()')
+  const { f: g } = await codexFindingTitled({ severity: 'INFO', title: 'Codex leg failed', file: null, body: `${prefix[1]}worker.log tail:\nreading /Users/localuser01/.codex/auth.json with password=sekrit73` }, (x) => x.title === 'Codex leg failed')
+  assert.ok(!g.body.includes('sekrit73') && !g.body.includes('localuser01') && fencedPart(g.body), `只有 codex-call stderr 的 body 沒被保護：${g.body}`)
 })
 
 test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或在本文引用一行 exit code：本文逐字保留，不截斷、不遮罩', async () => {

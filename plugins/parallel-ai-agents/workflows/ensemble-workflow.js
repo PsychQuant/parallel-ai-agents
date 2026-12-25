@@ -2296,7 +2296,7 @@ for (const l of activeLenses) {
 // key/value masking would garble review prose that merely talks about tokens or passwords.
 const CODEX_LEG_FAILED_TITLE = 'cross-model pass incomplete'
 const CODEX_LEG_TITLE_RE = /cross ?model (?:pass (?:incomplete|failed)|coverage partial)/
-const CODEX_LEG_OUTPUT_RE = /\(exit code -?\d+\)[ \t]*$|^(?:(?:FAILED|TIMEOUT)(?: |$)|codex-call: |PAI-BUNDLE-TRUNCATED:)/m
+const CODEX_LEG_OUTPUT_RE = /\(exit code -?\d+\)[ \t]*$|^(?:(?:FAILED|TIMEOUT)(?: |$)|\[codex-call\] |PAI-BUNDLE-TRUNCATED:)/m
 // The canonical title, with any case / whitespace / hyphenation, optionally followed by ONE
 // parenthesised or bracketed qualifier and closing punctuation — "Cross-model pass incomplete (HTTP
 // 429)." counts. Anything else after the phrase does NOT (#27 verify r2): "Cross-model pass incomplete
