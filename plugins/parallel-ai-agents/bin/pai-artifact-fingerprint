@@ -7,9 +7,14 @@
 #
 # 用法：pai-artifact-fingerprint [--exclude PATH]... [--] INPUT...
 #
-# 輸出：成功時 stdout 一行 64 碼 hex，exit 0。任何失敗都是 stdout 沒有東西、stderr 一行原因、
-# exit 非零（1 輸入有問題；2 用法錯）。沒有「什麼都沒算到」的常數：不存在的路徑、空字串、讀不了的檔、
-# 列不出任何項目的目錄都算失敗。
+# 輸出：成功時 stdout 一行 64 碼 hex，exit 0。任何失敗都是 stdout 沒有東西、stderr 一行原因、exit 非零：
+#   1 無法雜湊（讀不了的檔、列不出任何項目的目錄、不是檔案也不是目錄、git 失敗、--exclude 拿掉了輸入）；
+#   2 用法錯；
+#   3 某個 INPUT 不存在（含空字串，多半是打錯或沒設定的變數）。先檢查完所有 INPUT 才開始雜湊，所以
+#     有任何一個不存在就一定是 3。呼叫端對 3 停下來告訴使用者，只對其他失敗改用 checkpoint: false
+#     （references/checkpoint-protocol.md 的「artifact 指紋」）。
+# 失敗不輸出常數：上面每一種都不印雜湊。0 byte 的檔照常雜湊（r10），它的指紋只由權限位元決定，所以權限
+# 相同的空檔指紋相同；呼叫端改檔之後指紋會變，空檔不會讓兩個不同的版本看起來一樣。
 #
 # 雜湊的內容：
 #   * 多個 INPUT 合成一個雜湊，順序照給的。INPUT 自己的路徑不算（diff 重建到新的暫存檔，內容與權限相同就相同）。
@@ -48,6 +53,10 @@ class Refused(Exception):
 
 
 class UsageError(Exception):
+    pass
+
+
+class Missing(Exception):
     pass
 
 
@@ -206,8 +215,10 @@ def parse(argv):
             inputs.append(a)
     if not inputs:
         raise UsageError("no INPUT given")
-    if "" in inputs or "" in excludes:
-        raise Refused("empty path argument (an unset variable?)")
+    if "" in inputs:
+        raise Missing("empty INPUT argument (an unset variable?)")
+    if "" in excludes:
+        raise Refused("empty --exclude argument (an unset variable?)")
     return [os.fsencode(p) for p in inputs], [os.fsencode(p) for p in excludes]
 
 
@@ -218,6 +229,11 @@ def main(argv):
     def excluded(p):
         return any(p == e or p.startswith(e.rstrip(b"/") + b"/") for e in dropped)
 
+    for path in inputs:
+        try:
+            os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            raise Missing("input does not exist: " + show(path))
     h = hashlib.sha256(b"pai-artifact-fingerprint v1\0")
     for path in inputs:
         hash_input(h, path, excluded)
@@ -230,6 +246,9 @@ if __name__ == "__main__":
     except UsageError as e:
         sys.stderr.write("pai-artifact-fingerprint: %s\n%s\n" % (e, USAGE))
         sys.exit(2)
+    except Missing as e:
+        sys.stderr.write("pai-artifact-fingerprint: %s\n" % (e,))
+        sys.exit(3)
     except Exception as e:
         sys.stderr.write("pai-artifact-fingerprint: %s\n" % (e,))
         sys.exit(1)
