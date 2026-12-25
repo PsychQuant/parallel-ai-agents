@@ -2778,6 +2778,188 @@ class ValidateTest(unittest.TestCase):
             self.assertTrue(any(l.startswith(fact) for l in lines), "執行環境的指紋要有一行以 %s 開頭" % fact)
         self.assertIn(" proc=", next(l for l in lines if l.startswith("platform=")))
 
+    def test_mutation_cache_stores_a_readable_fingerprint_and_load_cache_validates_it(self):
+        """#91 建議 1：快取檔只存雜湊，環境指紋變了之後沒有東西可以比（一次重開機之後連驗證過的快取也只命中 0／6，變的是哪一項沒有釘出來）。
+        存檔時另記一份人看得懂的指紋：`sha256`（指紋全文的雜湊）與 `items`（逐行，本機路徑遮掉）。三件事要成立：
+        (1) 鍵的算法與意義沒有變——鍵仍是 `target_key` 的那個雜湊，`version` 仍是 1，`load_cache(path)` 仍只回結果；
+        (2) `load_cache` 逐項檢查這個欄位，形狀不對就當成沒有記，結果照樣讀進來（快取檔進了版控、欄位又會被印出來）；
+        (3) 沒有這個欄位的檔（提交在 repo 裡的那一份就是）照樣讀得進來。"""
+        import hashlib
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        self.assertEqual(M.target_key("lint", pathlib.Path("x.sh"), "src", "digest", "tools"),
+                         hashlib.sha256("lint\0src\0digest\0tools".encode("utf-8")).hexdigest(), "鍵的算法不得改變：既有快取的鍵要維持原來的意義")
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td); (td / "t.py").write_text("x = 1\n")
+            M, run, cache = self._mutation_harness(td, [("靶一", "x = 1", "x = 'MUT'")], 'grep -q MUT "%s" && exit 1\nexit 0\n' % (td / "t.py"))
+            rc, out = run(); self.assertEqual(rc, 0, out)
+            doc = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(sorted(doc), ["fingerprint", "results", "version"]); self.assertEqual(doc["version"], 1)
+            tools = M.tool_versions()
+            key = M.target_key("validate", td / "t.py", "x = 'MUT'\n", M.inputs_digest([(td, ["chk.sh"])], exclude={cache.resolve()}), tools)
+            self.assertEqual(list(doc["results"]), [key], "結果的鍵仍然只由 target_key 決定，與指紋欄位無關")
+            fp = doc["fingerprint"]
+            self.assertEqual(fp["sha256"], hashlib.sha256(tools.encode("utf-8", "surrogatepass")).hexdigest())
+            self.assertEqual(fp["items"], [M._mask_local_paths(l) for l in tools.split("\n")], "逐行記下，本機路徑遮掉（這個環境的指紋沒有不可列印的字元）")
+            self.assertTrue(any(l.startswith("bash ") and ": " in l for l in fp["items"]) and any(l.startswith("python3=") for l in fp["items"]), fp["items"])
+            self.assertEqual(M.load_cache(cache), doc["results"], "`load_cache(path)` 的回傳不變：只有結果")
+            self.assertEqual(M.load_cache(cache, with_fingerprint=True), (doc["results"], fp, None))
+            good = {"sha256": "a" * 64, "items": ["bash /bin/bash: GNU bash, version 5", "TMPDIR="]}
+            res = {"k": ["killed", ""]}
+            c = td / "c.json"
+
+            def load(fingerprint, **top):
+                c.write_text(json.dumps(dict({"version": 1, "results": res, "fingerprint": fingerprint}, **top), ensure_ascii=False), encoding="utf-8")
+                return M.load_cache(c, with_fingerprint=True)
+            self.assertEqual(load(good), (res, good, None))
+            for what, bad in (("不是物件", ["x"]), ("少一個鍵", {"sha256": "a" * 64}), ("多一個鍵", dict(good, extra=1)),
+                              ("sha256 不是十六進位", dict(good, sha256="z" * 64)), ("sha256 長度不對", dict(good, sha256="a" * 63)), ("sha256 不是字串", dict(good, sha256=7)),
+                              ("items 不是清單", dict(good, items="bash")), ("items 是空的", dict(good, items=[])), ("items 太多行", dict(good, items=["x"] * (M.FP_MAX_ITEMS + 1))),
+                              ("有一行不是字串", dict(good, items=["ok", 3])), ("有一行太長", dict(good, items=["x" * (M.FP_MAX_LEN + 1)])),
+                              ("有一行帶終端機控制序列", dict(good, items=["TMPDIR=\x1b[2J"])), ("有一行帶換行", dict(good, items=["a\n::error::b"])),
+                              ("有一行帶雙向控制字元", dict(good, items=["a‮b"]))):
+                got = load(bad)
+                self.assertEqual(got[:2], (res, None), "%s：指紋當成沒有記，結果照樣讀進來" % what)
+                self.assertTrue(got[2], "%s：要說出不合規格的原因" % what)
+            c.write_text(json.dumps({"version": 1, "results": res})); self.assertEqual(M.load_cache(c, with_fingerprint=True), (res, None, None), "沒有指紋欄位的舊檔")
+            for junk in ("[]", '"x"', '{"version": 1, "results": []}', "not json"):
+                c.write_text(junk); self.assertEqual(M.load_cache(c, with_fingerprint=True), ({}, None, None), "壞掉的檔不丟例外：%r" % junk)
+        # 提交在 repo 裡的那一份：讀得進來、指紋欄位（有的話）合規格。現在這一份是 #91 之前量的，沒有指紋；下一次量測寫入後就有。
+        res, fp, problem = M.load_cache(M.CACHE, with_fingerprint=True)
+        self.assertTrue(res, "提交的快取檔讀不到任何結果"); self.assertIsNone(problem, "提交的快取檔的指紋欄位不合規格：%s" % problem)
+
+    def test_mutation_cache_fingerprint_record_masks_local_paths_and_is_always_writable(self):
+        """#91：記下來的指紋進公開的 repo，不得帶每個使用者不同的路徑（`test_committed_mutation_cache_has_no_per_user_paths` 擋的那兩種）；
+        環境變數的值可以含控制字元或解不開的位元組（代理字元）——寫檔不得失敗（那是整輪量測的最後一步），讀回來也要過 `load_cache` 的檢查。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        keep = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = "/x/some-user"
+            tools = "\n".join(["3.99 (main)", "python3=/x/some-user/.pyenv/shims/python3 Python 3.99", "TMPDIR=/var/folders/ab/cdefgh_123/T/",
+                               "ORACLE_LINT=/a\tb\x1b[31m\udcff", "TEMP=" + "y" * 1000])
+            rec = M.fingerprint_record(tools)
+        finally:
+            if keep is None: os.environ.pop("HOME", None)
+            else: os.environ["HOME"] = keep
+        self.assertEqual(rec["items"][:4], ["3.99 (main)", "python3=~/.pyenv/shims/python3 Python 3.99", "TMPDIR=<TMPDIR>/", "ORACLE_LINT=/a\\tb\\x1b[31m\\udcff"])
+        self.assertEqual(len(rec["items"][4]), M.FP_MAX_LEN); self.assertTrue(rec["items"][4].endswith("…（截斷）"))
+        self.assertIsNone(M._fingerprint_problem(rec))
+        many = M.fingerprint_record("\n".join("V%d=1" % i for i in range(M.FP_MAX_ITEMS + 5)))
+        self.assertEqual(len(many["items"]), M.FP_MAX_ITEMS); self.assertEqual(many["items"][-1], "…（另有 6 項沒有記）"); self.assertIsNone(M._fingerprint_problem(many))
+        with tempfile.TemporaryDirectory() as td:
+            c = pathlib.Path(td) / "c.json"
+            M.save_cache(c, {"k": ["killed", ""]}, rec)
+            self.assertEqual(M.load_cache(c, with_fingerprint=True), ({"k": ["killed", ""]}, rec, None), "自己寫的指紋，自己的檢查要收")
+            M.save_cache(c, {"k": ["killed", ""]})
+            self.assertEqual(json.loads(c.read_text()), {"version": 1, "results": {"k": ["killed", ""]}}, "沒給指紋時檔案的形狀與以前相同")
+
+    def test_mutation_cache_fingerprint_diff_names_the_items(self):
+        """#91：兩份指紋差在哪幾項——同一項排在一起（bash 以路徑為身分、`名稱=值` 以名稱為身分），只在一邊出現的項目也列出來；
+        遮掉本機路徑之後逐行相同、雜湊卻不同時，要說差異在被遮掉的部分，並列出被遮過的行。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        a = ["3.13.5 (main)", "bash /opt/homebrew/bin/bash: GNU bash，版本 5.3.15(1)-release (aarch64-apple-darwin25.4.0)", "bash /bin/bash: GNU bash, version 3.2.57(1)-release (arm64-apple-darwin25)",
+             "bash /opt/homebrew/bin/bash: GNU bash，版本 5.3.15(1)-release (aarch64-apple-darwin25.4.0)", "python3=/usr/local/bin/python3 Python 3.13.5", "yaml 6.0.2", "sandbox-exec=usable", "ORACLE_OLD=1", "TMPDIR=<TMPDIR>/"]
+        en = "bash /opt/homebrew/bin/bash: GNU bash, version 5.3.15(1)-release (aarch64-apple-darwin25.4.0)"
+        b = ["3.13.6 (main)", en, a[2], en, a[4], "no-yaml", a[6], "ORACLE_NEW=1", "TMPDIR="]
+        self.assertEqual(M.fingerprint_diff(a, a), [])
+        self.assertEqual(M.fingerprint_diff(a, b), [
+            ("python（跑本工具的那一支）", ["3.13.5 (main)"], ["3.13.6 (main)"]),
+            ("bash /opt/homebrew/bin/bash", [a[1], a[1]], [en, en]),          # #118 的那一次：候選清單裡的與 PATH 上的是同一支，兩行
+            ("yaml", ["yaml 6.0.2"], ["no-yaml"]),
+            ("ORACLE_NEW", [], ["ORACLE_NEW=1"]),
+            ("TMPDIR", ["TMPDIR=<TMPDIR>/"], ["TMPDIR="]),
+            ("ORACLE_OLD", ["ORACLE_OLD=1"], []),
+        ])
+        rec = lambda items, sha: {"sha256": sha * 64, "items": items}
+        state, lines = M.fingerprint_report(rec(a, "a"), None, rec(b, "b"), "\n".join(b), True)
+        self.assertEqual(state, "differs"); text = "\n".join(lines)
+        self.assertIn("差在 6 項", lines[0])
+        self.assertIn("  - 快取檔：" + a[1] + "\n  - 快取檔：" + a[1] + "\n    現在　：" + en + "\n    現在　：" + en, text)
+        self.assertIn("  - 快取檔：（沒有這一項）\n    現在　：ORACLE_NEW=1", text); self.assertIn("  - 快取檔：ORACLE_OLD=1\n    現在　：（沒有這一項）", text)
+        self.assertEqual(M.fingerprint_report(rec(a, "a"), None, rec(a, "a"), "\n".join(a), True)[0], "same")
+        self.assertEqual(M.fingerprint_report(None, None, rec(a, "a"), "\n".join(a), True)[0], "missing")
+        self.assertEqual(M.fingerprint_report(None, None, rec(a, "a"), "\n".join(a), False), ("none", []), "快取檔是空的或不存在：沒有東西可比，不印")
+        state, lines = M.fingerprint_report(None, "形狀不對", rec(a, "a"), "\n".join(a), True)
+        self.assertEqual(state, "invalid"); self.assertIn("形狀不對", lines[0])
+        # 差異整個落在被遮掉的部分：兩個人的家目錄不同，遮過之後都是 `~`
+        keep = os.environ.get("HOME")
+        try:
+            os.environ["HOME"] = "/x/alice"; t1 = "3.99\npython3=/x/alice/bin/python3 Python 3.99"; r1 = M.fingerprint_record(t1)
+            os.environ["HOME"] = "/x/bob"; t2 = "3.99\npython3=/x/bob/bin/python3 Python 3.99"; r2 = M.fingerprint_record(t2)
+            state, lines = M.fingerprint_report(r1, None, r2, t2, True)
+        finally:
+            if keep is None: os.environ.pop("HOME", None)
+            else: os.environ["HOME"] = keep
+        self.assertEqual(r1["items"], r2["items"]); self.assertNotEqual(r1["sha256"], r2["sha256"])
+        self.assertEqual(state, "differs"); self.assertIn("逐行比對看不出", lines[0])
+        self.assertIn("    python3=~/bin/python3 Python 3.99", lines, "被遮過的行要列出來，那是差異可能在的地方")
+
+    def test_mutation_cache_run_says_which_fingerprint_item_changed(self):
+        """#91、#118：環境指紋變了，整個快取都對不上，輸出只有「沿用 0 靶、重跑 N 靶」，看不出原因。現在一輪開頭（前置檢查之前）就印出快取檔記的與現在的
+        差在哪一項，收尾在摘要旁邊再印一次；指紋相同時說相同；快取檔沒有記指紋（#91 之前寫的檔）時說沒有記，照樣沿用、不失敗、不為了補欄位改寫檔案。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td); (td / "t.py").write_text("x = 1\n")
+            M, run, cache = self._mutation_harness(td, [("靶一", "x = 1", "x = 'MUT'")], 'grep -q MUT "%s" && exit 1\nexit 0\n' % (td / "t.py"))
+            keep = os.environ.get("ORACLE_LINT")
+            try:
+                os.environ["ORACLE_LINT"] = "/a/lint.sh"
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertNotIn("環境指紋", out, "快取檔還不存在：沒有東西可比，不印")
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("沿用 1 靶", out); self.assertIn("快取檔記的環境指紋與現在的環境相同", out)
+                os.environ["ORACLE_LINT"] = "/b/lint.sh"
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("沿用 0 靶、重跑 1 靶", out)
+                block = "差在 1 項（鍵裡含指紋全文，所以快取檔裡的每一筆都對不上）：\n  - 快取檔：ORACLE_LINT=/a/lint.sh\n    現在　：ORACLE_LINT=/b/lint.sh\n"
+                self.assertEqual(out.count(block), 2, "差異要印兩次：開頭與收尾（輸出：%s）" % out)
+                self.assertLess(out.index(block), out.index("前置："), "第一次要在前置檢查之前——鍵全部對不上時，後面是分鐘量級的前置檢查與整輪重跑")
+                self.assertGreater(out.rindex(block), out.index("快取：沿用 0 靶"), "第二次在摘要之後")
+                self.assertEqual(json.loads(cache.read_text())["fingerprint"]["items"].count("ORACLE_LINT=/b/lint.sh"), 1, "重跑之後記的是這一輪的指紋")
+                # #91 之前寫的檔：沒有指紋欄位
+                doc = json.loads(cache.read_text()); del doc["fingerprint"]
+                legacy = json.dumps(doc, ensure_ascii=False, indent=0, sort_keys=True) + "\n"; cache.write_text(legacy, encoding="utf-8")
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("快取檔沒有記環境指紋", out); self.assertIn("沿用 1 靶、重跑 0 靶", out, "沒有指紋欄位不影響沿用：沿用只看鍵")
+                self.assertEqual(cache.read_text(encoding="utf-8"), legacy, "全部沿用的一輪不寫快取檔——不為了補指紋欄位改寫它")
+                os.environ["ORACLE_LINT"] = "/c/lint.sh"
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertEqual(out.count("快取檔沒有記環境指紋"), 2); self.assertIn("沿用 0 靶、重跑 1 靶", out)
+                self.assertIn("ORACLE_LINT=/c/lint.sh", json.loads(cache.read_text())["fingerprint"]["items"], "有寫入的一輪把指紋記下")
+                # 指紋欄位被改壞：說出來，結果照樣沿用
+                doc = json.loads(cache.read_text()); doc["fingerprint"]["items"].append("x\x1b[2J"); cache.write_text(json.dumps(doc), encoding="utf-8")
+                rc, out = run(); self.assertEqual(rc, 0, out)
+                self.assertIn("環境指紋欄位不合規格", out); self.assertIn("沿用 1 靶", out); self.assertNotIn("\x1b", out, "不合規格的內容不得印出來")
+            finally:
+                if keep is None: os.environ.pop("ORACLE_LINT", None)
+                else: os.environ["ORACLE_LINT"] = keep
+
+    def test_mutation_explain_cache_only_computes_keys(self):
+        """#91（做法出自 #118 的收尾）：要知道「會不會沿用」，以前只能實際跑——先等每個守備單位的基準驗證，鍵對不上時工具接著整輪重跑。
+        `--explain-cache` 只算鍵：印現在的環境指紋、它與快取檔記的差在哪一項、每個守備單位有幾個靶的鍵在快取檔裡；
+        不跑前置檢查、不跑任何靶、不寫快取檔（連不存在的快取檔也不建）。"""
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td); (td / "t.py").write_text("x = 1\ny = 2\n"); log = td / "calls.log"; log.write_text("")
+            M, run, cache = self._mutation_harness(td, [("靶一", "x = 1", "x = 'MUT'"), ("靶二", "y = 2", "y = 'MUT'")],
+                                                   'echo run >> "%s"\ngrep -q MUT "%s" && exit 1\nexit 0\n' % (log, td / "t.py"))
+            keep = os.environ.get("ORACLE_LINT")
+            try:
+                os.environ["ORACLE_LINT"] = "/a/lint.sh"
+                rc, out = run("--explain-cache"); self.assertEqual(rc, 0, out)
+                self.assertFalse(cache.exists(), "--explain-cache 不建快取檔"); self.assertEqual(log.read_text(), "", "--explain-cache 不跑任何驗證指令")
+                self.assertRegex(out, r"validate\s+2 / 0\n"); self.assertIn("  ORACLE_LINT=/a/lint.sh\n", out, "要印出現在的指紋全文")
+                run("--only", "0"); n = len(log.read_text().split()); before = cache.read_bytes()
+                rc, out = run("--explain-cache"); self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r"validate\s+2 / 1\n"); self.assertRegex(out, r"合計\s+2 / 1\n"); self.assertIn("與現在的環境相同", out)
+                self.assertNotIn("前置：", out); self.assertNotIn("殺掉", out)
+                rc, out = run("--explain-cache", "--only", "1"); self.assertRegex(out, r"validate\s+1 / 0\n", "--only 給了就只算那些靶")
+                os.environ["ORACLE_LINT"] = "/b/lint.sh"
+                rc, out = run("--explain-cache"); self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r"validate\s+2 / 0\n")
+                self.assertIn("  - 快取檔：ORACLE_LINT=/a/lint.sh\n    現在　：ORACLE_LINT=/b/lint.sh\n", out)
+                self.assertEqual(len(log.read_text().split()), n, "--explain-cache 不跑前置檢查、不跑靶"); self.assertEqual(cache.read_bytes(), before, "--explain-cache 不寫快取檔")
+            finally:
+                if keep is None: os.environ.pop("ORACLE_LINT", None)
+                else: os.environ["ORACLE_LINT"] = keep
+
     def test_sandbox_exec_state_distinguishes_five_states(self):
         """R62 Codex 預審 LOW：`_sandbox_exec_state` 的五個狀態各有直接的單元測試（前一版只驗『指紋裡有一行以 `sandbox-exec=` 開頭』，狀態對不對沒人看）。
         用假的 `sandbox-exec`（一支 shell 腳本）：不存在→`absent`；跑得起來（rc=0）→`usable`；跑了但失敗（rc≠0）→`unusable`；跑得比逾時久→`timeout`；存在但不可執行（`OSError`）→`error`。

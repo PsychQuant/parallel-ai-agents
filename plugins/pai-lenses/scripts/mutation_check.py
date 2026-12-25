@@ -21,6 +21,7 @@
 
     python3 scripts/mutation_check.py                  # 完整量測（慢）
     python3 scripts/mutation_check.py --check-targets  # 只驗靶還對得上（秒級，CI 會跑）
+    python3 scripts/mutation_check.py --explain-cache  # 只算鍵（秒級）：印環境指紋、它與快取檔記的差在哪一項、每個守備單位會沿用幾個；不跑前置檢查、不跑靶、不寫快取
 
 **手動跑，不進 CI**（一輪 = 靶數 × 全套測試；比照 `ensemble-eval` 的定位）。
 **最近一輪的實測數字只寫在一個地方**：`scripts/test_validate.py` 檔頭。這裡與 `test/run.sh` 先前各抄了一份、
@@ -273,20 +274,120 @@ def target_key(suite, path, mutated, digest, tools):
         "utf-8", "surrogatepass")).hexdigest()
 
 
-def load_cache(path):
+# ── 快取檔裡人看得懂的環境指紋（#91 建議 1）────────────────────────────────────────────
+# 鍵是純 sha256，鍵對不上時快取檔裡沒有東西可以比：環境指紋曾在一次重開機之後變了，變的是哪一項沒有釘出來；#118 的語系那一次是另寫一支只算鍵的腳本才看出來的。
+# 所以快取檔另記一份 `fingerprint`：`sha256`（指紋全文的雜湊）與 `items`（指紋逐行，本機路徑遮掉）。
+# **它只給人看，不參與沿用的判斷**——沿用與否仍然只看鍵（鍵裡的是指紋全文），既有鍵的算法與意義都沒有變，`version` 仍是 1，沒有這個欄位的舊檔照樣讀得進來。
+# 這個欄位和整個快取檔一樣沒有來源驗證（#91 的建議 2、3 沒有做）：有人改了它，只會讓下面印的差異不實，不會讓任何靶被沿用。
+FP_MAX_ITEMS = 64      # 現在的指紋約二十行；超過上限的部分不記，只記有幾項沒記
+FP_MAX_LEN = 400       # 單行上限（很長的 `TMPDIR`、`ORACLE_LINT`）；超過的截斷
+_FP_SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _fp_item(line):
+    """指紋的一行寫進快取檔的樣子：本機路徑遮掉（`_mask_local_paths`——快取檔進公開的 repo，`test_validate.py` 會擋含家目錄的快取檔）；
+    不可列印的字元（控制字元、雙向控制、環境變數裡解不開的位元組留下的代理字元）改成跳脫寫法，讀回來印到終端機時不會被當成控制序列，存檔時也不會編碼失敗；過長的截斷。"""
+    t = "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in _mask_local_paths(line))
+    tail = "…（截斷）"
+    return t if len(t) <= FP_MAX_LEN else t[:FP_MAX_LEN - len(tail)] + tail
+
+
+def fingerprint_record(tools):
+    """`tool_versions()` 的全文 → 寫進快取檔的那一份。`sha256` 是全文（未遮）的雜湊：遮掉之後兩份看起來相同、其實不同時，靠它看得出來。"""
+    items = [_fp_item(l) for l in tools.split("\n")]
+    if len(items) > FP_MAX_ITEMS:
+        items = items[:FP_MAX_ITEMS - 1] + ["…（另有 %d 項沒有記）" % (len(items) - FP_MAX_ITEMS + 1)]
+    return {"sha256": hashlib.sha256(tools.encode("utf-8", "surrogatepass")).hexdigest(), "items": items}
+
+
+def _fingerprint_problem(fp):
+    """快取檔的 `fingerprint` 欄位合不合規格；合就回 None，不合回原因。快取檔進了版控、任何人都能改，這個欄位又會被印出來，所以形狀逐項檢查。"""
+    if not isinstance(fp, dict) or set(fp) != {"sha256", "items"}:
+        return "要是只有 `sha256` 與 `items` 兩個鍵的物件"
+    if not isinstance(fp["sha256"], str) or not _FP_SHA_RE.fullmatch(fp["sha256"]):
+        return "`sha256` 要是 64 位小寫十六進位"
+    items = fp["items"]
+    if not isinstance(items, list) or not 1 <= len(items) <= FP_MAX_ITEMS:
+        return "`items` 要是 1 到 %d 行的清單" % FP_MAX_ITEMS
+    if not all(isinstance(x, str) and len(x) <= FP_MAX_LEN and x.isprintable() for x in items):
+        return "`items` 的每一行要是 %d 字以內、不含控制字元的字串" % FP_MAX_LEN
+    return None
+
+
+def load_cache(path, with_fingerprint=False):
+    """讀快取檔。預設只回結果（`{鍵: [結果, 說明]}`）；`with_fingerprint=True` 另回存的環境指紋與它的問題：`(結果, 指紋或 None, 問題或 None)`。
+    指紋欄位不存在時指紋與問題都是 None（#91 之前寫的檔）；形狀不對時指紋是 None、問題是原因——兩種情形結果都照樣讀進來，指紋不參與沿用。"""
+    res, fp, problem = {}, None, None
     try:
         d = json.loads(path.read_text(encoding="utf-8"))
-        res = d.get("results", {}) if d.get("version") == 1 else {}
-        # 只收兩種結果（#33 verify R39 第 17 列）：快取檔進了版控，任何人都能寫進一筆；「靶壞」本來就不快取。
-        return {k: v for k, v in res.items()
-                if isinstance(v, list) and len(v) == 2 and v[0] in ("killed", "survived") and isinstance(v[1], str)}
-    except (OSError, ValueError):
-        return {}
+        if d.get("version") == 1:
+            # 只收兩種結果（#33 verify R39 第 17 列）：快取檔進了版控，任何人都能寫進一筆；「靶壞」本來就不快取。
+            res = {k: v for k, v in d.get("results", {}).items()
+                   if isinstance(v, list) and len(v) == 2 and v[0] in ("killed", "survived") and isinstance(v[1], str)}
+            if "fingerprint" in d:
+                problem = _fingerprint_problem(d["fingerprint"])
+                fp = None if problem else d["fingerprint"]
+    except (OSError, ValueError, AttributeError):   # AttributeError：最外層不是物件（`[]`、字串），或 `results` 不是物件
+        res, fp, problem = {}, None, None
+    return (res, fp, problem) if with_fingerprint else res
 
 
-def save_cache(path, results):
-    path.write_text(json.dumps({"version": 1, "results": results}, ensure_ascii=False, indent=0, sort_keys=True) + "\n",
-                    encoding="utf-8")
+def save_cache(path, results, fingerprint=None):
+    """`fingerprint`：這一輪的 `fingerprint_record()`。存檔時只留現行鍵（`main()`），所以檔裡的每一筆都是在這份指紋下的鍵，一個檔記一份就夠。"""
+    doc = {"version": 1, "results": results}
+    if fingerprint is not None:
+        doc["fingerprint"] = fingerprint
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=0, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _fp_label(line):
+    """指紋的一行屬於哪一項——只用來把「快取檔的」與「現在的」同一項排在一起比。`bash <路徑>: <版本>` 取到冒號前（路徑也是這一項的身分）；`名稱=值` 取名稱；
+    PyYAML 那一行是 `yaml <版本>` 或 `no-yaml`；其餘（開頭那一行：跑本工具的 python 的 `sys.version`，舊版 python 會佔兩行）歸成同一項。"""
+    if line.startswith("bash ") and ": " in line:
+        return line.split(": ", 1)[0]
+    m = re.match(r"[A-Za-z0-9_-]+(?==)", line)
+    if m:
+        return m.group(0)
+    if line.startswith("yaml ") or line == "no-yaml":
+        return "yaml"
+    return "python（跑本工具的那一支）"
+
+
+def fingerprint_diff(stored_items, current_items):
+    """兩份指紋（都是遮過的逐行清單）差在哪幾項：`[(項目, 快取檔的那幾行, 現在的那幾行)]`，照現在的順序，只在快取檔出現的項目排最後。
+    同一項可以有不只一行（PATH 上的 bash 與候選清單裡的某一支是同一個檔時，同一行出現兩次），所以每一項比的是行的清單。"""
+    def group(items):
+        g = {}
+        for line in items:
+            g.setdefault(_fp_label(line), []).append(line)
+        return g
+    a, b = group(stored_items), group(current_items)
+    return [(k, a.get(k, []), b.get(k, [])) for k in list(b) + [k for k in a if k not in b] if a.get(k, []) != b.get(k, [])]
+
+
+def fingerprint_report(stored, problem, current, tools, has_entries):
+    """快取檔記的環境指紋與現在的比對結果，給人看的幾行字（`main()` 在前置檢查之前印一次、差異在收尾再印一次）。
+    回 `(狀態, 行)`；狀態：`none`（快取檔沒有東西可比）、`missing`（沒有記指紋）、`invalid`（欄位不合規格）、`same`、`differs`。"""
+    if problem:
+        return "invalid", ["快取檔的環境指紋欄位不合規格（%s），當成沒有記：鍵對不上時看不出是哪一項環境變了。沿用與否只看鍵，不受影響；這一輪有寫入快取時會重新記下。" % problem]
+    if stored is None:
+        if not has_entries:
+            return "none", []
+        return "missing", ["快取檔沒有記環境指紋（這個欄位是 #91 加的，在那之前寫的檔沒有）：鍵對不上時看不出是哪一項環境變了。沿用與否只看鍵，不受影響；這一輪有寫入快取時會記下。"]
+    if stored["sha256"] == current["sha256"]:
+        return "same", ["快取檔記的環境指紋與現在的環境相同（%d 行）。" % len(current["items"])]
+    diff = fingerprint_diff(stored["items"], current["items"])
+    if not diff:
+        masked = [_fp_item(l) for l in tools.split("\n") if _fp_item(l) != l]
+        return "differs", (["快取檔記的環境指紋與現在的環境不同，但逐行比對看不出差在哪一項：記下來的每一行都遮過本機路徑（家目錄記成 `~`、暫存目錄記成 `<TMPDIR>`），差異在被遮掉或截斷的部分裡。"]
+                           + (["  現在的指紋裡被遮過或改寫過的行："] + ["    " + l for l in masked] if masked else ["  現在的指紋沒有任何一行被遮過——快取檔的指紋欄位可能不是和它的條目一起寫入的。"]))
+    lines = ["快取檔記的環境指紋與現在的環境不同，差在 %d 項（鍵裡含指紋全文，所以快取檔裡的每一筆都對不上）：" % len(diff)]
+    for _label, a, b in diff:
+        for l in a or ["（沒有這一項）"]:
+            lines.append("  - 快取檔：" + l)
+        for l in b or ["（沒有這一項）"]:
+            lines.append("    現在　：" + l)
+    return "differs", lines
 
 
 # (名稱, 要替換的字串, 替換成什麼)。每個 old 必須在 validate.py 中**恰好出現一次**。
@@ -2479,6 +2580,8 @@ def main():
                     help="平行跑 N 個 worker（R39）：各自在一份 repo 副本（不含 .git）裡改寫與驗證，本樹不被改動")
     ap.add_argument("--cache", metavar="PATH", help="結果快取檔（預設 scripts/mutation-cache.json）")
     ap.add_argument("--no-cache", action="store_true", help="不讀快取、全部重跑（結果仍寫回）——發版前的量測用這個")
+    ap.add_argument("--explain-cache", action="store_true",
+                    help="只算鍵（秒級）：印現在的環境指紋、它與快取檔記的差在哪一項、每個守備單位有幾個靶的鍵在快取檔裡；不跑前置檢查、不跑任何靶、不寫快取")
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)   # `--jobs` 內部用：不做前置檢查
     try:
         args = ap.parse_args()
@@ -2508,12 +2611,14 @@ def main():
     use_cache = not args.worker
     # `--no-cache` 只是「這一輪不沿用」：舊紀錄照樣讀進來，存檔時併回去（R39 實際踩到：`--only 389 --no-cache` 讓 433 筆
     # 只剩 1 筆）。key 對**所有**靶都算——存檔時只留現行 key，過期的清掉，快取大小以靶數為上限（前一版一輪後長到 868 筆）。
-    stored = load_cache(cache_path) if use_cache else {}
+    stored, fp_stored, fp_problem = load_cache(cache_path, with_fingerprint=True) if use_cache else ({}, None, None)
     cache = {} if args.no_cache else stored
     keys, results = {}, {}
+    fp_now, fp_state, fp_lines = None, "none", []
     if use_cache:
         originals = {k: f.read_text(encoding="utf-8") for k, (f, _c, _d) in SUITES.items()}
         digests, tools = {}, tool_versions()
+        fp_now = fingerprint_record(tools)
         for i in range(len(MUTATIONS)):
             entry = MUTATIONS[i]
             where = suite_of(entry)
@@ -2526,6 +2631,15 @@ def main():
             keys[i] = target_key(where, SUITES[where][0], mutated, digests[where], tools)
             if i in sel and keys[i] in cache:
                 results[i] = tuple(cache[keys[i]]) + (True,)
+        # #91：鍵對不上時，先說快取檔記的環境指紋與現在的差在哪一項——在前置檢查之前印（前置檢查是分鐘量級，鍵全部對不上時接著是整輪重跑），收尾再印一次。
+        fp_state, fp_lines = fingerprint_report(fp_stored, fp_problem, fp_now, tools, bool(stored))
+        still = len(set(stored) & set(keys.values()))
+        if fp_state == "differs" and still:
+            fp_lines.append("  （但快取檔裡仍有 %d 筆的鍵與現在的相同：指紋欄位與條目不是同一次寫入的，以鍵為準。）" % still)
+        for line in fp_lines:
+            print(line, flush=True)
+    if args.explain_cache:
+        return explain_cache(sel, keys, stored, fp_now, cache_path) if use_cache else 2
     run_sel = [i for i in sel if i not in results]
     # #33 verify R9 M15：先前沒有綠底線前置檢查。測試套件本身是紅的時候（例如有人正在
     # 改 validate.py 改到一半），**每一個 mutation 都會被判為「殺掉」** —— harness 回報
@@ -2554,7 +2668,7 @@ def main():
         if use_cache and i in keys and kind != "broken":
             merged[keys[i]] = [kind, why]
     if use_cache and (fresh or merged != stored):
-        save_cache(cache_path, merged)
+        save_cache(cache_path, merged, fp_now)
     killed = [MUTATIONS[i][0] for i in sel if results[i][0] == "killed"]
     survived = [MUTATIONS[i][0] for i in sel if results[i][0] == "survived"]
     broken = [(MUTATIONS[i][0], results[i][1]) for i in sel if results[i][0] == "broken"]
@@ -2566,7 +2680,35 @@ def main():
         why = ("（--no-cache：這一輪不沿用，結果仍寫回快取）" if args.no_cache
                else "（沿用的條件：key 相同——突變後的程式碼、守備單位的輸入、工具版本都沒變；發版前的量測請加 --no-cache）")
         print(f"\n快取：沿用 {reused} 靶、重跑 {len(sel) - reused} 靶{why}。快取檔：{cache_path}")
+        if fp_state not in ("none", "same"):    # 開頭印過一次，隔著整輪的輸出；「沿用 0」的原因要在摘要旁邊看得到（#91、#118）
+            for line in fp_lines:
+                print(line)
     return rc
+
+
+def explain_cache(sel, keys, stored, fp_now, cache_path):
+    """`--explain-cache`（#91；做法出自 #118 的收尾：一支只算鍵的腳本，兩個環境各跑一次，逐行比對指紋就看到差在哪一行）。
+    只印工具本來就會算的東西：現在的環境指紋、每個守備單位有幾個靶的鍵在快取檔裡。不改變任何判定——真的要沿用時仍照原路徑跑，前置檢查一律會跑。"""
+    print("\n現在的環境指紋（本機路徑已遮，與寫進快取檔的是同一份；sha256 %s）：" % fp_now["sha256"])
+    for line in fp_now["items"]:
+        print("  " + line)
+    per, nokey = {}, 0
+    for i in sel:
+        where = suite_of(MUTATIONS[i])
+        n = per.setdefault(where, [0, 0])
+        n[0] += 1
+        if i not in keys:
+            nokey += 1
+        elif keys[i] in stored:
+            n[1] += 1
+    print("\n各守備單位：靶數／鍵在快取檔裡的數（快取檔：%s，%d 筆）" % (cache_path, len(stored)))
+    for where, (n, hit) in per.items():
+        print("  %-18s %4d / %d" % (where, n, hit))
+    print("  %-16s %4d / %d" % ("合計", sum(n for n, _ in per.values()), sum(h for _, h in per.values())))   # 兩個全形字佔四格
+    if nokey:
+        print("  （%d 個靶算不出鍵：靶壞，見 --check-targets）" % nokey)
+    print("\n只算了鍵：沒有跑前置檢查，沒有跑任何靶，快取檔沒有被寫入。鍵不在快取檔裡的靶，照預設路徑跑時會重跑。")
+    return 0
 
 
 def _killer_evidence(out, err):
