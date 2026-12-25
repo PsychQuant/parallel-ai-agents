@@ -2220,7 +2220,7 @@ if (replicas < requested) {
 //   interruption, or like the caller's token budget being spent (the Workflow docs: further agent() calls
 //   then throw, so a second one cannot be dispatched) (the patterns below: some are strings the client prints, the rest are guesses, and
 //   whether they ever arrive as a rejection is not documented); with no message it is retried.
-//   A usage limit that arrives as null carries no message either, and costs one more call.
+//   A usage limit that arrives as null carries no message either, and costs one more call per seat.
 // The retry happens inside the seat's own thunk, so the barrier — and with it the devil's-advocate —
 // waits for it, and the DA sees every seat that completed.
 // With checkpointing on, the second call reads the first call's partial file (same seat key): it
@@ -2228,10 +2228,12 @@ if (replicas < requested) {
 // or starts over when the first call had already written `done`.
 // Not retried: the codex seat (non-blocking, and a retry would pay for a second codex-call),
 // checkpoint-init and scratch-cleanup (their failure is only an INFO note).
-const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your (?:\w+ )?limit|cancell?ed|\babort|interrupt/i
+const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|(?:hit|reached) your (?:\w+ )?limit|cancell?ed|\babort|interrupt/i
 const retriedSeats = []
 function agentRetryOnce(prompt, opts) {
-  const again = () => {
+  const again = (what) => {
+    // the only sign of a retry while the run is going (stats.retriedSeats comes at the end). No error text: it is external.
+    log(`pai-ensemble: ${opts.label} ${what}; dispatched once more (#124)`)
     const entry = { seat: opts.label, recovered: false }
     retriedSeats.push(entry)
     return agent(prompt, opts).then((r) => {
@@ -2240,11 +2242,11 @@ function agentRetryOnce(prompt, opts) {
     })
   }
   return agent(prompt, opts).then(
-    (r) => (r == null ? again() : r),
+    (r) => (r == null ? again('returned no result (an API failure, or you skipped it: then skip it again)') : r),
     (e) => {
       const msg = e && typeof e.message === 'string' ? e.message : typeof e === 'string' ? e : ''
       if (msg && NO_RETRY_MESSAGE.test(msg)) throw e
-      return again()
+      return again('failed')
     }
   )
 }

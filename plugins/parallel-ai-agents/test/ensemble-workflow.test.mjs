@@ -298,7 +298,7 @@ test('#124 DA 失敗一次（reject 或 null）後重派成功；連續兩次 �
 test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯誤、codex 與雜務席次（reject 或 null）；沒有失敗時 retriedSeats 為空', async () => {
   const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
   assert.deepEqual(none.stats.retriedSeats, [])
-  for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
+  for (const msg of ["You've reached your usage limit", "You've reached your Fable limit for this week. Switch models?", "You've hit your weekly limit · resets Dec 30, 3am (UTC)", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
     "You've hit your monthly spend limit", "You've hit your weekly limit · resets Monday", "You've hit your limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
     const m = failTimes('review:security', 2, new Error(msg))
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
@@ -330,6 +330,22 @@ test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯
       assert.deepEqual(o.stats.retriedSeats, [])
     }
   }
+})
+
+test('#124 重派當下在執行紀錄留一行：哪一席、為什麼、使用者略過的也會再問一次；沒有失敗時沒有這一行', async () => {
+  const run = async (impl) => {
+    const lines = []
+    await rawRun({ agent: impl, parallel, pipeline, phase: noop, log: (m) => lines.push(m), args: { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false } })
+    return lines.filter((l) => /dispatched once more/.test(l))
+  }
+  assert.deepEqual(await run(allPass), [])
+  const asNull = await run(failTimes('review:security', 1, null).impl)
+  assert.equal(asNull.length, 1)
+  assert.match(asNull[0], /review:security returned no result.*skip it again/)
+  const rejected = await run(failTimes('devils-advocate', 2).impl)
+  assert.equal(rejected.length, 1)
+  assert.match(rejected[0], /devils-advocate failed/)
+  assert.ok(!/ENOTFOUND/.test(rejected[0]), '外部錯誤文字原樣進了執行紀錄')
 })
 
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
