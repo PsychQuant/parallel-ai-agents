@@ -1022,7 +1022,7 @@ def _priv_scratch():
 
 
 class _Scratch:
-    """暫存目錄的 context manager（取代 `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`，不要求 Python 3.10+）：離開時 `shutil.rmtree(ignore_errors=True)`（遇到 `RecursionError` 改用 `rm -rf`）。
+    """暫存目錄的 context manager（取代 `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`，不要求 Python 3.10+）：離開時 `shutil.rmtree(ignore_errors=True)`（清不掉就改用 `rm -rf`）。
     R50 起步驟的行程群組**內**的行程在清理之前就已收乾淨（`_reap_group`）；逃出群組的行程（`set -m`、`setsid`）仍可能與清理競賽，`ignore_errors` 是最後一層保險（清不乾淨只留下一個殘留暫存目錄，不改變任何判定）。"""
     def __init__(self, prefix=None, dir=None):
         self.prefix = prefix
@@ -1037,7 +1037,10 @@ class _Scratch:
             shutil.rmtree(self.path, ignore_errors=True)
         except RecursionError:
             # Python ≤3.12 的 `shutil.rmtree` 是遞迴的，步驟在 cwd 建一棵約一千層的目錄樹（真 `--strict` lint 放行的寫法）就會丟 `RecursionError`，
-            # `ignore_errors` 不吞它；神諭崩潰、整輪沒有判定表（R50 第四輪 K1；CI 的 python3 是 3.12）。改交給 `rm -rf`（迭代式）。
+            # `ignore_errors` 不吞它；神諭崩潰、整輪沒有判定表（R50 第四輪 K1；CI 的 python3 是 3.12）。改交給下面的 `rm -rf`（迭代式）。
+            pass
+        if os.path.lexists(self.path):
+            # 看結果，不看例外（#97）：Python 3.13 起 `shutil.rmtree` 不遞迴，但每一層占一個 fd；開檔上限是 1024 時同一棵樹會碰到 EMFILE，`ignore_errors` 吞掉它、整棵樹安靜地留在暫存目錄。
             subprocess.run(["/bin/rm", "-rf", self.path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False
 
@@ -1919,6 +1922,14 @@ def selftest_aud():
             raise RecursionError("maximum recursion depth exceeded")
         shutil.rmtree = boom
 
+    def tree_with_rmtree_silent(d):
+        """`rmtree(ignore_errors=True)` 清不掉、也沒有丟例外（Python 3.13 起、開檔上限 1024 的深樹）。"""
+        os.mkdir(os.path.join(d, "x"))
+        real = shutil.rmtree
+        def quiet(*a, **k):
+            shutil.rmtree = real      # 只有一次不做事
+        shutil.rmtree = quiet
+
     def tree_deep(d, levels=1500):
         fd = os.open(d, os.O_RDONLY)
         try:
@@ -2182,6 +2193,7 @@ def selftest_aud():
         ("主 shell 的 fin 加上子殼層的 fin 合法", aud_violations(init + rec("fin", "200") + fin), lambda o: o == []),
         ("**`printf` 格式裡一大串 `0` 不能讓解析平方級變慢**（R50 第四輪 K2：10 萬個 0 要 72 秒）", bounded(aud_violations, init + rec("printf", "%" + "0" * 60000 + "Q", "x") + fin), lambda o: len(viol(o)) == 1 and "轉換列舉" in viol(o)[0]),   # 內容也要對：`bounded()` 逾時回傳的訊息不是儀器完整性開頭，只數條數會被它騙過
         ("**`_Scratch` 清理遇到 `RecursionError` 不崩潰**（R50 第四輪 K1；模擬 `shutil.rmtree` 丟）", scratch_survives(tree_with_rmtree_recursion), lambda ok: ok is True),
+        ("`_Scratch` 清理沒有丟例外、目錄卻還在時，也改用 `rm -rf`（#97）", scratch_survives(tree_with_rmtree_silent), lambda ok: ok is True),
         ("**`_Scratch` 清理約一千五百層的目錄樹不崩潰**（R50 第四輪 K1；真的深樹）", scratch_survives(tree_deep), lambda ok: ok is True),
         ("**資料流讀取執行緒在讀端被關時不噴 Traceback、能在停止後結束**（R50 第四輪 K3）", pump_survives_reader_closed_under_it(), lambda ok: ok is True),
         ("**fd 3–196 全被占用時，三條資料流的 197–199 仍是寫入端、讀端在別的號碼、資料收得到**（`os.pipe()` 自己回 197–199 會被 `dup2` 蓋掉讀端；R51 Codex 3）", streams_survive_low_fd_pressure(), lambda ok: ok is True),

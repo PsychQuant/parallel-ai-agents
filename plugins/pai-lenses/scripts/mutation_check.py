@@ -1987,6 +1987,8 @@ MUTATIONS += [
     ('oracle: stub python3 的 shebang 不是 bash（dash 不支援 `>&198`；R50 Linux 預跑 → --selftest-aud）',
      "STUB = '''#!/bin/bash\n", "STUB = '''#!/bin/sh\n", 'oracle-inverted'),
     # ── R50 第四輪宣稱查核（K 組）：神諭對步驟寫進來的東西的魯棒性 ──
+    ('oracle: `_Scratch` 清不掉而沒有丟例外時不改用 `rm -rf`（#97 → --selftest-aud）',
+     '        if os.path.lexists(self.path):\n            # 看結果', '        if False:\n            # 看結果', 'oracle-inverted'),
     ('oracle: `_Scratch` 清理不處理 `RecursionError`（R50 第四輪 K1 → --selftest-aud）',
      '        except RecursionError:\n            # Python ≤3.12 的', '        except KeyError:\n            # Python ≤3.12 的', 'oracle-inverted'),
     ('oracle: `printf` 格式正規式的寬度對 `0` 有歧義（二次方回溯；R50 第四輪 K2 → --selftest-aud）',
