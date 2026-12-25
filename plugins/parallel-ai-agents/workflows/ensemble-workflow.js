@@ -2296,8 +2296,9 @@ function isCodexLegFailure(f) {
 function externalLine(t, maxChars) {
   return boundExternalText(String(t == null ? '' : t).replace(/[\r\n\u0085\u2028\u2029]+/g, ' '), 1, maxChars)
 }
+// "cross-model pass: failed" — the colon would make `pass` a credential key and mask the outcome.
 function safeTitle(t) {
-  const b = externalLine(t, SUMMARY_MAX_CHARS)
+  const b = externalLine(String(t == null ? '' : t).replace(/(cross[\s_-]*model[\s_-]+pass)\s*:\s*/i, '$1 '), SUMMARY_MAX_CHARS)
   return b.text == null ? CODEX_LEG_FAILED_TITLE : neutraliseSentinels(b.text + (b.truncated ? '…' : ''))
 }
 const PROTECTED_BODY = {

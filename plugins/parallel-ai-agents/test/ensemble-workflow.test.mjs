@@ -3148,6 +3148,14 @@ test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或
   }
 })
 
+test('#73 T8d 標題寫成「cross-model pass: failed」時，pass 不是密碼的 key：結果那個字留著，後面的憑證照遮', async () => {
+  for (const [title, want] of [['Codex cross-model pass: failed (HTTP 429)', /^Codex cross-model pass failed \(HTTP 429\)$/],
+    ['Cross-model pass : incomplete — db_pass=hunter2', /^Cross-model pass incomplete — db_pass=\[REDACTED\]$/]]) {
+    const out = await runEnsemble(CODEX_ON, codexReturns([{ severity: 'INFO', title, file: null, body: 'FAILED 429 x (exit code 2)' }]))
+    assert.match(codexOut(out)[0].title, want)
+  }
+})
+
 test('#27 r3 T21 跳脫 JSON 值裡更深一層跳脫的引號不會結束值（\\"abc\\\\\\"def\\" 整段遮）', async () => {
   for (const [shape, leaks] of [['{\\"refresh_token\\":\\"abc\\\\\\"def\\",\\"x\\":1}', ['abc', 'def']],
     ['{\\\\\\"api_key\\\\\\":\\\\\\"g1\\\\\\\\\\\\\\"h2\\\\\\"}', ['g1', 'h2']]]) {
