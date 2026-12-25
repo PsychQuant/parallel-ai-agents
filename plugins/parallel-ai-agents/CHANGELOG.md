@@ -437,16 +437,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     尾段用 Write 寫進 `mktemp -d` 目錄下的暫存檔（外部文字不得出現在命令字串裡，所以不用 `echo`／`printf`／
     heredoc），跑 `"$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" < 檔案`，報表原樣貼它的輸出；跑不起來或非零退出
     時**不退回手動引用**，只寫終端 token、HTTP 狀態碼與 exit code，並註明診斷輸出未附。`ensemble-compose` 的
-    舊路徑本來就寫「同其他 skill 的 legacy 流程」，沒有另外改。
+    legacy fallback 指回 `ensemble-code-review` 的這一步，並寫明它上面 Phase 3 說的「body 已由 harness 處理」不適用於舊路徑。
   - **沒有做到的**：Backend B 沒有任何東西能強制主 session 去跑這支、或只貼它的輸出——那仍然是 SKILL.md 的
     指示。這次保證的是「交給它的文字，出來一定是有界、遮罩過、框好的，而且與 Workflow 路徑同一份規則」，
     不是「原文沒有進過主 session 的 context」（主 session 還是先讀到了 codex-call 的輸出）。另外，舊路徑的
     失敗處理從此需要 node；沒有 node 時走上面那條只寫 token 的退路。
-  - regression：新增 `test/pai-bound-external.test.mjs`（10 個測試）：同一批 14 段輸入經真的 harness（mock
+  - regression：新增 `test/pai-bound-external.test.mjs`：同一批輸入經真的 harness（mock
     agent）與經這支（subprocess、真的 stdin）得到同一個 body（只有 UNTRUSTED 標示行的措辭不同）；1 MiB 輸入
-    的上界；空輸入；非法 UTF-8；帶參數即 exit 2；7 種弄壞的 harness 都 fail-closed；空 context；兩份 SKILL.md
+    的上界；空輸入；非法 UTF-8；帶參數即 exit 2；7 種弄壞的 harness 都 fail-closed；空 context；三份 SKILL.md
     的接線。沒有這次的改動時整支測試跑不起來（`bin/pai-bound-external` 不存在）；只補上程式、不改 SKILL.md 時
-    是 9/10（接線那一個紅）。
+    只有接線的測試是紅的。
 ### Fixed
 
 - **目錄模式的 Codex leg 不再把整棵原始碼樹經過 agent context（#45）。** #37 把 Codex leg 改成

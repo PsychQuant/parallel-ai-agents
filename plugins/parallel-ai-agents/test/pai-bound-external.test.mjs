@@ -7,7 +7,8 @@
 //   1. 兩邊一致：同一段輸入，經真的 harness（mock agent、整條 finding pipeline）與經 filter（subprocess、
 //      真的 stdin）得到同一個 body（只有 UNTRUSTED 標示行的措辭不同）。
 //   2. filter 自己的契約：有界、空輸入、非法 UTF-8、用法、fail-closed（規則載不進來時絕不把輸入原樣印出）。
-//   3. 接線：兩份有 Backend B Codex leg 的 SKILL.md 都叫 agent 用這支，而不是自己截斷／加 fence。
+//   3. 接線：三份有舊路徑 Codex leg 的 SKILL.md 都叫 agent 用這支，而不是自己截斷／加 fence
+//      （compose 指回 code-review 的同一步，不留第二份步驟）。
 
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, chmodSync, rmSync } from 'node:fs'
@@ -191,6 +192,14 @@ test('接線：有 Backend B Codex leg 的兩份 SKILL.md 都叫 agent 把失敗
     assert.ok(!step.includes('fence 要比內容裡最長的反引號串更長'), `${skill}：仍叫 agent 自己決定 fence 長度`)
     assert.ok(md.includes('"$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" <'), `${skill}：沒有可以照抄的命令`)
   }
+})
+
+test('接線：compose 的 legacy fallback 也把 codex 失敗輸出交給這支，指回 code-review Phase 3 第 3 步', () => {
+  const md = readFileSync(join(ROOT, 'skills', 'ensemble-compose', 'SKILL.md'), 'utf8')
+  const legacy = md.slice(md.indexOf('## Legacy fallback')).split('\n## ')[0]
+  assert.ok(legacy.startsWith('## Legacy fallback'), 'compose：找不到 Legacy fallback 一節')
+  assert.ok(legacy.includes('bin/pai-bound-external'), 'compose：legacy fallback 沒有提到 pai-bound-external')
+  assert.match(legacy, /`ensemble-code-review` Phase 3 第 3 步/, 'compose：legacy fallback 沒有指回 code-review 的失敗處理步驟')
 })
 
 let pass = 0
