@@ -385,6 +385,19 @@ test('#124 重派當下在執行紀錄留一行：哪一席、為什麼、使用
   assert.ok(!/ENOTFOUND/.test(rejected[0]), '外部錯誤文字原樣進了執行紀錄')
 })
 
+test("沒跑完的席次在 devil's-advocate 的摘要裡不寫成 (passed)", async () => {
+  let da = ''
+  await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, async (p, o) => {
+    if (o.label === 'devils-advocate') da = String(p)
+    if (o.label === 'review:security') throw new Error('ECONNRESET')
+    return { findings: [], saved: true }
+  })
+  const line = da.split('\n').find((l) => l.startsWith('security'))
+  assert.match(line, /ERRORED — did not run/)
+  assert.ok(!line.includes('(passed)'), line)
+  assert.match(da, /^correctness: \(passed\)$/m)
+})
+
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
   const seen = []
   let failed = false

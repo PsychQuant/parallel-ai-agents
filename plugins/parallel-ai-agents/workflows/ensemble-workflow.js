@@ -1087,8 +1087,9 @@ function daPrompt(profile, reviewerResults, A, ck) {
   const summary = reviewerResults
     .map(
       (r) =>
-        `${r.lens}${r.ok === false ? ' (ERRORED — did not run)' : ''}: ` +
-        ((r.findings || []).map((f) => `[${f.severity}] ${f.title}`).join('; ') || '(passed)')
+        r.ok === false
+          ? `${r.lens} (ERRORED — did not run): no result`
+          : `${r.lens}: ` + ((r.findings || []).map((f) => `[${f.severity}] ${f.title}`).join('; ') || '(passed)')
     )
     .join('\n')
   return [
