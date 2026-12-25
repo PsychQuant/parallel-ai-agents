@@ -219,6 +219,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     stdin，掃過沒有任何一個傳了 codex-call 不認得的旗標。
   - 測試：`test/codex-call-args.bats`，10 個 case（`grep -c "^@test" test/codex-call-args.bats`）；
     issue 表格的三列各一則。修之前跑同一份檔，7 個失敗、3 個通過（那 3 個是「既有寫法不能被弄壞」的護欄）。
+### Docs
+
+- **契約 §6 第 (5) 項補齊「寫得到 base」對 `meta.json`／`prompt.txt` 的全部傷害面（#54，round 10 S10-4；PR #62 verify 三輪後修訂）**：
+  R11-2 已把 (5) 擴到 `prompt.txt`／`instructions`，但只寫了 `output` 與送出 prompt 兩半。本次對
+  `bin/codex-call` 逐行核對後，列出本工具從 meta 讀的十三個欄位（手動清點，無 lint 守護）並逐欄寫明效果；
+  兩個檔沒有完整性驗證、內容最多只驗型別不驗值（§4 的 `O_NOFOLLOW`＋`fstat` 只套在 `lock`／`claim`；
+  `prompt.txt` 的 symlink 照跟；型別轉換經 NSNumber bridging、兩個方向都成立〔verify 第三輪實測〕：JSON 布林與整數值的浮點數當整數收，
+  `1`／`1.0` 當布林 `true` 收；
+  GC 範圍只看 `selftest_sleep` 的 key 在不在）：**送出面**（用受害者 ChatGPT OAuth 送攻擊者的
+  prompt＋system instructions＝配額竊取；`max_time` 決定單一請求能燒多久；未知 `service_tier` 原樣送出）、
+  **回流**（`prompt.txt` 指向受害者可讀的檔＋`instructions` 要求逐字複述＋`output` 指向攻擊者可讀處，
+  新路徑以 0644 寫出——可外洩 `~/.codex/auth.json` 的 refresh token；`AUTH_FILE` 不隨 `$HOME`、base 隨
+  `$HOME`；這條經 Codex 的通道取決於模型是否照做）、**寫入面**（worker 以受害者身分、暫存檔＋rename
+  取代攻擊者選的 `output` 路徑上原有的東西並沿用原 mode——新路徑 0644、既有 0600 檔仍 0600 但內容整個換掉；
+  `selftest_sleep` 路徑把受害者可寫目錄裡的檔換成 `SELFTEST`〔例如毀掉 Codex 登入；不依賴模型，但同樣受
+  worker 端時序視窗限制、跨 uid 是競態〕；symlink——懸空或指向既有檔——被換成 `0755` 一般檔、目標不動；HTTP 路徑可經 `instructions`
+  植入持久化〔`authorized_keys`、shell rc；hook 只在該檔已可執行或目前是 symlink 時才可執行〕，跨 uid 的 HOME 注入情境下＝以受害者身分執行程式碼）、
+  **回報面**（`DONE <路徑>` 只要求 status 為 `0` 且 `attributesOfItem` 量得非空——不跟 symlink，懸空
+  symlink 也算〔實測〕；`DONE` 印不印取決於 run 本身的 status 是否為 `0`，光改寫 `output` 不保證；同 uid
+  只要改寫 `output`，跨 uid 造不出受害者擁有、`st_nlink == 1` 的 `lock`／`claim`，另需祖先目錄 rename
+  TOCTOU〔DA 讀碼推得〕；engine 的 codex leg 要 agent 讀完後 `rm -f` 該路徑且不限於 base 之下——讀與刪是
+  wrapper agent 照 engine 的自然語言指示做、受 caller 的 tool 權限約束〔預設權限下 `rm -f` 會跳確認〕，所以
+  這條通道不經 Codex、但**並非不靠模型配合**；讀進 context 的內容會進入模型請求與 transcript，經 finding
+  body 還可能被 IDD verify 貼成 PR comment）、
+  **期限面**（三種結果：提早 kill、推遠期限而回 `RUNNING`〔要「一直」回 `RUNNING`，須在 worker 端時序視窗內改寫 `max_time`、**或**加上
+  `selftest_sleep`——擇一是必要、非充分條件〕、
+  期限算術任一方向溢位讓 poll 與 worker trap、stdout 無 token）、**測試鉤子面**（四個 `selftest_*` 各自的
+  效果與前置條件；`selftest_fail` 與 `selftest_ignore_term` 只在 `selftest_sleep` 生效時才讀）、
+  **`default_output`**（改成 `true`／`1`／`1.0` 落在第 2 項；改成 `false`、`0` 或轉不成布林的值讓預設輸出在
+  非 `DONE` 終態留到 24 h GC）；
+  時序分成 worker 端快照（meta 拿鎖前後各讀一次、`prompt.txt` 在非 `selftest_sleep` 路徑讀一次——跨 uid
+  是競態；同 uid 若能在 worker 讀到目標欄位前以 `SIGSTOP` 停住它，停住期間的改寫是確定性的，但停住本身仍是
+  有時限的競態——拿鎖前讀的 `selftest_prelock` 受 20 s readiness 上限，其餘欄位在拿鎖後才讀、不受它限制但窗口更窄）與 poll 端每次重讀。「刪除面（round 5 S2 已修）」限定為只指本工具的
+  `removeDefaultOutput`。§4 的「HOME 注入在 §6 之外」改寫為「不在本工具的防禦範圍內」，並分開兩條路：同 uid 寫得到 base 時
+  沒有任何檢查能成立；跨 uid 的 HOME 注入只控制 base 之上的祖先目錄，`hardenBase` 每次 `--detach` 對兩層
+  base 要求真目錄＋owner＝當前 uid＋`0700`，owner 檢查在這條路上有約束力，真正通到「寫得到 base」的是
+  `runDir(id)` 每次重新解析路徑的 TOCTOU〔security 讀碼推得，未以兩個 uid 實測〕；§6 跨 uid 列補一句指回
+  第二列第 (5) 項。§5 的期限 bullet 改寫成「期限都取自 `meta.json`〔grace 預設 60 s〕，fail-closed
+  只保證損毀」（原句「不依賴可被竄改的 deadline 檔」與後句矛盾），兜底的訊號序列更正為 SIGTERM → 2 s →
+  SIGKILL〔原寫逕行 SIGKILL〕，`DONE` 的「非空」補上 symlink 限定；§2 `TIMEOUT` 列的期限由寫死的 60 s 改為
+  取自 meta 的 grace；
+  §7 的 `--_selftest-gc-age` 與「隱藏旗標同 uid 皆可達」各補一句指回 (5)。§6 仍為六項（lint D 不變）；
+  不改任何行為、不宣稱防禦。
+
+- **契約 §6 第 (5) 項補上 `<run>/status` 與預設輸出檔（#70；PR #62 verify 的 security lens）**：(5) 的觸發條件原本只寫
+  「改寫 `meta.json` 的任何欄位或 `prompt.txt`」，但偽造一個結果兩個檔都不必動——把 `<run>/status` 寫成 `0`、
+  再寫 `<base>/<id>.out.md`，`--poll` 就印 `DONE`。本次把這兩個檔加進 (5) 的觸發條件，並新增一段
+  「status 與預設輸出檔」（全段讀碼推得、未實際執行）：`terminalFromStatus` 對 status 的四種判讀；三個時機
+  （worker 結束後到下一次 poll 之前、殺掉 worker 之後、worker 啟動之前——最後一種 worker 拒絕執行而
+  `--detach` 照樣印出 id）；`FAILED <內容>` 印在 **stdout** 且只去頭尾空白，內部換行保留，所以 status 可以讓
+  stdout 多出一行長得像 `DONE <路徑>` 的輸出；status 換成 symlink 時 poll 把 caller 讀得到的檔印在 stdout；
+  對照 stderr 的 `worker.log` 尾段有消毒與上限；worker 自己寫的 status 至多三行；`--force-reap` 的
+  `REAPED <path>` 同樣不驗證輸出檔是誰寫的。回報面那句「`DONE` 印不印取決於 run 本身的結果」補上
+  「status 本身也寫得到」；§2 `--poll` 補一句「`FAILED <reason>` 可能多行，只有第一行是 token」；
+  prompt-injection 段補一句 stdout 上的原因文字也是 DATA。§6 仍為六項（lint D 不變）。**不改任何行為**：
+  stdout 上的 status 文字要不要消毒是 code 層的決定，留給維護者判斷，本次只揭露現狀。
+
+### Tests
+
+- **契約 §6 第 (5) 項的「本工具從 meta 讀的欄位共十三個」改由 lint 核對（#71）**：這個數字與後面的欄位清單原本是
+  手動清點，`bin/codex-call` 多讀或少讀一個 meta 欄位時這一句會安靜地變成假的（上一條 #54 的條目寫「手動清點，
+  無 lint 守護」，自本條起不再成立）。`test/lint-contract-enumerations.sh` 新增檢查 F：從 `bin/codex-call` 機械
+  抽出全部 meta 讀取點，欄位名集合必須等於契約那一句列出的集合，句中的數字必須等於列出的個數。抽取從
+  `readMeta(…)` 的回傳值出發，跟著它走過 `let x = readMeta(…)`、`if let m = meta`、`meta.map { $0[…] }`、
+  以及把它當引數傳進去的本檔函式的參數，只收字面字串下標；註解與字串字面裡的字不算，`--detach` 組 meta 的
+  那個字典（寫入）不算；跟不下去的用法（非字面的 key、整個字典被走訪、傳給本檔以外的函式）報錯而不略過。
+  selftest 新增三個做壞的契約（少列一個欄位、多列一個、數字寫錯）與四個小的 Swift fixture（一個鎖住每種
+  讀取寫法的抽取結果，三個必須被拒絕），並改成要求每個 fixture 是被**自己那一項**檢查拒絕（舊的 a–d fixture
+  是加入那一句之前的契約副本，本來就會被 F 拒絕，只看「有沒有被拒絕」會讓它們變成空的）。新增
+  `--meta-reads [檔]` 只印抽出的欄位與行號。契約那一句的括號改寫為指向這項檢查，並註明 lint 守的只有清單與
+  個數、逐欄的效果仍是人寫的。不改 `bin/codex-call`。
 
 ## [2.23.0] - 2026-09-10
 
