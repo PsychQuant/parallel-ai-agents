@@ -129,6 +129,7 @@ profile() {
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"model 的值含非法字元"*"references/defaults.json"* ]]
+  [[ "$stderr" == *"defaults.json 則在 ~/.codex-pro/profile.yaml 寫一行 model: <值> 蓋過它"* ]]
   [[ "$stderr" != *" 第 "*" 行"* ]]
 }
 
