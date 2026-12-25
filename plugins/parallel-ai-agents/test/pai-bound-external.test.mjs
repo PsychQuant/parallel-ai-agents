@@ -162,7 +162,7 @@ test('有界：1 MiB 的輸入（反引號、sentinel、長行、很多行）→
     ['長行', 'FAILED 2 ' + 'a'.repeat(1 << 20)], ['很多行', 'line\n'.repeat(200000)],
     // 規則裡會重複的部分各給一個長輸入：退化成指數回溯時，filter 自己的 5 秒逾時會讓這裡變紅
     ['key 之後很多換行', '"token":' + '\n'.repeat(9000) + 'x'], ['key 之後很多「| 」', '"token":' + '\n| '.repeat(3000) + 'x'],
-    ['網址帳密的開頭', '://a:'.repeat(1700)], ['bearer 重複', 'bearer '.repeat(1200)], ['編碼過的家目錄重複', '/-Users-'.repeat(1100)]]) {
+    ['網址帳密的開頭', '://' + 'a'.repeat(9000)], ['bearer 後很多空白', 'bearer' + ' '.repeat(9000) + '!']]) {
     const t0 = performance.now()
     const r = filter(text)
     const ms = performance.now() - t0

@@ -328,6 +328,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
 - **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 892 個。892 個都確認對得到程式碼，新加的
   以相關測試逐一確認被抓到；`mutation-cache.json` 仍是併入之前量的，下一次全輪會重跑鍵對不上的那些。
+- **同一個檔、同一個標題的兩處問題，合併後不再只剩一處（#27）**。engine 以「檔案＋標題」（沒有檔案時以「lens＋標題」）合併 finding，只留嚴重度最高的一筆。審閱者在 `a.py` 第 10 行與第 90 行各報一筆「缺少輸入驗證」時，報告只有第 10 行，看不出還有另一處。現在留下的那筆在 `body` 結尾列出另一處的行號、lens、嚴重度與內容（`Also reported at line 90 (codex, HIGH):`）；兩筆都沒有行號而內容不同時也一樣，例如兩則標題相同、原因不同的 Codex 失敗回報。同一行，或沒有行號而內容相同，視為同一處，結果與之前逐字相同。finding 的筆數、欄位、順序與 verdict 不變。
 - **自訂 lens 的 key 叫 `codex` 時，不再和 Codex 席次互相頂替（#29）**。engine 以前用 lens 名稱認 Codex 席次：這個 lens 失敗而 Codex 成功時，verdict 仍是 `PASS`、沒有 HIGH；反過來 Codex 失敗時報告沒有那則 INFO；devil's-advocate 也看不到這個 lens 的結果，沒開 Codex 時也一樣。現在用席次分辨，不看名稱。
 - **沒跑完的 lens 在 devil's-advocate 的摘要裡不再寫成 `(passed)`**。以前同一行同時寫「ERRORED — did not run」與「(passed)」，會讓它去反駁一個沒有人做過的「通過」。現在寫 `no result`。
 - **塞滿 `<<<PAI_ENSEMBLE_` 的 context 不再讓 engine 卡住（#117、#73）**。換掉偽造標記的比對沒有長度上限，沒有收尾的標記開頭重複很多次時，花的時間與長度的平方成正比：256 KB（數則 issue 留言就到）約 7 秒，卡在派發任何 agent 之前。標記名稱現在最多 64 字元（engine 自己的最長 13 個，`CONTEXT_FILE_`）。`bin/pai-bound-external` 載入同一段程式碼，一起生效。
@@ -425,7 +426,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       run id、concurrent finalize、lock 不可信、cannot claim；codex-call 契約明定這類**都不值得重試**，prompt 要求
       不再 poll、不另起 run；唯一的例外是席次自己抄錯了 run id，換成正確的再問同一次）。隨後那次 `--abort` 非零退出時，
       回報在 stderr 之前多一行 `--abort: <stdout 或 nothing> — <它的 stderr 最後一行> (exit code M)`，讀者才知道 worker
-      停了沒有（`--abort` 停不下 worker 與停了但收不了尾，exit code 都是 1，差別只在 stderr）；
+      停了沒有（`--abort` 拿不到 claim 時，停不下 worker 與停了但收不了尾都是 exit 1、stdout 空白，差別只在 stderr；
+      拿到 claim 時是 exit 2，stdout 有 `FAILED …`）；
     - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
       （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
     - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`
@@ -442,7 +444,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **engine 端確定性處理——兩個分開的決定**：
     - **保護（PROTECT）**：codex agent 的 finding，title 或本文看得出是在轉述 codex-call 或 bundler 的輸出（判準見上面
       #73、#27 那一條）的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成
-      單行（剝字元、遮罩、sentinel 中和、≤ 200 code point；不跳脫 markdown）。prompt 叫 agent 把 codex-call 的輸出貼進
+      單行（剝字元、遮罩、sentinel 中和、最多 200 code point，截斷時再加 `…`；不跳脫 markdown）。prompt 叫 agent 把 codex-call 的輸出貼進
       這個 finding，所以措辭不合的失敗回報（`Cross-model pass incomplete: HTTP 429 usage_limit_reached`、
       `… — codex-call FAILED`、`… - TIMEOUT`）也**不會**原樣進報表（r2 版只保護嚴格比對成功的 title，其餘整段
       原樣通過——verify r3 抓到的 regression）。prompt 同步改為：title 必須**逐字**用 `cross-model pass incomplete`
@@ -566,7 +568,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     harness 自己的分法一致（它只把標準 title、無 file 的那一筆收成失敗回報）。
   - **行為改變**：title 只是「含有」那兩段字的 finding 不再被排除，會參與命中判定。
   - issue-driven-dev 的 verify gate 與文件還只認得舊的 title，在那個 repo 追蹤：PsychQuant/issue-driven-development#966。
-  - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`checkpoint: args.json not saved`
+  - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`codex: read the repository itself`（#125）、`checkpoint: args.json not saved`
     （#103）、`scratch: temporary files may remain`（#137）、`lenses dropped by the agent ceiling`（`maxAgents`）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
     也不表示 run 壞掉。它們的 body 裡有 `errored` 這類字，原本會被當成一般 finding 比對；現在另外計數，列在
     每個 run 的 `notes`。
