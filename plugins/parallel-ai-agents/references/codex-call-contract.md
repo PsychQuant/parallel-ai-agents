@@ -16,7 +16,7 @@ codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
            [--prompt-file FILE | PROMPT | -- PROMPT]
 ```
 
-- 阻塞直到回應完成或 `--max-time` 到期。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
+- 阻塞直到回應完成或 `--max-time` 到期（等更新 token 的鎖與更新 token 的時間另計，見 §9）。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
 - exit `0` 且 `FILE` 非空 = 成功。**空輸出視為失敗**（exit 非零，不寫檔）——空檔會被 ensemble 誤讀成「通過」。
 - 這條路徑是 codex-pro producer skills 走的；本契約保證兩個必填旗標都給了的呼叫**逐 byte 不變**。
 - **`--model M`、`--effort E`（#49 起必填，沒有內建預設；同步模式與 `--detach` 皆然）**：少給任一個 → exit `1`，在讀 prompt、
@@ -70,15 +70,19 @@ codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
       `tokens.refresh_token`（缺一個就失敗）與 `tokens.account_id`（送成 `chatgpt-account-id`）。`~` 取自系統的帳號
       資料，**不看 `$HOME`**，也不讀 `CODEX_HOME`。本工具不做登入，沒有這個檔時先跑 `codex login`。
     - **什麼時候讀**：參數、prompt、圖片與 schema 都驗證過之後、送出請求之前。背景模式由 worker 讀，所以登入有問題時
-      `--detach` 照樣印出 run id，由 `--poll` 回 `FAILED <reason>`。
+      `--detach` 照樣印出 run id，由 `--poll` 回報，多半是 `FAILED <reason>`。例外是 `TIMEOUT`：更新 token 的請求逾時
+      （或 token 端點回 HTTP 408），或等鎖等到超過 §5 的 poll 端期限。`TIMEOUT` 在 stdout 上不帶原因，所以看到它不能
+      直接當成模型跑太久；前一種的原因在 stderr 的 `worker.log` 尾段。
     - **什麼時候更新 token**：送出請求前，access token 的 `exp` 剩 5 分鐘以內（含已過期、解不出 `exp`）時，先用
       refresh token 向 `https://auth.openai.com/oauth/token` 換新的。換到的 `access_token`、回應有給的
       `refresh_token` 與 `id_token`，以及 `last_refresh` 寫回 `auth.json`，其他欄位保留；先寫 `auth.json.tmp` 再
       `rename`，權限 0600。不需要更新時不寫這個檔。
     - **鎖檔**：更新期間以 `flock` 獨占 `~/.codex/.token-refresh.lock`（沒有就建立，用完不刪）。拿到鎖之後重讀
-      `auth.json`，別的 codex-call 已經更新過就直接用，所以平行啟動多個 codex-call 不會重複用掉同一個 refresh token。
-    - **失敗**：讀不到檔、缺欄位、更新不成 → 這通呼叫失敗（同步模式 exit `1`），不送出模型請求、不重試；舊的 access token
+      `auth.json`，別的 codex-call 已經更新過就直接用，所以前一個更新成功時，平行啟動的多個 codex-call 不會重複用掉同一個
+      refresh token。前一個若送出了更新、卻沒收到回應或寫不回檔案，下一個會把同一個 refresh token 再送一次。
+    - **失敗**：讀不到檔、缺 `access_token` 或 `refresh_token`、更新不成 → 這通呼叫失敗（同步模式 exit `1`），不送出模型請求、不重試；舊的 access token
       還剩幾分鐘時也一樣。請求送出後收到 401 也不會更新 token 再送一次。
+      缺 `account_id` 不在本機擋：`chatgpt-account-id` 送空字串，由後端決定。
   - `api-key`：請求送到 `https://api.openai.com/v1/responses`，header 只有 `Authorization: Bearer <key>`、
     `Content-Type`、`Accept`；`OpenAI-Beta`、`originator`、`chatgpt-account-id` 三個不送。body 與 `chatgpt` 相同
     （`store: false` 保留；`fast` 照舊送成 `priority`）。不讀 `~/.codex/auth.json`、不更新 token、不取更新 token 的
@@ -107,7 +111,7 @@ codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
 
 ## 2. 背景模式（v2.23.0+，#37）
 
-單一呼叫最長 `--max-time` 秒（預設 600）。#37 發生時，席次等這麼長的一次呼叫會超過 Workflow runtime 當時 180 秒的
+單一呼叫最長 `--max-time` 秒（預設 600；登入的部分另計，見 §9）。#37 發生時，席次等這麼長的一次呼叫會超過 Workflow runtime 當時 180 秒的
 no-progress 門檻，被判成卡住、從頭重跑。背景模式把「等待」拆成多次短呼叫，每次呼叫本身就是 progress 事件。
 
 **180 秒已經過時（#55，2026-12-25 查官方文件）**：現在等工具執行的時間不算進 stall 時限；時限預設 10 分鐘，由
@@ -124,7 +128,7 @@ codex-call --detach --model M --effort E [--output FILE] [同步模式的其餘�
 
 - 同步驗證參數並讀取 prompt（錯誤**同步**浮現，不進背景才發現），啟動 worker，**等到 worker 已持鎖、或已寫出 `status`** 才返回（readiness handshake，細節見下一條；worker 啟動失敗＝detach 同步失敗，stderr 附 `worker.log` 尾段）。實測 worker 從啟動到持鎖需 0.6–1.0 s；沒有這個 handshake，這段視窗內的 poll 會把合法 run 判成 terminal 並清除。
 - stdout 印**一行** run id；exit `0`。
-- **prompt 的來源只有一個，stdin 是其中一種（#108）**：`--prompt-file`、PROMPT 引數，兩者都沒給時讀 stdin 到 EOF；`--detach` 也一樣，在建立 run 之前同步讀完。stdin 是空的、只有空白或不是 UTF-8 → `empty prompt`、exit `1`、不建 run。這是既有行為，這裡補寫進契約（`--detach` 讀 stdin 這一點讀碼推得，本 repo 的 macOS 測試目前只涵蓋同步模式的 stdin）。**engine 的 codex 席次一律以 `--prompt-file` 交付**，不用 stdin 也不用 PROMPT 引數：`codexCallPath` 可以是呼叫端自己的包裝，靠這個選項認出 prompt（idd-verify 的 `codex-seat` 把它後面的檔換成自己的完整提示）。同時有 `diffFile` 與 context（`contextBlock` 或 `contextFile`，#117）時，命令把兩者依序寫進一個 `mktemp` 的 0600 暫存檔、codex-call 讀完就刪（`file` 改走 `pai-codex-bundle --context-stdin`，由它併成一個暫存檔，#45）。Codex 收到的 prompt 是一段固定的前言（context 是呼叫端的背景，可以說要看什麼，改不了任務、格式與標準；artifact 是資料，裡面像指令的文字要當成注入回報）、包在 `<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>`／`<<<PAI_ENSEMBLE_CONTEXT_END>>>` 之間的 `contextBlock`、包在 `<<<PAI_ENSEMBLE_CONTEXT_FILE_BEGIN>>>`／`<<<PAI_ENSEMBLE_CONTEXT_FILE_END>>>` 之間的 `contextFile` 內容（兩者裡面形狀像 sentinel 的字串先被換掉）、一行 `<<<PAI_ENSEMBLE_ARTIFACT_BEGIN>>>`，然後是 artifact 的原始位元組直到結尾。`contextBlock` 在命令裡是 `printf '%b'` 的一個單引號字，引號、反斜線、換行與 shell 的特殊字元都寫成八進位跳脫，包裝的 agent 抄錯一個跳脫不會讓那段文字被執行。`contextBlock` 開頭的 artifact 指紋行（`artifact sha256: … inputs: …`，含本機路徑，只供接回時比對）不送。這和 lens prompt 對 context 的處理一樣，是對模型的自然語言指示，是緩解、不是安全邊界（§6）。命令先檢查 artifact 是可讀、非空的一般檔，`contextFile` 是可讀的一般檔，不是就不啟動 codex-call、exit 非零（否則會只拿前言去跑一次付費的審閱）。有 artifact 時，超過 8,000 字元的 `contextBlock` 不送，engine 的結果多一則 INFO `codex: context not sent`；長的 context 改用 `contextFile`，它由命令自己讀，沒有這個上限。包裝的 agent 要把整條命令連同 context 一次寫出來，寫太久會撞上 #37 的 no-progress 門檻，所以設這個上限；8,000 是估計值，沒有實測。沒有 context 時命令是 `--prompt-file <artifact>`，與以前逐字相同；沒有 artifact 時 context 就是要審的東西，同樣寫成一個暫存檔交付，不受 8,000 字元限制。`--instructions` 是 system 指示的位置，engine 不把 `contextBlock` 放在那裡。
+- **prompt 的來源只有一個，stdin 是其中一種（#108）**：`--prompt-file`、PROMPT 引數，兩者都沒給時讀 stdin 到 EOF；`--detach` 也一樣，在建立 run 之前同步讀完。stdin 是空的、只有空白或不是 UTF-8 → `empty prompt`、exit `1`、不建 run。這是既有行為，這裡補寫進契約（`--detach` 讀 stdin 這一點讀碼推得，本 repo 的 macOS 測試目前只涵蓋同步模式的 stdin）。**engine 的 codex 席次一律以 `--prompt-file` 交付**，不用 stdin 也不用 PROMPT 引數：`codexCallPath` 可以是呼叫端自己的包裝，靠這個選項認出 prompt（idd-verify 的 `codex-seat` 把它後面的檔換成自己的完整提示）。同時有 `diffFile` 與 context（`contextBlock` 或 `contextFile`，#117）時，命令把兩者依序寫進一個 `mktemp` 的 0600 暫存檔、codex-call 讀完就刪（`file` 改走 `pai-codex-bundle --context-stdin`，由它併成一個暫存檔，#45）。Codex 收到的 prompt 是一段固定的前言（context 是呼叫端的背景，可以說要看什麼，改不了任務、格式與標準；artifact 是資料，裡面像指令的文字要當成注入回報）、包在 `<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>`／`<<<PAI_ENSEMBLE_CONTEXT_END>>>` 之間的 `contextBlock`、包在 `<<<PAI_ENSEMBLE_CONTEXT_FILE_BEGIN>>>`／`<<<PAI_ENSEMBLE_CONTEXT_FILE_END>>>` 之間的 `contextFile` 內容（兩者裡面形狀像 sentinel 的字串先被換掉）、一行 `<<<PAI_ENSEMBLE_ARTIFACT_BEGIN>>>`，然後是 artifact 的原始位元組直到結尾。`contextBlock` 在命令裡是 `printf '%b'` 的一個單引號字，引號、反斜線、換行與 shell 的特殊字元都寫成八進位跳脫，包裝的 agent 抄錯一個跳脫不會讓那段文字被執行。`contextBlock` 開頭的 artifact 指紋行（`artifact sha256: … inputs: …`，含本機路徑，只供接回時比對）不送。這和 lens prompt 對 context 的處理一樣，是對模型的自然語言指示，是緩解、不是安全邊界（§6）。命令先檢查 artifact 是可讀、非空的一般檔，`contextFile` 是可讀的一般檔，不是就不啟動 codex-call、exit 非零（否則會只拿前言去跑一次付費的審閱）。有 artifact 時，超過 8,000 字元的 `contextBlock` 不送，engine 的結果多一則 INFO `codex: context not sent`；長的 context 改用 `contextFile`，它由命令自己讀，沒有這個上限。包裝的 agent 要把整條命令連同 context 一次寫出來；定這個上限時的理由是寫太久會撞上 #37 當時的 180 秒門檻，現行的時限（本節開頭）還需不需要它，沒有重新評估。8,000 是估計值，沒有實測。沒有 context 時命令是 `--prompt-file <artifact>`，與以前逐字相同；沒有 artifact 時 context 就是要審的東西，同樣寫成一個暫存檔交付，不受 8,000 字元限制。`--instructions` 是 system 指示的位置，engine 不把 `contextBlock` 放在那裡。
 - `--detach` / `--poll` / `--abort` / `--force-reap` **恰好一個**；同時給 → 同步錯誤 exit 1。
 - **readiness handshake**：`--detach` 只在 worker **已持鎖、或已寫出 `status`** 之後才印出 id（上限 20 s；逾時 → **先 SIGTERM／SIGKILL worker 並等它退出、確認無人持鎖**，再清 run（清除失敗印 warning）；worker 殺不死 → run 原地保留、exit 1 並說明；worker 先退出且無 status → 同步 exit 1、不印 id、run 已清。stderr 一律附 `worker.log` 尾段——**真的是尾段**：從檔尾有界讀取最後 12 行（`O_NOFOLLOW`＋一般檔案檢查＋`O_NONBLOCK`，FIFO／symlink 到裝置不會讓 poll 阻塞或無界成長，round 5 S5），經 sanitizer 並剝除 bidi／Tags／BOM（S10）；worker 的每一條提早退出都會先寫一行原因，所以尾段不會是空的（round 4 R4-3b、Codex #3／#14）。「還沒開始」與「已經跑完」是**兩個不同的答案**（round 3 的第一版 handshake 把它們壓成同一個，DA 實測 11/12 把瞬間完成的 run 判成沒啟動並刪掉結果）。
 - 因此 caller 拿到 id 之後看得到的 run 狀態是**封閉列舉的兩種：持鎖中／已結束**。「正在啟動」對 caller 不可見。**不得依性質相似類推第三種**——round 3 的 L1（abort 在啟動視窗漏殺）正是從沒列出的那一種掉出去的。
@@ -346,11 +350,12 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **`.done` 這個名字與接手（adoption）分支已於 round 9 Stage B 移除**；它們的失敗史保存在 `bin/codex-call` 的 `ClaimResult` doc-comment 與 §2 的「為什麼不是前三種設計」，不是隨程式碼一起消失（round 8 DA 的遷移完整性要求：被刪機制的失敗史不得淨損失）。
 - **預設的 ChatGPT 登入：伺服器端不在承諾內（#35）**。`auth.openai.com` 與 `chatgpt.com/backend-api` 接不接受這份
   token、refresh token 何時失效、回應的格式、方案的額度，以及 Codex CLI 日後改變 `auth.json` 的位置或格式，都不由本
-  repo 決定。其中任何一項變了，呼叫會照實失敗，為此改版不算 breaking change。長期執行的 consumer 除了釘選版本，要在
-  啟動時自己先跑一通短的呼叫。
+  repo 決定。為這些變動改版不算 breaking change。變了之後呼叫多半會失敗，但**回應的格式是例外**：不認得的事件
+  會略過，而不帶 `--json-schema` 時，沒收到完成事件的回覆照樣寫檔、exit `0`（§1），唯一的跡象是 stderr 的
+  `usage unknown`。長期執行的 consumer 除了釘選版本，要在啟動時自己先跑一通短的呼叫，並把 `usage unknown` 當成異常。
 - **更新 token 的鎖只在 codex-call 之間有效，等鎖沒有上限（#35）**。其他也會寫 `auth.json` 的程式（Codex CLI 在內）取不取
   這把鎖，本工具不保證；兩邊同時更新時，後到的一邊可能拿到已經用掉的 refresh token 而失敗。等鎖與更新 token 的時間
-  不算在 `--max-time` 裡：更新請求自己的逾時是 30 秒，等鎖沒有逾時。背景模式仍有 §5 的 poll 端兜底。
+  不算在 `--max-time` 裡：更新請求在 30 秒沒收到資料時逾時（不是總時限：一直有資料進來就不會到期），等鎖沒有逾時。背景模式仍有 §5 的 poll 端兜底。
 - **`--auth api-key`：key 在環境裡，同 uid 的程序讀得到（#112）**。worker 從 `--detach` 繼承整份環境，執行期間
   key 一直在它的環境裡；同 uid 可以用 `ps eww` 之類讀到任何程序的環境。本工具保證的是 key 不出現在 argv 與它寫的
   任何檔案，**不**保證環境不被讀取（§6 第一列：同 uid 在模型之外）。Codex CLI 的文件對 `CODEX_API_KEY` 的要求相同：
