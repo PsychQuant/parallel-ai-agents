@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **舊路徑（Backend B）的 Codex 命令可以照抄了（#72、#27）**。code-review 與 academic-review 的命令寫 `"$CLAUDE_PLUGIN_ROOT/bin/…"`；Claude Code 只代換帶大括號的寫法，Bash tool 的環境裡也沒有這個變數，照抄會執行 `/bin/…` 而得到 exit 127，連遮罩失敗輸出的 `pai-bound-external` 也跑不起來。
+  - 全部改成 `"${CLAUDE_PLUGIN_ROOT}/bin/…"`；ensemble-compose 原本只寫相對的 `bin/pai-bound-external`，也改成完整路徑。
+  - 啟動命令的 `"$ARTIFACT"` 與清理命令的 `$DIFF_FILE` 是別的 Bash 呼叫設的變數，在那裡是空的：Codex 不會啟動，含祕密的 diff 暫存檔也不會被刪。改成照抄路徑的 placeholder，Phase 1 把 diff 檔的路徑印出來。
+  - 失敗原因補上四種：artifact 沒組成（codex-call 沒有啟動）、印了 `DONE` 但輸出不能用、`PAI_CODEX_NO_ANSWER` 之後的 `--abort` 沒有停下 worker、早停。早停原本寫「不要記成 finding」，報告會像 Codex 審過、沒有問題；抄錯 run id 時換成正確的再問。三者與 engine 的席次相同。
+  - 報告要不要把 codex finding 的 body 當引用資料貼在表格下方，改看 body 第 1 行的開頭，不看 title：harness 保護的範圍已經不只三個固定片語。
 - **`codex-call --json-schema` 的後續強化（#94）**：
   - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done` 與 `response.output_item.done` 裡的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
   - **schema 檔上限 1 MiB**：超過就在送出前 exit 1，`--detach` 不建 run，也不再把整份大檔讀進記憶體。API 文件的上限是名稱與 enum 值等合計 120,000 字（不含 description），1 MiB 留了足夠的餘裕；是否符合 API 的上限仍由後端判定。

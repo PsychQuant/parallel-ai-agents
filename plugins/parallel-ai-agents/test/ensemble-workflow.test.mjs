@@ -2548,7 +2548,7 @@ test('#76 文件：兩份 SKILL.md 的 Backend B 輪詢與刪除命令與 engine
   ]) {
     const md = readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8')
     const { poll, rm } = await codexCommands({ codexCallPath: '/X/codex-call', ...args })
-    const asSkill = (c) => c.trim().replace("'/X/codex-call'", '"$CLAUDE_PLUGIN_ROOT/bin/codex-call"')
+    const asSkill = (c) => c.trim().replace("'/X/codex-call'", '"${CLAUDE_PLUGIN_ROOT}/bin/codex-call"')
     assert.ok(md.includes('\n' + asSkill(poll) + '\n'), `${skill}/SKILL.md 的輪詢命令與 engine 的不同（含上限）`)
     assert.ok(md.includes('\n' + asSkill(rm) + '\n'), `${skill}/SKILL.md 的刪除命令與 engine 的不同`)
     assert.ok(!md.includes('不會無限輪詢'), `${skill}/SKILL.md 仍寫「不會無限輪詢」`)
