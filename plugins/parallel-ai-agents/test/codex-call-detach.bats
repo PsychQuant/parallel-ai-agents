@@ -148,7 +148,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   id="$output"
   sleep 1
   pgrep -f -- "--_worker $id" >/dev/null      # worker 存活
-  run "$BIN" --abort "$id"
+  run --separate-stderr "$BIN" --abort "$id"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   sleep 1
   run pgrep -f -- "--_worker $id"; [ "$status" -ne 0 ]   # 已死，無 orphan（`! cmd` 在中段被 errexit 豁免，round 3 regression §5）
@@ -189,7 +189,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"selftest_sleep":0,"output":"%s","max_time":30,"started_at":%s}\n' "$BASE/$id.out.md" "$(date +%s)" > "$BASE/$id/meta.json"
   printf 'x\n' > "$BASE/$id.out.md"
   : > "$BASE/$id/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
-  run "$BIN" --poll "$id"
+  run --separate-stderr "$BIN" --poll "$id"
   [ "$status" -eq 2 ]
   [[ "$output" == FAILED* ]]
 }
@@ -198,7 +198,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   run "$BIN" --detach --model m --effort e --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "prompt"
   id="$output"
   sleep 3
-  run "$BIN" --poll "$id"
+  run --separate-stderr "$BIN" --poll "$id"
   [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ]
   sleep 1
   run pgrep -f -- "--_worker $id"; [ "$status" -ne 0 ]   # 持鎖者真的被殺（round 3 regression §5）
@@ -228,7 +228,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '%s\n' "$victim" > "$BASE/$fid/pid"          # 舊設計會讀這個檔 —— 新設計不得
   : > "$BASE/$fid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
 
-  run "$BIN" --abort "$fid"
+  run --separate-stderr "$BIN" --abort "$fid"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]     # R3：abort 對無人持鎖的 run 是 no-signal 清除
   [ ! -d "$BASE/$fid" ]
   kill -0 "$victim"                                    # victim 必須還活著
@@ -325,7 +325,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
     printf '%s\n' "$s" > "$BASE/$xid/status"
     : > "$BASE/$xid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
 
-    run "$BIN" --poll "$xid"
+    run --separate-stderr "$BIN" --poll "$xid"
     case "$s" in
       TIMEOUT*) [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ] ;;
       *)        [ "$status" -eq 2 ]; [[ "$output" == "FAILED 3 auth"* ]] ;;
@@ -338,7 +338,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '{"selftest_sleep":0,"output":"%s","max_time":30,"started_at":%s}\n' "$TMP/absent.md" "$(date +%s)" > "$BASE/$xid/meta.json"
   printf '0\n' > "$BASE/$xid/status"
   : > "$BASE/$xid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
-  run "$BIN" --poll "$xid"
+  run --separate-stderr "$BIN" --poll "$xid"
   [ "$status" -eq 2 ]; [ "$output" = "FAILED output missing or empty" ]
 }
 
@@ -349,7 +349,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   printf '9 boom\n' > "$BASE/$xid/status"
   : > "$BASE/$xid/claim"   # round 9：claim 檔由 doDetach 建立、caller 永不建立——手造的 run 要自己放
 
-  run "$BIN" --poll "$xid"
+  run --separate-stderr "$BIN" --poll "$xid"
   [ "$status" -eq 2 ]; [[ "$output" == "FAILED 9 boom"* ]]
   [ -f "$TMP/prev.md" ]
 }
@@ -358,7 +358,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "p"
   id="$output"
   printf 'garbage\n' > "$BASE/$id/meta.json"
-  run "$BIN" --poll "$id"
+  run --separate-stderr "$BIN" --poll "$id"
   [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ]
   sleep 1
   run pgrep -f -- "--_worker $id"; [ "$status" -ne 0 ]
@@ -972,7 +972,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
 
 @test "R9-A1b 正常 abort 不受影響：活 run 仍 ABORTED exit 0、run 已清；已結束的 run 併發 poll 仍拿 DONE" {
   run "$BIN" --detach --model m --effort e --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
-  run "$BIN" --abort "$id"
+  run --separate-stderr "$BIN" --abort "$id"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   [ -z "$(ls -d "$BASE/$id"* 2>/dev/null)" ]
   no_worker_for "$id"
@@ -1060,7 +1060,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   hp=$(hold_claim "$BASE/$id"); sleep 0.5                # 另一個 caller 持鎖：也不得換 inode
   [ "$(stat -f '%i' "$BASE/$id/claim")" = "$ino0" ]
   kill "$hp" 2>/dev/null || true; sleep 0.3
-  run "$BIN" --abort "$id"; [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+  run --separate-stderr "$BIN" --abort "$id"; [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
   no_worker_for "$id"
   # 靜態：任何用到 CLAIM_FILE 的 open 都不得帶 O_CREAT（caller 永不建立），
   # 而 doDetach 的建立點恰好一處（O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW 那一行，同時建 lock 與 claim）。

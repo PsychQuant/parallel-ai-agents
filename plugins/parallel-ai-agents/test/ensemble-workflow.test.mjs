@@ -532,6 +532,41 @@ test('#37 R7 S5 engine：--abort 的空 stdout／非零退出不是 leg 失敗�
   assert.ok(/Neither is a leg failure and neither is a verdict — do not retry, do not record it as a finding/.test(p), '沒有交代 abort 的非 ABORTED 結果不得重試、不得記成判決')
 })
 
+// ── #52：被放棄的 codex 席次要回報已知的花費 ─────────────────────────────────
+test('#52 prompt：失敗回報在結果之後帶 codex-call 的花費行（poll 或 --abort 印的），沒有就寫 spent unknown 加 model／effort，不估算', async () => {
+  const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', codexModel: 'model-x', codexEffort: 'low' })
+  assert.match(p, /copy, verbatim, the line starting with `\[codex-call\] spent `/)
+  assert.match(p, /the poll that gave FAILED or TIMEOUT, or the --abort you ran after `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER`/)
+  assert.ok(p.includes('`spent unknown: codex-call printed no cost line (model=model-x effort=low)`'), '沒有花費行時沒有規定寫法，或沒帶 model／effort')
+  assert.match(p, /Never estimate a number/)
+  assert.ok(p.indexOf('[codex-call] spent ') < p.indexOf('Then quote the stderr of that same invocation'), '花費行要排在 stderr 之前：body 是頭部優先截斷')
+})
+
+test('#52 prompt：早停（step 4）印出 ABORTED 而還能回答時，要回同一種失敗 finding 並帶花費行', async () => {
+  const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
+  const step4 = p.split('\n\n').find((x) => x.startsWith('4. '))
+  assert.match(step4, /When it printed `ABORTED` after an early stop and you can still answer, return the failure finding of step 3/)
+  assert.ok(step4.includes('`stopped before a terminal state, and --abort was run (exit code 0)`'), '早停的結果行沒有規定寫法')
+  assert.match(step4, /spent line from the stderr of that --abort/)
+})
+
+test('#52 花費行原樣進入 cross-model pass incomplete 的 body：遮罩不吃掉時間、model、effort 與 token 數，長的 stderr 也擠不掉它', async () => {
+  const spent = '[codex-call] spent wall_clock=421s model=gpt-5.6-sol effort=xhigh usage input=11 cached_input=5 output=13 reasoning=7'
+  const { out, f } = await failFinding(`TIMEOUT (exit code 3)\n${spent}\n` + 'stderr line\n'.repeat(200))
+  assert.ok(fencedPart(f.body).inner.split('\n').includes(spent), `花費行不見了或被改寫：${f.body.slice(0, 400)}`)
+  assert.equal(f.severity, 'INFO')
+  assert.equal(out.verdict, 'PASS')
+})
+
+test('#52 codex agent 沒跑完（skip／throw）：engine 只知道 model 與 effort，照實寫，其餘寫明不知道', async () => {
+  for (const mock of [skip('codex'), boom('codex')]) {
+    const [f] = codexOut(await runEnsemble({ ...CODEX_ON, codexModel: 'model|x', codexEffort: 'low' }, mock))
+    const line1 = f.body.split('\n')[0]
+    assert.ok(line1.includes('model ` model\\|x `') && line1.includes('effort ` low `'), `第 1 行沒有 model／effort（或 | 沒跳脫）：${line1}`)
+    assert.match(line1, /wall clock and token usage are not known/)
+  }
+})
+
 test('#37 T6 用 --poll <id> 分開 tool call 輪詢，且明說 id 來自 tool output、shell 變數不跨呼叫', async () => {
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
   assert.ok(p.includes(' --poll '), '沒有 --poll 子命令')
@@ -2423,7 +2458,8 @@ test('#76／#27 step 3 的「不要另起 run」只管這一輪在 step 2 輪詢
 test('#76／#27 到輪詢上限時寫出 --abort 實際印的字與它自己的 exit code，不寫死 (exit code 0)；兩份 SKILL.md 相同', async () => {
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
   assert.match(p, /`codex-call still answered RUNNING after 24 polls, the caller-side cap for --max-time 600; --abort printed: <its stdout, or nothing> \(exit code N\)` after `PAI_CODEX_POLL_CAP`, N being that --abort call's own exit status/)
-  assert.ok(!/--abort was run/.test(p), '仍寫死 abort 的結果')
+  // step 4（早停）規定的那一句只在 --abort 印 ABORTED 時用，那時 exit code 一定是 0；其餘段落不得寫死
+  assert.ok(!/--abort was run/.test(p.split('\n\n').filter((x) => !x.startsWith('4. ')).join('\n\n')), '仍寫死 abort 的結果')
   assert.match(p, /after `PAI_CODEX_POLL_CAP`, what it printed and its exit code belong in the one failure finding of step 3/, 'step 4 叫 agent 不要記，與 step 3 矛盾')
   for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
     const md = readFileSync(join(__dirname, '..', 'skills', skill, 'SKILL.md'), 'utf8')
@@ -2437,7 +2473,8 @@ test('#27／#76 提早停止、以及最後一次輪詢仍是 RUNNING，都要�
   for (const [args, cap] of [[{}, 24], [{ checkpoint: false, codexMaxTime: 900 }, 34]]) {
     const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', ...args })
     assert.match(p, /or if the output is unusable, or if you stopped early \(step 4\), return EXACTLY one failure finding/)
-    assert.match(p, /Whenever you stop early, still return the one failure finding of step 3, never an empty list; its result line is `stopped before a terminal state; --abort printed: <its stdout, or nothing> \(exit code N\)`/)
+    // --abort 印 ABORTED 時的那一句在 #52；其他答案（停不下來、別人已經收走）也要回
+    assert.match(p, /When that --abort answered anything else, return the same finding with `stopped before a terminal state; --abort printed: <its stdout, or nothing> \(exit code N\)`, N being its exit status\. Never return an empty list after an early stop\./)
     // 規定最多輪詢 cap 次，而 PAI_CODEX_POLL_CAP 要第 cap + 1 次才印得出來：守上限的 agent 也要知道下一步
     assert.ok(p.includes(`A poll ${cap} that still answers RUNNING is the cap too: treat it as \`PAI_CODEX_POLL_CAP\`.`), '守住上限的 agent 沒有下一步')
   }
@@ -2447,7 +2484,7 @@ test('#76 PAI_CODEX_NO_ANSWER 之後的 --abort 停不下 worker 時，失敗 fi
   for (const args of [{}, { checkpoint: false }]) {
     const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', ...args })
     const has = (t) => assert.ok(p.includes(t), `prompt 沒有：${t}`)
-    has('If the --abort you ran in step 2 after `PAI_CODEX_NO_ANSWER` exited non-zero, the worker may still be running and spending quota: end the report with one more line, `--abort: <its stdout, or nothing> (exit code M)`, M being its own exit status.')
+    has('If the --abort you ran in step 2 after `PAI_CODEX_NO_ANSWER` exited non-zero, the worker may still be running and spending quota: say so in one more line, `--abort: <its stdout, or nothing> (exit code M)`, M being its own exit status. Then quote the stderr') // 排在 stderr 之前：body 是頭部優先截斷
     has('after `PAI_CODEX_NO_ANSWER` in step 2 they do when it exited non-zero')
     has(`— unless its stderr calls the run id invalid or unknown and the \`<id>\` you filled in is not, character for character, the one step 1${args.checkpoint === false ? '' : ' (or step 0)'} printed: then run this same poll again with the right one)`)
   }
