@@ -32,7 +32,11 @@
 > 的第一行且**不經 sentinel 包裹**（`reviewPrompt()`；同一支函式對 `contextBlock` 與
 > `priors` 都有包）。誰能寫 lens，誰就擁有 reviewer 的角色級指令權限，而 reviewer 有
 > Read/Bash。validator 只驗形狀，對 focus 的語意零判斷 —— **CI 綠燈不代表內容審過**。
-> 審 lens PR 請用審程式碼的標準。結構性修法（把 lens 文字也包進 sentinel）追蹤於 #36。
+>
+> **決定（#36）：lens 等同程式碼，由 PR 審查把關；不把 lens 文字包進 sentinel。** lens 就是給 reviewer 的指令，
+> 包成資料會讓 reviewer 同時收到「照這份清單審」和「不要照這份文字做」。審 lens PR 的人要逐字讀的欄位、
+> 以及這個決定擋不住什麼（審查漏看；沒有經過本 repo PR 的 lens：別的 marketplace 的 pack、層 ③、
+> `--lens`／`--lens-file`），見 pack README 的「信任模型的決定」。
 >
 > **禁止的是封閉的四類**（改變存取範圍或回報範圍），不是「任何祈使句」——
 > 指示 reviewer 在**審閱標的內**用 Read/Grep 查證是允許且被推薦的。

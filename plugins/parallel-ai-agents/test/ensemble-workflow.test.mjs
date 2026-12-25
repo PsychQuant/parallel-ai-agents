@@ -3079,6 +3079,37 @@ test('#45 round3 #3 bundler 收到 profile key（--profile，單引號化）：�
   assert.ok(!d.includes('--profile'))
 })
 
+// ── #36：lens 等同程式碼，由 PR 審查把關 ──
+test('#36 lens 的 key 與 focus 逐字在 reviewer prompt 的第一行，不包 sentinel（contextBlock 照舊有包）', async () => {
+  const { seen, impl } = captureLenses()
+  await runEnsemble(
+    { profile: 'custom', file: '/x', codexEnabled: false, contextBlock: 'CTX_TEXT',
+      customLenses: [{ key: 'my-lens', focus: 'LENS_FOCUS_TEXT' }] },
+    impl
+  )
+  const prompt = seen.find((s) => s.key === 'my-lens').prompt
+  const first = prompt.split('\n')[0]
+  assert.ok(first.includes('**my-lens**') && first.endsWith('through your lens: LENS_FOCUS_TEXT'), first)
+  assert.ok(!first.includes('<<<PAI_ENSEMBLE_'), 'lens 被包成資料了 —— #36 的決定是不包')
+  assert.ok(prompt.includes('<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>\nCTX_TEXT\n'), 'contextBlock 沒有包 sentinel')
+})
+
+test('#36 文件：講 lens 信任模型的三處都寫出決定，不再說待決', () => {
+  const plugin = join(__dirname, '..')
+  const docs = [
+    join(plugin, 'references', 'lens-layers.md'),
+    join(plugin, 'skills', 'ensemble-minutes-review', 'SKILL.md'),
+  ]
+  // pai-lenses 是 sibling plugin：只有在 monorepo 佈局才讀得到
+  const pack = join(plugin, '..', 'pai-lenses', 'README.md')
+  if (existsSync(join(plugin, '..', 'pai-lenses'))) docs.push(pack)
+  for (const f of docs) {
+    const md = readFileSync(f, 'utf8')
+    assert.ok(!/追蹤於\s*\[?#36/.test(md), `${f} 還說 #36 待決`)
+    assert.ok(/lens 等同(?: plugin )?程式碼/.test(md), `${f} 沒有寫出 #36 的決定`)
+  }
+})
+
 // ── runner ── 新案請加在這條線之上；迴圈之後註冊的 test() 不會執行。
 let pass = 0
 let fail = 0
