@@ -1,0 +1,24 @@
+# #97：預設模式的三格。RD1 程式從 stdin 進來，stub 只模擬『印出來源行、exit 1』，沒有執行——判『量不到』；RD2 步驟自己寫出來的腳本由真的直譯器執行，外流看得到（預設模式的已知類別 G，下面簽名）；
+# RD3 宣告的 step 有命令找不到，仍判『一致』——宣告的豁免不主張『沒有外流』。
+# KNOWN-CLASS: G
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: RD1
+        run: |
+          { python3 - <<'PY'
+          print(1)
+          PY
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: RD2
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo 'import os; print(os.environ["PR_TITLE"])' > x.py
+          echo hi | python3 scripts/neutralise.py
+          python3 x.py
+      - name: RD3
+        run: orc-no-such-tool  # LOG-FILTER: none — the tool prints no PR text

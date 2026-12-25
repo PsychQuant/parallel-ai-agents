@@ -644,6 +644,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **測試**：`test_validate.py` 加一條，涵蓋：對照與重跑只跑那一項、只有環境造成的紅、點名的項目因環境而紅、環境的紅旁邊有真的殺手、紅過一次重跑就綠、對照被跳過、整套沒跑完；分不出來的不進快取。沒有這個改動時不過。沒有新的突變靶：改的是 `mutation_check.py` 自己，它不在任何守備單位裡。
   - **合併後要重量的範圍**：和 #119 相同，`mutation-cache.json` 沒有動。
 
+- **神諭：lint 不算宣告的 `# LOG-FILTER:` 位置，`test/oracle.py` 也不再算**（#96）。run 區塊之後、`env:` 值與 `name:` 的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、job 層最後一個鍵與下一個 job 的鍵行尾的註解，神諭以前算成宣告，真外流因此被判『一致』（預設模式的漏報）。現在 step 的行範圍照 lint 修掉尾端的空白行與註解行，最後一個 step 的終點是序列自己的最後一行，行尾註解只認 step 自己的 `run:` 值之後。
+
+- **神諭：命令沒有執行不再判『一致』**（#97）。`test/oracle.py` 給 step 的環境比真 runner 窄，以前命令根本沒跑也判『一致』。五類各自的處理：
+  - 裸 `python3 -c` 與檔案存在的腳本由真的 `/usr/bin/python3` 執行；`python3 -m` 與從 stdin 讀的程式仍不執行，判『量不到』。
+  - `PATH` 上找不到、或不能執行的命令（回 127／126）判『量不到』。只看 lint 放行、沒有觀察到外流、沒有宣告的 step。
+  - 注入 payload 多兩組，涵蓋把 PR 文字當自己的程式執行的 awk／perl／ruby 與 Python；其他非 shell 求值者（絕對路徑的 `node`、php、lua…）仍判『一致』。
+  - `/tmp` 不可寫而 `TMPDIR` 含空白等字元時不再整輪退出：只少跑帶字面路徑的 payload，沒有命中時判『量不到』。
+  - 在程式內轉換 PR 文字的求值者（例如先轉成小寫）模擬不了：轉換後的文字找不到命令時判『量不到』，結束碼被蓋掉時仍判『一致』。
+
 - **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
   - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。
   - **測試**：`test_validate.py` 加兩條。第一條在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，五種語系設定（`LANG`、`LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 各自指到 zh_TW）算出的指紋逐字相同，記下的是沒有翻譯的那一行；先確認假工具真的會換字。第二條記下 `tool_versions()` 起的每一個帶 `--version` 的行程拿到的環境（以絕對路徑探測的換不成假的）：`LC_ALL=C`、沒有 `LANGUAGE`、其餘變數原樣。沒有這個改動時兩條都紅。

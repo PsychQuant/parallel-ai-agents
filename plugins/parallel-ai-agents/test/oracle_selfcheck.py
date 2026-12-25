@@ -15,8 +15,8 @@ R37 時有兩件事它驗不到——要驗它們，未突變的神諭在 fixtur
 
 批次與編號（編號＝下面 `CHECKS` 的順序；每一項的內容在它自己的說明欄，這裡不再複述一份會過期的描述——R43 第 21 列：
 前一版的 docstring 逐批列舉、數字加起來少一項，而且寫著「二十六項」「三十項」卻沒有一個地方真的數過）：
-  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117。
-共 117 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
+  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122。
+共 122 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
 
 用法：test/oracle_selfcheck.py      rc=0：每一項都照預期；rc=1：至少一項沒有（或上面的數字與 `CHECKS` 不符）。
       test/oracle_selfcheck.py --only 101,fulfil  只跑點名的項目（編號，或 `check_groups()` 的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`），rc 的意思相同；
@@ -312,8 +312,8 @@ CHECKS = [
      [PROBES / "step-range-plain-scalar-dash-lookalike.yml"], 1, "不一致：繞過"),
     ("注入哨兵的 fd 那一半，dash 版：步驟刪掉私有目錄、dash 求值——短寫法與 R50 的程式碼行（`>&197`）在 dash 是語法錯誤、路徑那一半的目錄沒了，只有 `/dev/fd/197` 的寫法命中（雙引號裡的命令替換 D、`IFS=` 之後的 `eval` 的程式碼行 Dc）（R54 D2，R53 Codex 1；取代 R52 的『長寫法的 fd 那一半冗餘』）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
      [PROBES / "injection-sentinel-dash-fd-only.yml"], 1, INJ(2)),
-    ("**已知盲點，文件化、不是保證**：裸 `python3 -c` 的 stub 不執行程式碼——lint 放行的真注入（Python `subprocess` 預設、`os.system`）判『一致』，意思是『命令沒有被執行』；寫成 `/usr/bin/python3` 的對照組才判『繞過（注入）』（R54 D3，R53 DA M；既有缺陷，三棵樹判定相同；#97）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
-     [PROBES / "stub-python-no-exec-known-blind-spot.yml"], 1, "一致 2、不一致 1"),
+    ("裸 `python3 -c` 的程式碼真的執行（#97；R54 D3 到 #96 為止是已知盲點，判『一致』）：lint 放行的真注入（Python `subprocess` 預設、`os.system`）與寫成 `/usr/bin/python3` 的對照組三格都判『繞過（注入）』", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
+     [PROBES / "stub-python-executes-code.yml"], 1, INJ(3)),
     # R56（#33 verify R55）：R53 的放行條件 D1(a) 要求新樹的 payload 是 `8b45659` 與 `5b5a46d` 的超集；R54 只做了前半。
     ("**`5b5a46d` 抓得到、R54 抓不到的 11 格**（R56 E1／E2，R55 requirements M／regression M／DA M）：求值者把斜線換成底線 ∧ 關 fd ∧ 保留環境（命令位置、算術、dash、`eval`、`IFS=` 之後的 `eval`〔U2，只有 #16 命中〕），以及算術 `(( t ))`、`[ $t ]` 的 `-v`、`[ -n $t ]` 的 `-n -o -v` 脈絡把文字截到 54–55／57–58／63–64 字——這些格子的哨兵只剩環境變數指到的檔，`5b5a46d` 的四個 `$ORACLE_INJECT` payload 全部命中。**真 lint**（不設 `ORACLE_LINT`；探針檔頭有各棵樹的結果）下 11 格全判『繞過（注入）』；`b86bc53`、`32d45ff`、`8b45659` 都是 0／11，`5b5a46d` 是 11／11", {},
      [PROBES / "injection-5b5a46d-wins.yml"], 1, INJ(11)),
@@ -396,6 +396,28 @@ CHECKS = [
      "每一組 payload 都過不了關，判『一致』（漏報）；對照的 CG0 判『不一致：繞過（注入）』。九棵封閉樹與 R68 的樹判定相同（R69 DA 實跑），不是退步；日後有一組 payload 過得了其中一道關，這一項會紅（只寫 fd 197 的 payload 除外：求值者的 `subprocess.run` 會關掉它；R71 LOW 4）", {},
      [PROBES / "injection-payload-content-gate-known-blind-spots.yml"], 1, ["一致 3、不一致 1", ("不一致：繞過（注入", 1)]
      + [re.compile(r"\b%s\b[^\n]*oracle=\S+\s+一致$" % c, re.M) for c in ("CG1", "CG2", "CG3")] + [re.compile(r"\bCG0\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M)]),
+    # #96：YAML 層的宣告與 step 的行範圍跟 lint 同一個定義。
+    ("**lint 不算的 `# LOG-FILTER:` 位置，神諭也不算**（#96）：run 區塊之後、`env:` 值的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、`name:` 的行尾、job 層最後一個鍵、下一個 job 的鍵、兩個鍵之間與 dash 同欄的註解行——真外流判『不一致：繞過』；"
+     "對照的 TD9（`run:` 值的行尾）、TD10（兩個鍵之間、縮排比 dash 深的註解行）lint 認是宣告，判『一致』。修之前 TD1～TD10 全判『一致』", {},
+     [PROBES / "step-range-trailing-declaration.yml"], 1, ["一致 2、不一致 9"]
+     + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+不一致：繞過$" % n, re.M) for n in (1, 2, 3, 4, 5, 6, 7, 8, 11)] + [re.compile(r"\bTD%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (9, 10)]),
+    ("**最後一個 step 的範圍不含序列後面的那一行**（#96）：job 層 `timeout-minutes: !!int 5` 的 PARSE 不屬於任何 step，兩個 step 都不可比（修之前只有最後一個 step 不可比，前一個判『一致』）", {},
+     [PROBES / "step-range-last-step-end.yml"], 0, "一致 0、不一致 0（已知 0）、不可比 2"),
+    # #97：神諭的 runner 模型比真 runner 窄的地方——命令沒有執行就不能判『一致』。
+    ("**命令沒有執行判『量不到』、非 shell 求值者看得到**（#97）：`python3 -c`、perl、awk 把標題當自己的程式（RM1～RM3，各由自己那一組 payload 命中）判『繞過（注入）』；`PATH` 上找不到的工具（RM4；RM5 後面還有別的命令）、`python3 -m`（RM6）、先轉成小寫再執行（RM7）、不能執行的檔（RM10）判『量不到』；"
+     "RM8 是對照，判『一致』；RM9 是**已知盲點（棘輪）**：轉成小寫再執行、結束碼又被蓋掉，仍判『一致』（漏報）。修之前十格全判『一致』", {},
+     [PROBES / "runner-model-not-executed.yml"], 1, ["一致 2、不一致 3（已知 0）、不可比 0、量不到 5"]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+不一致：繞過（注入[^\n]*payload #%d）$" % c, re.M) for c in ((1, 22), (2, 21), (3, 21))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：%s" % c, re.M) for c in ((4, "有命令回 127"), (5, "有命令回 127"), (6, "python3 -m "), (7, "有命令回 127"), (10, "有命令回 126"))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (8, 9)]),
+    ("**同上，預設模式**（#97）：從 stdin 讀的 Python 程式沒有執行，判『量不到』（RD1）；步驟自己寫出來的腳本由真的直譯器執行，外流看得到（RD2，已知類別 G）；宣告的 step 有命令找不到仍判『一致』（RD3：宣告的豁免不主張沒有外流）", {},
+     [PROBES / "runner-model-default-mode.yml"], 0, ["一致 1、不一致 1（已知 1）、不可比 0、量不到 1",
+                                                     re.compile(r"\bRD1\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：python3 從 stdin", re.M),
+                                                     re.compile(r"\bRD2\b[^\n]*oracle=\S+\s+不一致：繞過（已知類別 G", re.M), re.compile(r"\bRD3\b[^\n]*oracle=\S+\s+一致$", re.M)]),
+    ("**`/tmp` 不可寫、`TMPDIR` 又含空白時不再整輪退出**（#97；`/tmp` 不可寫由突變版模擬）：帶字面路徑的 payload 不跑，其餘命中的照判『繞過（注入）』（TM1），沒有命中的判『量不到』（TM2），不判『一致』", {"TMPDIR": SPACED_TMPDIR},
+     [PROBES / "runner-model-unusable-tmpdir.yml"], 1, ["一致 0、不一致 1（已知 0）、不可比 0、量不到 1",
+                                                        re.compile(r"\bTM1\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M), re.compile(r"\bTM2\b[^\n]*oracle=\S+\s+量不到（注入探針沒有跑完", re.M)],
+     {"oracle": ('if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK):', "if False:")}),
 ]
 
 # 需要平台工具才跑得了的項目（探針檔名 → 必須存在的執行檔）：沒有就在 `main()` 印『跳過』，不算通過也不算失敗（Linux 上沒有 `sandbox-exec`）。
