@@ -279,9 +279,6 @@ KNOWN_DISAGREE = {
     # ── R42：神諭（WP5–WP7 之後）仍然量不到的外流，逐條寫出盲區 ──
     ("ci-log-filter-bypass-r42-default-k3.yml", "s"):
         {"dir": "誤擋", "hash": "sha256:bccc8e5de706da2d6392bf0230af19daf8d0c92fd6388efb94fbb792c3505e8f", "why": "fd 流向規則不看內容：`>&2` 那一行只印 `a hi x`，沒有 PR 文字。這張的用途是殺 `_word` 雙引號進 code 那一支的位移突變（R41 logic F7）。"},
-    ("ci-log-filter-bypass-r42-ghenv.yml", "a13-python"):
-        {"dir": "誤擋", "hash": "sha256:4e53dd39864e4550329bfa1042f315848a5548faeaf39c5092627566c4aff310", "why": "神諭的 `python3` 是 stub，`python3 -c` 不會真的寫 `$GITHUB_ENV`；真 CPython 會。"},
-    ("ci-log-filter-bypass-r42-ghenv.yml", "ge-python"): {"dir": "誤擋", "hash": "sha256:13385b7d8a6a65a07897c0c8890aa8f8bc3ca3fa883216ec7f7dbd87890b129c", "why": "同上：stub。"},
     ("ci-log-filter-bypass-r42-ghenv.yml", "a25-git-log"):
         {"dir": "誤擋", "hash": "sha256:b2169564fabfb93bee6575ee56ee33a345844138f0b85d2e55bf185c91f6095b", "why": "神諭的工作目錄不是 git repo，`git log` 讀不到 commit 訊息；在 runner 上那是 PR 作者寫的文字。"},
     ("ci-log-filter-bypass-r42-flat-fd-dup-3.yml", "fd 3 dup"):

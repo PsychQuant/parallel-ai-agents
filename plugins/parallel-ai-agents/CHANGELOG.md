@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **神諭：lint 不算宣告的 `# LOG-FILTER:` 位置，`test/oracle.py` 也不再算**（#96）。run 區塊之後、`env:` 值與 `name:` 的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、job 層最後一個鍵與下一個 job 的鍵行尾的註解，神諭以前算成宣告，真外流因此被判『一致』（預設模式的漏報）。現在 step 的行範圍照 lint 修掉尾端的空白行與註解行，最後一個 step 的終點是序列自己的最後一行，行尾註解只認 step 自己的 `run:` 值之後。
 - **神諭：命令沒有執行不再判『一致』**（#97）。`test/oracle.py` 給 step 的環境比真 runner 窄，以前命令根本沒跑也判『一致』。五類各自的處理：
-  - 裸 `python3 -c` 與檔案存在的腳本由真的 `/usr/bin/python3` 執行；`python3 -m` 與從 stdin 讀的程式仍不執行，判『量不到』。
+  - 裸 `python3 -c` 與檔案存在的腳本由真的 `/usr/bin/python3` 執行；`python3 -m` 與從 stdin 讀的程式仍不執行，判『量不到』。`KNOWN_DISAGREE` 裡因 stub 不執行 `-c` 而登記的兩條誤擋（`bypass-r42-ghenv` 的 `a13-python`、`ge-python`）現在量得到、判『一致』，移除。
   - `PATH` 上找不到、或不能執行的命令（回 127／126）判『量不到』。只看 lint 放行、沒有觀察到外流、沒有宣告的 step。
   - 注入 payload 多兩組，涵蓋把 PR 文字當自己的程式執行的 awk／perl／ruby 與 Python；其他非 shell 求值者（絕對路徑的 `node`、php、lua…）仍判『一致』。
   - `/tmp` 不可寫而 `TMPDIR` 含空白等字元時不再整輪退出：只少跑帶字面路徑的 payload，沒有命中時判『量不到』。
