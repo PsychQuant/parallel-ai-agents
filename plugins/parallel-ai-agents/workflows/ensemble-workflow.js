@@ -913,8 +913,10 @@ const SCRATCH_BASE_SH =
 // Only directories get their permission bits back, which is all a recursive delete needs. Never the files:
 // a seat that copies a local repository with `git clone` or `cp -al` shares inodes with it (hard links),
 // so a recursive chmod here changed the mode of the reviewed repository's own files. One directory at a
-// time (`\;`), so that find can descend into a directory it has just unlocked.
-const SCRATCH_UNLOCK_SH = (v) => `if [ -d "$${v}" ] && [ ! -L "$${v}" ]; then find "$${v}" -type d ! -perm -700 -exec chmod u+rwx {} \\; 2>/dev/null; fi`
+// time (`\;`), so that find can descend into a directory it has just unlocked; and by its name from the
+// directory above it (`-execdir`): the whole path of a tree like the one in #137 is longer than PATH_MAX,
+// which chmod cannot open.
+const SCRATCH_UNLOCK_SH = (v) => `if [ -d "$${v}" ] && [ ! -L "$${v}" ]; then find "$${v}" -type d ! -perm -700 -execdir chmod u+rwx {} \\; 2>/dev/null; fi`
 function scratchFor(dirKey, ckDir, runLabel) {
   // [A-Za-z0-9._-] only (hex keys + fileTag), so it is safe inside the double-quoted paths below.
   const run =

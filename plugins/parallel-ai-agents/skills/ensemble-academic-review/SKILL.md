@@ -590,16 +590,17 @@ Agent:
 # agent 執行四條命令，都由 engine 組好：啟動與輪詢逐值單引號化；輪詢的可變部分只有這是第幾次（<n>）與 run id；
 # 第三條是讀完後的刪除，可變部分只有 run id，DONE 印出的路徑不進任何命令（#76）；
 # 第四條是早停（context 快耗盡）或輪詢到上限時的 --abort '<id>'。
-# 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 直接以 path 當 prompt-file，
-#    bytes 不進命令列、不進 agent context。
+# 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 以 path 交給 pai-codex-bundle（#45）：
+#    檔案 → 原 path 直通當 --prompt-file；目錄 → 組成有上限的 bundle。bytes 不進命令列、不進 agent
+#    context。bundler 自己補 --prompt-file，不要再寫。
 #    Backend B 的 Codex 只收到 artifact，收不到 context。Backend A 的 engine 在 contextBlock 不超過
 #    8,000 字元時會把它（標明是資料）連同 artifact 交給 codex-call（#108）；那條命令由 engine
 #    組好，不要在這裡自己仿寫。
-"$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
+"$CLAUDE_PLUGIN_ROOT/bin/pai-codex-bundle" --profile academic -- "$ARTIFACT" -- \
+  "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
   --model '<CODEX_MODEL>' --effort '<CODEX_EFFORT>' \
   --service-tier fast --max-time 900 \
-  --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。" \
-  --prompt-file "$ARTIFACT"
+  --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。"
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。
@@ -695,7 +696,7 @@ Codex prompt 應包含：
       ```bash
       "$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" < '<dir>/codex-failure.txt'
       ```
-   4. **這條命令非零退出或跑不起來**（例如沒有 node）→ **不要**退回手動引用。只寫第 1 小步的固定文字（`FAILED`，不帶原因／`TIMEOUT`／`--detach failed`／`--poll gave no terminal state`／`codex-call's answer did not name this run's own output file`／`codex-call still answered RUNNING at the poll cap`）、終端行裡的 HTTP 狀態碼（`HTTP NNN`，若有）與 `(exit code N)`，並註明「診斷輸出未附（pai-bound-external 無法執行）」。暫存檔裡是還沒遮罩的原文：這時一樣跑第 3 小步的 `rm -f` 與 `rmdir`。
+   4. **這條命令非零退出或跑不起來**（例如沒有 node）→ **不要**退回手動引用。只寫第 1 小步的固定文字（`FAILED`，不帶原因／`TIMEOUT`／`--detach failed`／`--poll gave no terminal state`／`codex-call's answer did not name this run's own output file`／`codex-call still answered RUNNING at the poll cap`，這時不附 `--abort` 印的字，N 照樣用它的 exit code）、終端行裡的 HTTP 狀態碼（`HTTP NNN`，若有）與 `(exit code N)`，並註明「診斷輸出未附（pai-bound-external 無法執行）」。暫存檔裡是還沒遮罩的原文：這時一樣跑第 3 小步的 `rm -f` 與 `rmdir`。
 
 ### Phase 4: 合併去重 + 寫入本輪結果
 

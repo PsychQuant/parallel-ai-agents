@@ -2430,7 +2430,7 @@ test('#108 有 artifact 也有 contextBlock：codex-call 的 --prompt-file 是�
     assert.ok(!existsSync(tmp), `${shell}: 暫存的 prompt 檔沒有刪掉`)
     assert.match(readFileSync(join(dir, 'mode'), 'utf8'), /^-rw-------/, `${shell}: 暫存檔不是 600`)
     assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').split('\n'),
-      ['--detach', '--model', "m'1", '--effort', 'xhigh', '--service-tier', 'fast', '--max-time', '45', '--instructions', '你是嚴謹的程式碼審閱者，用繁體中文輸出，逐點列出問題並標注嚴重性。', '--prompt-file', tmp, ''],
+      ['--detach', '--model', "m'1", '--effort', CODEX_ARGS.codexEffort, '--service-tier', 'fast', '--max-time', '45', '--instructions', '你是嚴謹的程式碼審閱者，用繁體中文輸出，逐點列出問題並標注嚴重性。', '--prompt-file', tmp, ''],
       `${shell}: codex-call 的 argv 不對`)
     const got = readFileSync(join(dir, 'seen'))
     const head = got.subarray(0, got.length - bytes.length).toString('utf8')
@@ -2652,7 +2652,8 @@ test('#27 T1 codexPrompt 的失敗配方：每一支都帶 (exit code N)、引�
   assert.ok(!/Line 1 ALWAYS ends in/.test(p), '仍宣稱第 1 行一律以 (exit code N) 結尾，與多行 FAILED 的規則矛盾')
   assert.ok(/append the exit code to the last one — line 1 then does NOT end in it/.test(p), '多行 FAILED 的 exit code 位置沒講清楚')
   for (const branch of ['`--detach failed (exit code N)`', '`FAILED <reason> (exit code N)`', '`TIMEOUT (exit code N)`',
-    '`--poll gave no terminal state (exit code N)`', '(exit code 0)`']) {
+    '`--poll gave no terminal state (exit code N)`', '(exit code 0)`',
+    '`the artifact could not be assembled, so codex-call was not started (exit code N)`']) {
     assert.ok(p.includes(branch), `失敗配方缺少這一支（或沒帶 exit code）：${branch}`)
   }
   // #9：FAILED 的原因可能跨行；--poll 以 exit 1 結束（無終態）時不要重試
@@ -3300,7 +3301,7 @@ test('#45 T1 path 模式（file）經 pai-codex-bundle 交給 codex-call，不�
     'args.file 仍被直接當 --prompt-file —— 目錄時 codex-call 讀不了，這正是 #45')
 })
 
-test('#45 T2 path 模式仍不叫 agent 讀 artifact／組 shell（#37 不變式延伸到目錄）', async () => {
+test('#45 T2 沒有 context 的 path 模式仍不叫 agent 讀 artifact／組 shell（#37 不變式延伸到目錄）', async () => {
   const p = await codexPromptFor({ profile: 'code', file: '/repo/src' })
   for (const phrase of ['read it fully with your file-read tool', 'to get the content under review', 'read every source file']) {
     assert.ok(!p.includes(phrase), `codex prompt 仍要求讀 artifact 進 context（命中 "${phrase}"）`)
