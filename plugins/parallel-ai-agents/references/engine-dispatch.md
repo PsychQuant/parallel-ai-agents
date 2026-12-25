@@ -38,7 +38,7 @@ cmp "<回傳的 Script file>" "<plugin 目錄>/workflows/ensemble-workflow.js"
 | **沒有 `Workflow` tool**：舊版 Claude Code、設定關掉了 workflow，或 deny 規則把它拿掉，從這裡分不出來 | workflow backend 不可用；報告裡寫出這三種可能 |
 | **接回**（帶 `resumeFromRunId`）被拒 | 照錯誤訊息處理：原來的 run 還在跑就等它結束或停掉它；沒有可以接回的紀錄，就以同一組 args 開新的 run。原來的 run 還在跑時，不得改跑 legacy 流程 |
 | **參數寫錯，沒有啟動**。例如 `Must provide script, name, or scriptPath` | 照錯誤訊息改好再呼叫，不改跑 legacy 流程 |
-| **參數寫錯，但拿到了 Run ID**：沒有派出 agent 就結束。finding 是 `unknown ensemble profile` 或 `no active lenses after composition`，或 run 以 `invalid agentModel`、`invalid agentEffort`、`invalid checkpoint`、`invalid checkpointDir`、`invalid checkpointRun`、`invalid codexServiceTier`，或 `the codex leg is on but codexModel …`（少給 `codexModel`／`codexEffort`，依 [`codex-governance.md`](codex-governance.md) 解析）失敗 | 改好參數，開新的 run；不用同一組參數接回，不改跑 legacy 流程 |
+| **參數寫錯，但拿到了 Run ID**：沒有派出 agent 就結束。finding 是 `unknown ensemble profile` 或 `no active lenses after composition`，或 run 以 `invalid agentModel`、`invalid agentEffort`、`invalid checkpoint`、`invalid checkpointDir`、`invalid checkpointRun`、`invalid codexServiceTier`、`invalid priors`、`invalid <參數名>`（文字參數給成物件或陣列，或路徑帶換行等控制字元），或 `the codex leg is on but codexModel …`（少給 `codexModel`／`codexEffort`，依 [`codex-governance.md`](codex-governance.md) 解析）失敗 | 改好參數，開新的 run；不用同一組參數接回，不改跑 legacy 流程 |
 | **開新的 run 被拒**：參數也對，沒有 Run ID，是 Workflow 自己回報跑不起來。例如 `Workflow "parallel-ai-agents:pai-ensemble" not found` | workflow backend 不可用 |
 | **有 Run ID，席次跑到一半才失敗** | 是 run 失敗，不是 backend 不可用：依 `checkpoint-protocol.md` 接回，或回報失敗。決定不接回時，刪掉暫存檔 |
 

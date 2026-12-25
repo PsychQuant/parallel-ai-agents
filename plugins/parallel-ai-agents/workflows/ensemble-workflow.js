@@ -1246,8 +1246,8 @@ function fileTag(label) {
 // A seat's checkpoint is keyed on ITS OWN inputs: the prompt it would get with checkpointing off,
 // plus the dispatch model. A change that does not reach a seat (another lens's priors, the codex
 // model, the DA focus) leaves that seat's prompt and its partial file untouched. Its journal entry
-// is a different matter: the journal's key chains over the calls in dispatch order, so every call
-// after the first changed one runs again (references/checkpoint-protocol.md). The DA's key covers
+// is a different matter: after an args edit, every call after the first changed one in dispatch order
+// runs again, also one whose own prompt did not change (references/checkpoint-protocol.md). The DA's key covers
 // the reviewer results it is shown, so a new run whose reviewers concluded differently never
 // inherits an earlier DA's rebuttals.
 function seatKey(ck, bodyWithoutCheckpoint) {
@@ -1344,10 +1344,9 @@ const CKDIR_PY = [
 //   over 20,000 entries, or unreadable)      → DISABLED, the old file untouched
 // A done mark means the seat FINISHED in an earlier run. It is seen by a NEW run with the same
 // inputs — which must not inherit an earlier run's conclusions — and, as a cost, by a finished seat
-// re-dispatched on resume: the journal is a prefix cache, so every call issued after the first call
-// with no cached result (an args edit, or a call that was interrupted or errored) runs again, and a
-// seat cut off between writing done and the harness journaling its answer has no cached result
-// itself (references/checkpoint-protocol.md, known limits). Any exception → DISABLED, exit 0, and
+// re-dispatched on resume: after an args edit, every call after the first changed one in dispatch order
+// runs again, and a seat cut off between writing done and the harness journaling its answer has no
+// cached result itself (references/checkpoint-protocol.md, known limits). Any exception → DISABLED, exit 0, and
 // the prompt treats "no PAI_CHECKPOINT line at all" (python3 missing) the same way.
 // FRESH is printed only after the file exists, so a failing create shows DISABLED alone.
 // Records are split on "\n" only, so a hand-edited line holding a raw U+2028/U+2029/U+0085 is not
@@ -2462,15 +2461,16 @@ const codexThunk = codexOn
           : { lens: 'codex', findings: codexFindings(r.findings || []), ok: true, label: 'codex', resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
         .catch((e) => ({ lens: 'codex', findings: [], ok: false, agentFailure: { kind: 'errored', error: e && e.message != null ? e.message : e } }))
   : null
-// #103: rides the same barrier, LAST in the array. The journal is a prefix cache over the calls in
-// dispatch order: the longest unchanged prefix returns cached results, and the first edited, new,
-// interrupted or errored call and every call after it run again, even with an unchanged prompt
-// (Workflow primitive docs; measured 2026-10-20 after an args edit, and 2026-11-02 in a resumed
-// run whose already-answered codex and init calls ran again behind lens calls that had failed). The init
+// #103: rides the same barrier, LAST in the array. After an args edit the journal answers only the calls
+// before the first changed one in dispatch order; that call and every call after it run again, even with
+// an unchanged prompt (Workflow primitive docs; measured 2026-10-20 and, on Claude Code 2.1.358,
+// 2026-12-25). A call that was cut off or failed is different: only what was issued after it ended runs
+// again, so the finished seats of this barrier keep their results (#158, references/checkpoint-protocol.md;
+// older versions ran them again). The init
 // prompt carries the whole args, so it changes with ANY edit; placing it last keeps an edit from
 // invalidating the reviewers. Codex goes after the lenses for the same reason (codexModel /
 // codexEffort / codexCallPath only reach it); the cost is that a finished codex seat runs again,
-// and pays for a new codex-call, whenever a lens call before it has no cached result. It is not a reviewer: it is not counted in
+// and pays for a new codex-call, whenever a lens call before it changed. It is not a reviewer: it is not counted in
 // stats.agents / maxAgents / integrity — with checkpointing on, the run dispatches stats.agents + 2
 // agents: this one (stats.checkpoint.initDispatched) and scratch-cleanup (stats.scratch.cleanupDispatched),
 // plus one per retried seat (stats.retriedSeats).
