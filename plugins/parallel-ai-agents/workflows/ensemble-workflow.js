@@ -112,8 +112,10 @@
  * { enabled, dir?, argsDigest, argsFile?, initDispatched?, argsSaved?, resumedSeats?, disabledSeats? }. Checkpoint protocol (file layout, resume vs re-run,
  * what a caller may do with partial results): references/checkpoint-protocol.md.
  * stats.retriedSeats (#124) = [{ seat, recovered }]: lens / devil's-advocate seats whose agent() call
- * failed and was dispatched once more (seat = its label, e.g. review:security#2); recovered = the second
- * call returned a result. Those extra dispatches are not counted in stats.agents or maxAgents.
+ * failed (rejected, or returned null) and was dispatched once more (seat = its label, e.g. review:security#2);
+ * recovered = the second call returned a result. null is also what a seat the USER skipped returns, and
+ * the script cannot tell the two apart, so a skipped seat is asked once more and listed here too.
+ * Those extra dispatches are not counted in stats.agents or maxAgents.
  *
  * MODEL-ROUTING CONFIRMED LIVE (#20, 2026-07-02): two 6-agent ensemble runs on this same
  * Workflow runtime + opts contract — wf_6c1d8ee6-5f3 and wf_d44fa55e-65a (the verify run of
@@ -1995,35 +1997,48 @@ if (replicas < requested) {
 // Phase 1 (barrier): every base lens × replicas + optional Codex run concurrently and
 // independently. A barrier is correct: the devil's-advocate (phase 2) needs every reviewer's
 // findings to refute them. Each thunk CATCHES its own error AND treats a null agent() return
-// (the runtime hands back null when the user SKIPS an agent mid-run) as ok:false — both are
+// (the user SKIPPED the agent mid-run, or its API call failed for good) as ok:false — both are
 // "this lens did not actually review", so both must surface as a fail-closed integrity finding
 // downstream, never a silent pass. (A null slipping through as ok:true with empty findings was a
 // fail-OPEN false-green-light, caught by this harness's own dogfood.) Each finding's lens is forced
 // to the assigned key so an agent cannot mislabel its attribution.
-// #124: a lens or devil's-advocate call that REJECTS is dispatched once more, with the same prompt and
-// opts, before the seat is recorded as not completed; a second rejection keeps the fail-closed result.
-// A null return (the user skipped the agent) is never retried. The retry happens inside the seat's own
-// thunk, so the barrier — and with it the devil's-advocate — waits for it, and the DA sees every seat
-// that completed. Whether the runtime puts the cause in the rejection is not documented: when it hands
-// over a message, one that reads like a usage limit, a refusal, a cancellation or an interruption is not retried (the
-// patterns below are a guess at wording no one has captured); with no message the retry is unconditional.
-// With checkpointing on, the second call reads the first call's partial file (same seat key), so it
-// continues from what the first call recorded and may report RESUME (stats.checkpoint.resumedSeats).
-// The codex seat (non-blocking, and a retry would pay for a second codex-call) and checkpoint-init are
-// not retried.
-const NO_RETRY_MESSAGE = /usage limit|session limit|limit reached|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your limit|cancell?ed|\babort|interrupt/i
+// #124: a lens or devil's-advocate call that FAILS is dispatched once more, with the same prompt and
+// opts, before the seat is recorded as not completed; a second failure keeps the fail-closed result.
+// Two shapes count as a failure:
+// - null. The Workflow docs: agent() "returns null if the user skips the agent mid-run or the subagent
+//   dies on a terminal API error after retries". The second case is the one #124 is about (ENOTFOUND,
+//   5xx, overloaded). The script cannot tell it from the first, so a seat the user skipped is asked
+//   once more; skipping it again leaves it not completed.
+// - a rejection, unless its message reads like a usage limit, a refusal, a cancellation or an
+//   interruption (the patterns below: some are strings the client prints, the rest are guesses, and
+//   whether they ever arrive as a rejection is not documented); with no message it is retried.
+//   A usage limit that arrives as null carries no message either, and costs one more call.
+// The retry happens inside the seat's own thunk, so the barrier — and with it the devil's-advocate —
+// waits for it, and the DA sees every seat that completed.
+// With checkpointing on, the second call reads the first call's partial file (same seat key): it
+// continues from what the first call recorded and may report RESUME (stats.checkpoint.resumedSeats),
+// or starts over when the first call had already written `done`.
+// Not retried: the codex seat (non-blocking, and a retry would pay for a second codex-call),
+// checkpoint-init and scratch-cleanup (their failure is only an INFO note).
+const NO_RETRY_MESSAGE = /usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your limit|cancell?ed|\babort|interrupt/i
 const retriedSeats = []
 function agentRetryOnce(prompt, opts) {
-  return agent(prompt, opts).catch((e) => {
-    const msg = e && typeof e.message === 'string' ? e.message : typeof e === 'string' ? e : ''
-    if (msg && NO_RETRY_MESSAGE.test(msg)) throw e
+  const again = () => {
     const entry = { seat: opts.label, recovered: false }
     retriedSeats.push(entry)
     return agent(prompt, opts).then((r) => {
       entry.recovered = r != null
       return r
     })
-  })
+  }
+  return agent(prompt, opts).then(
+    (r) => (r == null ? again() : r),
+    (e) => {
+      const msg = e && typeof e.message === 'string' ? e.message : typeof e === 'string' ? e : ''
+      if (msg && NO_RETRY_MESSAGE.test(msg)) throw e
+      return again()
+    }
+  )
 }
 
 log(CKPT ? `pai-ensemble: checkpoint → ${CKPT.display}` : 'pai-ensemble: checkpoint disabled (checkpoint:false)')
@@ -2040,7 +2055,7 @@ for (const l of activeLenses) {
         model: AGENT_MODEL,
       })
         .then((r) => (r == null
-          ? { lens: l.key, findings: [], ok: false }                                   // user-skipped → fail-closed
+          ? { lens: l.key, findings: [], ok: false }                                   // no result twice (#124) → fail-closed
           : { lens: l.key, findings: (r.findings || []).map((f) => ({ ...f, lens: l.key })), ok: true, label: reviewLabel(l, k, replicas), resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
         .catch(() => ({ lens: l.key, findings: [], ok: false }))
     )
@@ -2150,7 +2165,7 @@ const reviewerResults = round1.filter((r) => r.lens !== 'codex')
 phase('adversarial')
 const da = await agentRetryOnce(daPrompt(profile, reviewerResults, A, CKPT), { schema: CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA, label: 'devils-advocate', phase: 'adversarial', model: AGENT_MODEL, ...REVIEWER_EFFORT_OPT })
   .then((r) => (r == null
-    ? { findings: [], ok: false }                                                      // user-skipped DA → fail-closed
+    ? { findings: [], ok: false }                                                      // no result twice (#124) → fail-closed
     : { findings: (r.findings || []).map((f) => ({ ...f, lens: 'devils-advocate' })), ok: true, resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
   .catch(() => ({ findings: [], ok: false }))
 
@@ -2189,7 +2204,7 @@ if (codexOn && !okLenses.has('codex')) {
   // the runtime's error — external text — bounded and fenced as quoted data, never spliced mid-sentence.
   const fail = (round1.find((r) => r.lens === 'codex') || {}).agentFailure || { kind: 'unknown' }
   const what = fail.kind === 'skipped'
-    ? 'was skipped — the runtime returned no result (typically the user skipped the agent)'
+    ? 'returned no result — the user skipped it, or its API call failed for good (the runtime does not say which)'
     : fail.kind === 'errored' ? 'errored' : 'did not complete (no reason available)'
   let body = `the codex lens AGENT ${what}; this is not a codex-call failure report (that would be the codex lens's own "${CODEX_LEG_FAILED_TITLE}" finding with codex-call's reason). Process gap, surfaced but non-blocking (the Claude-lens verdict stands).`
   if (fail.kind === 'errored') {

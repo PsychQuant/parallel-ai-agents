@@ -201,8 +201,9 @@ test('error (throw) a core lens → fail-closed HIGH', async () => {
   assert.ok(out.findings.some((f) => f.lens === 'correctness' && f.severity === 'HIGH' && /did not complete/.test(f.title)))
 })
 
-// #124：lens 或 DA 的呼叫失敗（reject）時重派一次；第二次也失敗才記為沒完成（fail-closed 不變）。
-// failTimes(label, n, err)：該 label 的前 n 次呼叫 throw err，之後正常回傳；calls 記每個 label 被派了幾次。
+// #124：lens 或 DA 的呼叫失敗時重派一次；第二次也失敗才記為沒完成（fail-closed 不變）。失敗有兩種形狀：
+// reject，以及 null（runtime 的文件：使用者略過，或 API 錯誤在它自己重試之後仍失敗，agent() 都回 null）。
+// failTimes(label, n, err)：該 label 的前 n 次呼叫 throw err（err 是 null 時回 null），之後正常回傳；calls 記每個 label 被派了幾次。
 const failTimes = (label, n, err = new Error("API Error: Can't reach the API server (ENOTFOUND)")) => {
   const calls = new Map()
   const order = []
@@ -210,15 +211,15 @@ const failTimes = (label, n, err = new Error("API Error: Can't reach the API ser
     const c = (calls.get(o.label) || 0) + 1
     calls.set(o.label, c)
     order.push(o.label)
-    if (o.label === label && c <= n) throw err
+    if (o.label === label && c <= n) { if (err === null) return null; throw err }
     return { findings: [], saved: true }
   }
   return { calls, order, impl }
 }
 
-test('#124 lens 失敗一次後重派成功：席次算完成、verdict PASS、retriedSeats 列出；DA 在重派之後才開始', async () => {
-  for (const ck of [{ checkpoint: false }, {}]) {
-    const m = failTimes('review:security', 1)
+test('#124 lens 失敗一次（reject 或 null）後重派成功：席次算完成、verdict PASS、retriedSeats 列出；DA 在重派之後才開始', async () => {
+  for (const [ck, err] of [[{ checkpoint: false }, undefined], [{}, undefined], [{ checkpoint: false }, null], [{}, null]]) {
+    const m = failTimes('review:security', 1, err)
     const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false, ...ck }, m.impl)
     assert.equal(out.verdict, 'PASS', JSON.stringify(out.findings))
     assert.equal(out.stats.integrity, 0)
@@ -230,25 +231,36 @@ test('#124 lens 失敗一次後重派成功：席次算完成、verdict PASS、r
   }
 })
 
-test('#124 lens 連續失敗兩次：維持 HIGH integrity（fail-closed），只重派一次，retriedSeats 標 recovered:false', async () => {
-  const m = failTimes('review:correctness', 2)
-  const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
-  assert.equal(out.verdict, 'FINDINGS')
-  assert.ok(out.findings.some((f) => f.lens === 'correctness' && f.severity === 'HIGH' && f.title === 'correctness lens did not complete'))
-  assert.equal(m.calls.get('review:correctness'), 2, '應該只多派一次')
-  assert.deepEqual(out.stats.retriedSeats, [{ seat: 'review:correctness', recovered: false }])
+test('#124 lens 連續失敗兩次（reject、null 或各一次）：維持 HIGH integrity（fail-closed），只重派一次，retriedSeats 標 recovered:false', async () => {
+  const boom2 = new Error('ECONNRESET')
+  for (const errs of [[boom2, boom2], [null, null], [boom2, null], [null, boom2]]) {
+    let calls = 0
+    const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, async (_p, o) => {
+      if (o.label !== 'review:correctness') return { findings: [], saved: true }
+      const err = errs[calls++]
+      if (err) throw err
+      return err === null ? null : { findings: [] } // 第三次以後會成功：多派一次就會被看到
+    })
+    const how = errs.map((e) => (e ? 'reject' : 'null')).join(' → ')
+    assert.equal(out.verdict, 'FINDINGS', how)
+    assert.ok(out.findings.some((f) => f.lens === 'correctness' && f.severity === 'HIGH' && f.title === 'correctness lens did not complete'), how)
+    assert.equal(calls, 2, `${how}：應該只多派一次`)
+    assert.deepEqual(out.stats.retriedSeats, [{ seat: 'review:correctness', recovered: false }], how)
+  }
 })
 
-test('#124 DA 失敗一次後重派成功；連續兩次 → HIGH；replica 各自重派', async () => {
-  const once = failTimes('devils-advocate', 1)
-  const ok = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, once.impl)
-  assert.equal(ok.verdict, 'PASS')
-  assert.equal(ok.stats.daOk, true)
-  assert.deepEqual(ok.stats.retriedSeats, [{ seat: 'devils-advocate', recovered: true }])
-  const twice = failTimes('devils-advocate', 2)
-  const bad = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, twice.impl)
-  assert.ok(bad.findings.some((f) => f.lens === 'devils-advocate' && f.severity === 'HIGH' && /did not complete/.test(f.title)))
-  assert.equal(twice.calls.get('devils-advocate'), 2)
+test('#124 DA 失敗一次（reject 或 null）後重派成功；連續兩次 → HIGH；replica 各自重派', async () => {
+  for (const err of [undefined, null]) {
+    const once = failTimes('devils-advocate', 1, err)
+    const ok = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, once.impl)
+    assert.equal(ok.verdict, 'PASS')
+    assert.equal(ok.stats.daOk, true)
+    assert.deepEqual(ok.stats.retriedSeats, [{ seat: 'devils-advocate', recovered: true }])
+    const twice = failTimes('devils-advocate', 2, err)
+    const bad = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, twice.impl)
+    assert.ok(bad.findings.some((f) => f.lens === 'devils-advocate' && f.severity === 'HIGH' && /did not complete/.test(f.title)))
+    assert.equal(twice.calls.get('devils-advocate'), 2)
+  }
   const rep = failTimes('review:security#2', 1)
   const r = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false, replicas: 2 }, rep.impl)
   assert.equal(r.verdict, 'PASS')
@@ -257,12 +269,11 @@ test('#124 DA 失敗一次後重派成功；連續兩次 → HIGH；replica 各�
   assert.deepEqual(r.stats.retriedSeats, [{ seat: 'review:security#2', recovered: true }])
 })
 
-test('#124 不重派：使用者略過（null）、看起來是用量上限、拒答、取消或中斷的錯誤、codex 與 checkpoint-init；沒有失敗時 retriedSeats 為空', async () => {
-  const calls = new Map()
-  const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, async (_p, o) => { calls.set(o.label, (calls.get(o.label) || 0) + 1); return o.label === 'review:security' ? null : { findings: [] } })
-  assert.equal(calls.get('review:security'), 1, 'null（使用者略過）被重派')
-  assert.deepEqual(out.stats.retriedSeats, [])
-  for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter']) {
+test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯誤、codex 與雜務席次（reject 或 null）；沒有失敗時 retriedSeats 為空', async () => {
+  const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
+  assert.deepEqual(none.stats.retriedSeats, [])
+  for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
+    "You've hit your monthly spend limit", "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
     const m = failTimes('review:security', 2, new Error(msg))
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
     assert.equal(m.calls.get('review:security'), 1, `「${msg}」被重派`)
@@ -285,11 +296,13 @@ test('#124 不重派：使用者略過（null）、看起來是用量上限、�
   assert.equal(bareCalls, 2)
   assert.equal(b.verdict, 'PASS')
   assert.deepEqual(b.stats.retriedSeats, [{ seat: 'review:security', recovered: true }])
-  for (const label of ['codex', 'checkpoint-init']) {
-    const m = failTimes(label, 1)
-    const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc' }, m.impl)
-    assert.equal(m.calls.get(label), 1, `${label} 被重派`)
-    assert.deepEqual(o.stats.retriedSeats, [])
+  for (const label of ['codex', ...MECHANICAL_SEATS]) {
+    for (const err of [undefined, null]) {
+      const m = failTimes(label, 1, err)
+      const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc' }, m.impl)
+      assert.equal(m.calls.get(label), 1, `${label} 被重派（${err === null ? 'null' : 'reject'}）`)
+      assert.deepEqual(o.stats.retriedSeats, [])
+    }
   }
 })
 
