@@ -3819,11 +3819,48 @@ test('#73 T8b 失敗回報看本文的形狀，不只看標題：沒有 file 的
     const { f: h } = await codexFindingTitled({ file: null, body: '`FAILED 401 "access_token":"sekrit73" /Users/localuser01/.codex/auth.json (exit code 2)`', ...g }, (x) => x.title === g.title)
     assert.ok(!h.body.includes('sekrit73') && !h.body.includes('localuser01') && fencedPart(h.body), `「${g.title}」的 body 沒被保護：${h.body}`)
   }
+  // INFO、沒有 file，片語在標題中間、本文沒有結果行 → 也保護
+  const { f: mid } = await codexFindingTitled({ severity: 'INFO', title: 'The cross-model pass failed', file: null, body: 'HTTP 401 "access_token":"sekrit73" /Users/localuser01/x' }, (x) => /pass failed$/.test(x.title))
+  assert.ok(!mid.body.includes('sekrit73') && !mid.body.includes('localuser01') && fencedPart(mid.body), `片語在標題中間的 body 沒被保護：${mid.body}`)
   // 席次漏寫 (exit code N) 時，還有 codex-call 自己的 stderr 前綴可認；前綴從 codex-call 的原始碼取，不寫死
   const prefix = /func log\(_ msg: String\) \{\s*writeStderr\("([^\\"]+)\\\(msg\)/.exec(readFileSync(join(__dirname, '..', 'bin', 'codex-call'), 'utf8'))
   assert.ok(prefix, '找不到 codex-call 的 log()')
   const { f: g } = await codexFindingTitled({ severity: 'INFO', title: 'Codex leg failed', file: null, body: `${prefix[1]}worker.log tail:\nreading /Users/localuser01/.codex/auth.json with password=sekrit73` }, (x) => x.title === 'Codex leg failed')
   assert.ok(!g.body.includes('sekrit73') && !g.body.includes('localuser01') && fencedPart(g.body), `只有 codex-call stderr 的 body 沒被保護：${g.body}`)
+})
+
+// step 3、4 規定的每一種結果行，從 prompt 本身取：prompt 改了用字而保護規則沒跟上時，這裡會紅。
+async function reportLines(args) {
+  const p = await codexPromptFor(args)
+  const fill = (t) => t.replace('<reason>', '429 HTTP 429: usage_limit_reached').replace(/<[^<>]*>/g, 'x').replace(/ M\)$/, ' 1)').replace(/ N\)$/, ' 2)')
+  const lines = [...p.matchAll(/`([^`\n]+ \(exit code [N0]\))`/g)].map((m) => fill(m[1]))
+  const spent = [...p.matchAll(/`(spent unknown: [^`\n]+)`/g)].map((m) => m[1])
+  return { lines: [...new Set(lines)], spent: [...new Set(spent)] }
+}
+
+test('#73 T8e step 3、4 規定的每一種結果行、codex-call 與 pai-codex-repo 的每一種 FAILED 原因，單獨出現時標題換了寫法也遮罩', async () => {
+  const read = (f) => readFileSync(join(__dirname, '..', 'bin', f), 'utf8')
+  const own = async (args, least, extra) => {
+    const { lines, spent } = await reportLines(args)
+    assert.ok(lines.length >= least, `從 prompt 取到的結果行太少：\n${lines.join('\n')}`)
+    assert.equal(spent.length, 1, JSON.stringify(spent))
+    return { args, lines: [...lines, 'TIMEOUT', ...spent, ...extra] }
+  }
+  const call = read('codex-call')
+  const callReasons = [...call.matchAll(/(?:line: |print\((?:haveOutput \? )?)"(FAILED [a-z][^"\\]*)/g)].map((m) => m[1])
+  const repoReasons = [...read('pai-codex-repo').matchAll(/finish\(run, 'failed', '([^'%]+)/g)].map((m) => `FAILED ${m[1]}`)
+  assert.ok(new Set(callReasons).size >= 3 && new Set(repoReasons).size >= 3, JSON.stringify({ callReasons, repoReasons }))
+  for (const { args, lines } of [
+    await own({ profile: 'code', file: '/x' }, 10, [...callReasons, 'FAILED status missing', 'PAI-BUNDLE-TRUNCATED: gaps: x=1', 'PAI-BUNDLE-IGNORED-ROOT: x']),
+    await own(REPO_ARGS, 9, [...repoReasons, 'pai-codex-repo: no such run', 'PAI-CODEX-REPO: codex=x']),
+  ]) {
+    for (const line of lines) {
+      const body = `${line}\n"access_token":"sekrit73" /Users/localuser01/.codex/auth.json`
+      const out = await runEnsemble({ ...CODEX_ON, ...args }, codexReturns([{ severity: 'INFO', title: 'Codex leg failed', file: null, body }]))
+      const f = codexOut(out).find((x) => x.title === 'Codex leg failed')
+      assert.ok(f && !/sekrit73|localuser01/.test(f.body) && fencedPart(f.body), `「${line}」沒被當成失敗回報：${f && f.body}`)
+    }
+  }
 })
 
 test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或在本文引用一行 exit code：本文逐字保留，不截斷、不遮罩', async () => {
@@ -3835,6 +3872,9 @@ test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或
     { severity: 'HIGH', title: 'Poll loop retries a run that is gone', file: null, body: `${body}\ncodex-call prints: run not found (exit code 1)\nFix: stop polling.` },
     { severity: 'INFO', title: 'Token: rotation has no test', file: null, body: `FAILED tests/test_auth.py::test_rotate - AssertionError\nTIMEOUT waiting for the server\n${body}` },
     { severity: 'INFO', title: 'The suite could not run here', file: null, body: `npm test: command not found (exit code 127)\n${body}` },
+    // 帶 file、或嚴重度不是 INFO：本文就算有 codex-call 自己的結果行也是審閱 finding
+    { severity: 'INFO', title: 'Failure text is documented twice', file: 'docs/x.md', body: `FAILED 429 x (exit code 2)\n${body}` },
+    { severity: 'HIGH', title: 'Quota errors are retried for ever', file: null, body: `FAILED 429 x (exit code 2)\n${body}` },
   ]) {
     const { out, f } = await codexFindingTitled(real, (x) => x.title === real.title)
     assert.equal(f.body, real.body, `「${real.title}」是審閱 finding，body 卻被改了`)
