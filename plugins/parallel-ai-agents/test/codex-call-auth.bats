@@ -11,6 +11,7 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  unset SETUP_DONE BASE                      # #152：外部環境帶進來的同名變數不算數
   BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
     || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
@@ -18,12 +19,15 @@ setup() {
   export HOME_ORIG="$HOME"
   export HOME="$T/home"; mkdir -p "$HOME"     # 空的 HOME：沒有 ~/.codex/auth.json，也隔離 run base
   BASE="$HOME/.cache/codex-call/runs"
+  SETUP_DONE=1
   unset CODEX_API_KEY OPENAI_API_KEY
   FAKE_KEY="fake-key-for-tests-0123456789abcdef"
   OTHER_KEY="other-fake-key-zyxwvutsrqponmlk"
 }
 
 teardown() {
+  # #152：bats 在 setup 裡 skip 之後照樣跑 teardown；那時 BASE 與 HOME_ORIG 沒設（或是外部環境的值）
+  [ -n "${SETUP_DONE:-}" ] || return 0
   if [ -d "$BASE" ]; then
     for d in "$BASE"/*/; do
       [ -d "$d" ] || continue
