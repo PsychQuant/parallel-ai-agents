@@ -180,7 +180,7 @@ TaskCreate: "Final: merge all rounds"
 本 skill 的「一輪 ensemble」（Phase 1-4）可走兩個 backend：
 
 - **`Workflow` tool 可用（預設、推薦）** → Backend A（workflow）。多輪模式（mix / hybrid / auto-iterate）的**每一輪都呼叫 Backend A 一次**。
-- **`Workflow` tool 不存在**（舊版 Claude Code）→ fallback 到 Backend B（legacy）。
+- **workflow backend 不可用**（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）→ fallback 到 Backend B（legacy），不要停在這裡，並在報告裡寫出錯誤訊息。先讀 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)，照它的做法改走。**不算不可用、不得改走的**：被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒，處置也在那份文件。
 
 兩 backend findings 形狀相同、Phase 4 報表一致。**多輪迴圈、verdict parse、apply-fix、git commit per round、prior-slicing 全留 skill 側**（見 Phase 5/5b）—— workflow 只是「一輪」的 inner primitive，不含任何跨輪狀態。
 
@@ -193,9 +193,9 @@ TaskCreate: "Final: merge all rounds"
 
 每一輪這樣呼叫：
 
-1. 解析 harness 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js`；wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約；缺席 fail-fast）。
+1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約；缺席 fail-fast）。
 2. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" academic` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"academic"`，不可改成 `"custom"`**。多輪模式**每一輪都重新蒐集**（使用者可能在輪次之間改了 `~/.claude/pai-lenses/`）。
-3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `scriptPath` + `args`：
+3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
 
    ```json
    {
@@ -220,7 +220,8 @@ TaskCreate: "Final: merge all rounds"
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
    - **`priors`（hybrid 輪才填 —— 這是資訊不對稱的控制點）**：`{"reference-verifier": "<前輪可疑文獻 watch-list>", "da": "<所有前輪完整結果>"}`。**methodology / writing / number-verifier / codex 一律不放進 map** → 它們看不到前輪（避免 anchoring bias；number-verifier 每輪必從 ground-truth 重跑）。**independent 輪 `priors: {}`**。
    - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。
-3. Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
+4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
 
 > 跨模型獨立性 + DA 資訊不對稱由 harness 保證：codexPrompt 不提及 Claude reviewers；DA 收 `priors.da`（全部前輪完整結果），ref-verifier 只收自己的 watch-list，其餘 lens 收不到任何前輪。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
@@ -230,7 +231,7 @@ TaskCreate: "Final: merge all rounds"
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 
-**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**
+**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
 **啟用的 reviewer 數依設定變動**：預設 5（含 number+reference verifier），加 `--no-numeric` 變 4，再加 `--no-references` 變 3。Codex 永遠跑。一個 message 內 = (啟用 reviewer 數) Agent + 1 Bash。
 
@@ -768,7 +769,7 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 
 ### 所有模式共用
 
-- **（Backend B legacy）所有 tool calls 在同一個 message 送出**（N Agent + 1 Bash codex；N ∈ {3,4,5} 視啟用設定）。不可分步驟。（Backend A workflow 由 harness 處理平行 + Codex barrier + DA-downstream，不適用此條。）
+- **（Backend B legacy）所有 tool calls 在同一個 message 送出**（N Agent + 1 Bash codex；N ∈ {3,4,5} 視啟用設定）。不可分步驟，沒有 `TeamCreate` 時例外。（Backend A workflow 由 harness 處理平行 + Codex barrier + DA-downstream，不適用此條。）
 - **Codex 看不到 Claude Team 的討論**。完全獨立的盲驗。
 - **Codex 的審稿結果原封不動呈現**，不要修改或摘要。
 - **reference-verifier 必須逐一查每筆文獻**。不可跳過或抽樣。

@@ -71,6 +71,8 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 **沒裝 lens pack 時這行仍要印**（只會顯示 built-in），這樣「今天的報表跟昨天不同」永遠有據可查 ——
 量測儀器換了刻度卻不說，是 eval 數字不可比的根源。
 
+legacy 流程不派外部 lens（`ensemble-compose` 除外），也沒有 `stats.lensProvenance`：這一行寫明外部 lens 沒有執行（`engine-dispatch.md`）。
+
 ### 5. 警告照實印
 
 `warnings` 非空 → 在 provenance 行下方逐條列出。**缺席是靜默的，損壞不是**（spec D5）：
