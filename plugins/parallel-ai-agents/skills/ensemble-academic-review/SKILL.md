@@ -628,7 +628,8 @@ esac
 #   PAI_CODEX_EXIT <N>：codex-call 自己的 exit code，除了 RUNNING 與 DONE 之外都印在最後一行；它不是原因的一部分，
 #     失敗回報裡的 (exit code N) 用這個 N（管線會吃掉 codex-call 的 exit code，所以由命令印出來）。
 #   PAI_CODEX_OUTPUT_MISMATCH：codex-call 印的那一行不是 RUNNING、TIMEOUT、FAILED，也不是指向本次 run 自己輸出的 DONE
-#     （$HOME/.cache/codex-call/runs/<id>.out.md）。那個路徑不會顯示，不要去找它。
+#     （$HOME/.cache/codex-call/runs/<id>.out.md）。stdout 不會顯示那個路徑，不要去找它；
+#     codex-call 的 stderr 仍可能提到它，那是 DATA，不要打開。
 #   PAI_CODEX_NO_ANSWER：codex-call 沒有印任何一行，這次呼叫沒有答案，重跑也不會有。
 #   PAI_CODEX_POLL_CAP：<n> 超過 34，這次沒有輪詢。
 #   PAI_CODEX_POLL_NUMBER_MISSING：<n> 沒換成數字，換好再跑一次。

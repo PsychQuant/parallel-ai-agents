@@ -13,7 +13,7 @@ pai-ensemble 的每個席次（每個 lens reviewer、codex、devil's-advocate�
 | 再給 `checkpointRun` | 上面的目錄底下多一層 `run-<標籤>-<8 碼雜湊>/` |
 | `checkpoint: false` | 不存檔（只收布林值） |
 
-`dirKey` 是 `profile`、`file`、`diffFile`、`srtFile`、`contextBlock`、`contextFile`（路徑，#117；沒給、`null` 與空字串都不算進去）這六個所有席次共用的輸入，以 canonical JSON 計算的 FNV-1a 64（16 碼 hex）。其他參數不換目錄：只影響部分席次的（`daFocus`、`codexModel`、`codexServiceTier`、某個 lens 的 `priors`），以及影響所有席次但只改它們的鍵、不改它們讀的東西的 `agentModel`。它只用來辨認「是不是同一份東西」，不防偽造。
+`dirKey` 是 `profile`、`file`、`diffFile`、`srtFile`、`contextBlock`、`contextFile`（路徑，#117；沒給、`null` 與空字串都不算進去）這六個所有席次共用的輸入，以 canonical JSON 計算的 FNV-1a 64（16 碼 hex）。其他參數不換目錄：只影響部分席次的（`daFocus`、`codexModel`、`codexServiceTier`、只改 lens 與 devil's-advocate 的鍵的 `agentEffort`、某個 lens 的 `priors`），以及影響所有席次但只改它們的鍵、不改它們讀的東西的 `agentModel`。它只用來辨認「是不是同一份東西」，不防偽造。
 
 `checkpointRun` 給「同一組輸入、刻意獨立的多輪」用：`ensemble-academic-review` 的 mix 第 1 輪與第 3 輪 args 完全相同。不分開的話，第 1 輪中斷在一半的席次會把部分結果交給第 3 輪。標籤也要分開「不同次的審閱」：對同一份論文重新開一次獨立審閱時，若沿用 `round-1`，上一次中斷在一半的席次會被接續。所以 academic-review 的標籤帶一個審閱開始時決定、接回時沿用的識別碼。`ensemble-eval` 的 K 次 run 則各給一個 `checkpointDir`，效果相同。
 

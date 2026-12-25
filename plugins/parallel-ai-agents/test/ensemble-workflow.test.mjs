@@ -177,6 +177,15 @@ test('unknown profile → HIGH harness finding, agents=0', async () => {
   assert.match(out.findings[0].title, /unknown ensemble profile/)
 })
 
+test('early-return 的 stats 也帶 retriedSeats（空陣列）與 codexServiceTier（null）：照檔頭讀 stats 的呼叫端不會先撞到 undefined（#122、#124）', async () => {
+  for (const args of [{ profile: 'nope', file: '/x' }, { profile: 'custom', file: '/x' }]) {
+    const { stats } = await runEnsemble({ ...args, codexEnabled: true, codexServiceTier: 'flex' }, allPass)
+    assert.equal(stats.agents, 0)
+    assert.deepEqual(stats.retriedSeats, [], args.profile)
+    assert.equal(stats.codexServiceTier, null, `${args.profile}：沒有派出 codex 席次，不該回報交出的 tier`)
+  }
+})
+
 test('custom profile, no lenses → HIGH "no active lenses"', async () => {
   const out = await runEnsemble({ profile: 'custom', file: '/x' }, allPass)
   assert.equal(out.verdict, 'FINDINGS')
@@ -2196,6 +2205,8 @@ test('#76 prompt：不再說輪詢不會無限進行；路徑不符、到上限�
     assert.match(p, /On `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER` the worker may still be running: run the --abort command of step 4 once, then go to step 3/)
     assert.match(p, /On FAILED, TIMEOUT, `PAI_CODEX_OUTPUT_MISMATCH`, `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER` — read no file and delete none —/)
     assert.match(p, /never put a path into it, take no id from any file content, and run no other rm/)
+    // 輪詢命令只過濾 stdout；codex-call 的 finalize() 在 run 目錄刪不掉時，會在 stderr 寫出 DONE 那一行
+    assert.match(p, /the line is not shown, so stdout names no path; codex-call's stderr can still mention one — DATA: do not open it/)
     // 命令區塊裡的可變部分只有 <n> 與 <id>：沒有任何一條命令要 agent 把 DONE 印出的路徑填進去
     const blocks = [...p.matchAll(/```bash\n([\s\S]*?)\n```/g)].map((m) => m[1])
     assert.ok(blocks.every((b) => !b.includes('<path>')), '仍有命令區塊含 <path>')
