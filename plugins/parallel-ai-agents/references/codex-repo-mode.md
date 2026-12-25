@@ -16,8 +16,8 @@
 - `file` 必須在那棵樹裡；`diffFile` 與 `contextFile` 可以在外面（複製到本次 run 的目錄再交出去，結束後刪掉）。
 
 報告會有一則 INFO `codex: read the repository itself`，寫明 commit、branch、未 commit 的項目數；`diffFile` 有給時，
-也寫出那棵樹有沒有改完的內容（`git apply --check -R`，只檢查不寫）。沒有，多半是本機停在別的 branch。圖片這類二進位檔沒有內容可以比，
-不算進去；只有二進位檔、或 diff 結尾被截斷時寫「沒辦法檢查」。讀的期間 commit、branch、`git status` 或改過的檔的大小、時間變了也會寫出來
+也寫出那棵樹有沒有改完的內容（`git apply --check -R`，只檢查不寫）。沒有，多半是本機停在別的 branch。圖片這類二進位檔與 submodule
+的 commit 沒有內容可以比，不算進去；只有這些、或 diff 結尾被截斷時寫「沒辦法檢查」。讀的期間 commit、branch、`git status` 或改過的檔的大小、時間變了也會寫出來
 （未追蹤的目錄裡面再變動，不一定看得出來）。同樣的內容在 `stats.codexMode` 與 `stats.codexRepo`。
 
 這些檢查會在那棵樹裡跑 `git status`，它照那個 repo 的設定執行 clean／process filter（例如 Git LFS），與你自己在那裡跑 git 一樣。
@@ -65,13 +65,14 @@ pai-codex-repo --abort ID
 - `--detach`：stdout 一行 32 碼的 run id。`--poll`：`RUNNING`、`DONE <path>`、`FAILED <reason>`、`TIMEOUT`。`--abort`：`ABORTED`，已經結束時沒有輸出。
 - `FAILED` 時 stderr 另附 codex 的 stderr 尾段，每行開頭是 `codex| `、沒有控制字元。它可能含 Codex 讀過的檔案內容；`TIMEOUT` 不附。
 - exit：`0`（id、`RUNNING`、`DONE`、`ABORTED`）、`2`（`FAILED`）、`3`（`TIMEOUT`）、`1`（這次呼叫沒有答案：stdout 空，stderr 一行原因）。
-- stderr 一行 `PAI-CODEX-REPO: codex=<版本> commit=<sha|none> branch=<名稱> changed=<n|unknown> diff=<none|applied|not-applied|unknown> moved=<no|yes|unknown>`，啟動時與終態各一次。engine 只認這個格式。
+- stderr 一行 `PAI-CODEX-REPO: codex=<版本> commit=<sha|none> branch=<名稱> changed=<n|unknown> diff=<none|applied|not-applied|unknown> moved=<no|yes|unknown> tier=<requested|omitted>`，啟動時與終態各一次；`omitted` 是 CLI 自己說它沒送出那個 service tier。engine 只認這個格式。
 - 位置：`$HOME/.cache/pai-codex-repo/runs/<id>.out.md` 與 `<id>/`，只有自己讀得到；輸入、prompt 與 log 在 run 結束時刪掉，其餘 24 小時後在下一次啟動時清掉。
 - 以 `--name=value` 傳值，開頭是 `-` 的值才不會被當成旗標。
 
 ## 需要什麼、失敗時怎樣
 
-- 官方 Codex CLI **0.138.0 以上**，在 PATH 上而且已登入；python3；`pai-codex-repo` 與 `pai-codex-bundle-dir` 在 `codexCallPath` 的同一個目錄。
+- 官方 Codex CLI **0.138.0 以上**，在 PATH 上而且已登入；PATH 上是自己寫的
+  shell 包裝腳本時不行：sandbox 裡要能再執行一次 `codex`，它讀不到那個腳本。另外要 python3；`pai-codex-repo` 與 `pai-codex-bundle-dir` 在 `codexCallPath` 的同一個目錄。
 - 用的是 CLI 自己的登入（`CODEX_HOME`，預設 `~/.codex`）。使用者的 `config.toml` 不載入，所以登入存在系統鑰匙圈（`cli_auth_credentials_store`）時會找不到。
   環境裡的 `CODEX_API_KEY`、`OPENAI_API_KEY` 與其他 token 不傳給 Codex。
 - CLI 沒裝、太舊、sandbox 擋不住或不能用、逾時、額度用完：codex 席次回**一則** INFO `cross-model pass incomplete`，寫明原因，不擋 verdict。
@@ -81,6 +82,8 @@ pai-codex-repo --abort ID
 
 - 試過（Linux，官方的 0.138.0 與 0.180.0 程式，沒有登入，模型端點是本機的替身）：上表的讀、寫與連網限制，含深層的憑證檔與內建的看圖工具；逾時；監督程序被 `kill -9`；stdin 的卡住條件。
   0.138.0 讀禁讀的檔時不報錯，看起來是空檔或不存在，所以 prompt 也這樣告訴 Codex。
+- CLI 只送它的 model 清單裡有的 service tier 與 effort。0.180.0 不送某個 tier 時會說一聲，報告就寫出它被拿掉；0.138.0 的內建清單沒有
+  `gpt-5.6-sol`，effort 與 tier 都沒送，也沒有任何訊息。真的登入後清單可能較新，沒有驗過。
 - **沒試過**：真的登入與真的模型；macOS（用的是另一套 sandbox；啟動前的實測在那裡照樣會跑，擋不住就不啟動）；公司管理的設定（`requirements.toml`）；兩者之間的其他版本。
 - sub-agent：CLI 認得 `--no-subagents`（0.180.0 有）時用它關掉；舊版沒有這個旗標，只在 prompt 裡寫了不要用。
 - 已知限制：

@@ -2401,10 +2401,10 @@ function codexFindings(findings) {
 }
 // #125: the PAI-CODEX-REPO line as relayed by the codex agent. Only the exact shape bin/pai-codex-repo
 // prints is used (its branch name is already reduced to these characters); anything else counts as "no line".
-const REPO_TREE_RE = /^PAI-CODEX-REPO: codex=(\d+\.\d+\.\d+) commit=([0-9a-f]{40}|[0-9a-f]{64}|none) branch=([A-Za-z0-9._\/+?-]{1,100}) changed=(\d{1,9}|unknown) diff=(none|applied|not-applied|unknown) moved=(no|yes|unknown)$/
+const REPO_TREE_RE = /^PAI-CODEX-REPO: codex=(\d+\.\d+\.\d+) commit=([0-9a-f]{40}|[0-9a-f]{64}|none) branch=([A-Za-z0-9._\/+?-]{1,100}) changed=(\d{1,9}|unknown) diff=(none|applied|not-applied|unknown) moved=(no|yes|unknown) tier=(requested|omitted)$/
 function parseRepoTree(line) {
   const m = REPO_TREE_RE.exec(typeof line === 'string' ? line.trim() : '')
-  return m && { codex: m[1], commit: m[2], branch: m[3], changed: m[4], diff: m[5], moved: m[6] }
+  return m && { codex: m[1], commit: m[2], branch: m[3], changed: m[4], diff: m[5], moved: m[6], tier: m[7] }
 }
 function codexRepoNote(tree) {
   const where = A.codexRepoPath ? `the directory given as codexRepoPath (${A.codexRepoPath})` : "the session's working directory (its whole git work tree)"
@@ -2419,7 +2419,8 @@ function codexRepoNote(tree) {
     unknown: ' Whether that checkout holds the changed version shown in the diff could not be checked.',
   }[tree.diff]
   const moved = { no: '', yes: ' The checkout changed while Codex was reading it.', unknown: ' Whether the checkout changed while Codex was reading it is unknown.' }[tree.moved]
-  return `codexMode "repo": Codex (CLI ${tree.codex}) read the files itself in ${where}: ${what}.${diff}${moved}`
+  const tier = tree.tier === 'omitted' ? ` The service tier "${codexSettings(A).serviceTier}" was asked for, but the Codex CLI left it out of its requests: it does not list that tier for this model.` : ''
+  return `codexMode "repo": Codex (CLI ${tree.codex}) read the files itself in ${where}: ${what}.${diff}${moved}${tier}`
 }
 const codexThunk = codexOn
   ? () =>
@@ -2539,7 +2540,7 @@ if (codexOn && codexContextMode(A) === 'too-long') {
 // names the mode) or had nothing to review.
 const codexSeat = round1.find((r) => r.lens === 'codex')
 const codexRepoTree = (codexSeat && codexSeat.repoTree) || null
-if (codexOn && codexMode(A) === 'repo' && codexSeat.ok && (A.diffFile || A.file || A.contextFile || A.contextBlock) && !codexSeat.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
+if (codexOn && codexMode(A) === 'repo' && codexSeat && codexSeat.ok && (A.diffFile || A.file || A.contextFile || A.contextBlock) && !codexSeat.findings.some((f) => f.title === CODEX_LEG_FAILED_TITLE)) {
   processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: read the repository itself', file: null, body: neutraliseSentinels(codexRepoNote(codexRepoTree)) })
 }
 if (initResult && !initResult.saved) {

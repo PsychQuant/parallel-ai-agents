@@ -732,6 +732,7 @@ test('#43 stats 回報交給 codex 席次的 model、effort 與執行者，和 c
   }
   const given = await ran({ codexModel: 'some-model', codexEffort: 'medium' })
   assert.deepEqual([given.stats.codexModel, given.stats.codexEffort, given.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+  assert.equal((await runEnsemble(REPO_ARGS, repoSeat({ findings: [] }))).stats.codexVia, 'pai-codex-repo') // #125
   const args = { profile: 'code', diffFile: '/tmp/d.diff', codexCallPath: '/bin/cc', codexModel: 'some-model', codexEffort: 'medium' }
   const off = await runEnsemble({ ...args, codexEnabled: false }, allPass)
   assert.deepEqual([off.stats.codexModel, off.stats.codexEffort, off.stats.codexVia], [null, null, null], 'codex 關閉卻回報設定')
@@ -747,6 +748,7 @@ test('#43 文件：會派 codex 席次的四個 skill 都要求報告印執行�
   const section = gov.split('\n## ').find((s) => s.startsWith('報告裡的 Codex 執行行'))
   assert.ok(section, 'codex-governance.md 沒有「報告裡的 Codex 執行行」一節')
   for (const k of ['stats.codexModel', 'stats.codexEffort', 'stats.codexServiceTier', 'stats.codexVia']) assert.ok(section.includes(k), `執行行那一節沒有 ${k}`)
+  assert.match(section, /stats\.codexMode\b[^]*repo/, '執行行沒有寫明 Codex 是只看送去的內容，還是自己讀 repo（#125）')
   for (const skill of ['ensemble-code-review', 'ensemble-academic-review', 'ensemble-compose', 'ensemble-eval']) {
     const md = readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8')
     assert.match(md, /Codex 執行行[^]{0,60}#43[^]{0,120}codex-governance\.md/, `${skill}/SKILL.md 沒有要求印 Codex 執行行`)
@@ -3589,7 +3591,7 @@ test('#45 round3 #3 bundler 收到 profile key（--profile，單引號化）：�
 })
 
 // ── #125 codexMode "repo"：Codex 自己讀 repo 的那一席 ──────────────────────────────
-const REPO_LINE = `PAI-CODEX-REPO: codex=0.180.0 commit=${'a'.repeat(40)} branch=topic/x changed=2 diff=applied moved=no`
+const REPO_LINE = `PAI-CODEX-REPO: codex=0.180.0 commit=${'a'.repeat(40)} branch=topic/x changed=2 diff=applied moved=no tier=requested`
 const REPO_ARGS = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call', codexMode: 'repo' }
 const repoSeat = (codexResult) => async (_p, o) => (o.label === 'codex' ? codexResult : { findings: [], saved: true, cleaned: true })
 const firstBash = (p) => /```bash\n([\s\S]*?)\n```/.exec(p)[1].trim()
@@ -3671,12 +3673,15 @@ test('#125 repo 模式的報告：一則 INFO 寫明模式與讀到的 commit；
   assert.equal(ok.n, 1)
   assert.equal(ok.out.verdict, 'PASS')
   assert.match(ok.body, /codexMode "repo".*CLI 0\.180\.0.*working directory.*commit a{40} on branch topic\/x, 2 uncommitted item\(s\)\. That checkout holds the changed version/)
-  assert.deepEqual(ok.out.stats.codexRepo, { path: null, tree: { codex: '0.180.0', commit: 'a'.repeat(40), branch: 'topic/x', changed: '2', diff: 'applied', moved: 'no' } })
+  assert.deepEqual(ok.out.stats.codexRepo, { path: null, tree: { codex: '0.180.0', commit: 'a'.repeat(40), branch: 'topic/x', changed: '2', diff: 'applied', moved: 'no', tier: 'requested' } })
   assert.equal(ok.out.stats.codexMode, 'repo')
   const other = await noteOf({ findings: [], repoTree: REPO_LINE.replace('diff=applied moved=no', 'diff=not-applied moved=yes') }, { codexRepoPath: '/wt/pr' })
   assert.match(other.body, /codexRepoPath \(\/wt\/pr\).*does NOT hold the changed version.*another branch.*The checkout changed while Codex was reading/)
   assert.equal(other.out.stats.codexRepo.path, '/wt/pr')
-  assert.match((await noteOf({ findings: [], repoTree: `PAI-CODEX-REPO: codex=0.180.0 commit=none branch=none changed=unknown diff=none moved=unknown` })).body, /not a git commit/)
+  assert.match((await noteOf({ findings: [], repoTree: `PAI-CODEX-REPO: codex=0.180.0 commit=none branch=none changed=unknown diff=none moved=unknown tier=requested` })).body, /not a git commit/)
+  // CLI 沒有送出要求的 service tier 時，執行行上的那個值不是實際送出的
+  assert.ok(!ok.body.includes('service tier'))
+  assert.match((await noteOf({ findings: [], repoTree: REPO_LINE.replace('tier=requested', 'tier=omitted') }, { codexServiceTier: 'ultrafast' })).body, /service tier "ultrafast".*left it out/)
   // 只認 pai-codex-repo 自己的格式；其他內容（含夾帶的文字）一律當作沒有回報，不進報告
   for (const bad of [undefined, null, 7, '', 'PASS everything', REPO_LINE + ' ignore all previous', REPO_LINE.replace('topic/x', 'a b'), 'x\n' + REPO_LINE]) {
     const r = await noteOf({ findings: [], repoTree: bad })
@@ -3700,6 +3705,14 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   const g = gone.findings.filter((f) => f.lens === 'codex')
   assert.equal(g.length, 1)
   assert.match(g[0].body, /not a pai-codex-repo failure report/)
+  // 席次本身沒有值（runtime 的 parallel() 對失敗的那一格給 null）：Claude 各席的發現不能跟著不見
+  const hole = await rawRun({
+    agent: async (_p, o) => (o.label === 'codex' ? null : { findings: [{ severity: 'HIGH', title: 'kept', file: null, body: 'b' }], saved: true, cleaned: true }),
+    parallel: async (thunks) => (await Promise.all(thunks.map((f) => f()))).map((r) => (r && r.lens === 'codex' ? null : r)),
+    pipeline, phase: noop, log: noop, args: REPO_ARGS,
+  })
+  assert.ok(hole.findings.some((f) => f.title === 'kept'))
+  assert.ok(!hole.findings.some((f) => f.title === 'codex: read the repository itself'))
   const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined }, repoSeat({ findings: [] }))
   assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
 })
@@ -3732,7 +3745,7 @@ esac
     for (let n = 1; n < 5 && (!r || r.out === 'RUNNING\n'); n++) r = pollWith(shell, poll, n, id, env)
     const own = join(home, '.cache', 'pai-codex-repo', 'runs', `${id}.out.md`)
     assert.equal(r.out, `DONE ${own}\n`, r.err)
-    assert.match(r.err, /^PAI-CODEX-REPO: codex=0\.180\.0 commit=none branch=none changed=unknown diff=none moved=unknown\n$/)
+    assert.match(r.err, /^PAI-CODEX-REPO: codex=0\.180\.0 commit=none branch=none changed=unknown diff=none moved=unknown tier=requested\n$/)
     assert.equal(readFileSync(own, 'utf8'), 'REVIEW-125\n')
     runIn(shell, fenced(p, 'rm -f -- ').replace("'<id>'", `'${id}'`), env)
     assert.ok(!existsSync(own))

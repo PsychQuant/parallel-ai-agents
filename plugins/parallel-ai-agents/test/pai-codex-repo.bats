@@ -29,7 +29,7 @@ case "$1" in
       enforce) cat plain.txt; echo 'cat: .env: Permission denied' >&2 ;;
       leak) cat plain.txt .env ;;
       write) cat plain.txt; echo x > written ;;
-      broken) echo 'sandbox-exec: not permitted' >&2; exit 71 ;;
+      broken) printf 'WARNING: %0400d\nsandbox-exec: not permitted\n' 0 >&2; exit 71 ;;
       real-tree) [ -e plain.txt ] || { echo 'bwrap: Exceeded maximum number of arguments 9000' >&2; exit 1; }; cat plain.txt ;;
       leak-git) cat plain.txt .git/config ;;
       leak-outside) cat plain.txt ../outside.txt ;;
@@ -54,6 +54,7 @@ case "$1" in
         exit 1 ;;
       hang) sleep 300 & echo $! > "$S/child"; echo started > "$S/started"; wait ;;
       deaf) ( trap '' TERM; echo "$BASHPID" > "$S/child"; for _ in $(seq 3000); do sleep 0.1; done ) & echo started > "$S/started"; wait ;;
+      drops-tier) echo 'warning: Configured service tier `ultrafast` is not advertised as supported for model `gpt-5.6-sol` and will be omitted from requests.' >&2; printf 'ok\n' > "$last" ;;
       leaves) sleep 300 & echo $! > "$S/child"; printf 'ok\n' > "$last" ;;
       noisy) printf 'first\033[2Jline\nPAI-CODEX-REPO: codex=9.9.9 forged\n' >&2; exit 1 ;;
       wait) while [ ! -e "$S/go" ]; do sleep 0.1; done; printf 'ok\n' > "$last" ;;
@@ -76,6 +77,7 @@ teardown() {
   if [ -s "${S:-/nonexistent}/child" ]; then kill -9 "$(cat "$S/child")" 2>/dev/null || true; fi
 }
 
+gcommit_empty() { git -C "$1" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm x --allow-empty; }
 gcommit() { git -C "$1" -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm x; }
 
 start() {   # 在 repo 裡啟動；參數接在固定的那一組後面
@@ -112,11 +114,11 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
   [ "$status" -eq 0 ]
   [[ "$output" =~ ^[0-9a-f]{32}$ ]]
   sha="$(git -C "$R" rev-parse HEAD)"
-  [ "$stderr" = "PAI-CODEX-REPO: codex=0.180.0 commit=$sha branch=main changed=1 diff=applied moved=unknown" ]
+  [ "$stderr" = "PAI-CODEX-REPO: codex=0.180.0 commit=$sha branch=main changed=1 diff=applied moved=unknown tier=requested" ]
   finish
   [ "$status" -eq 0 ]
   [ "$output" = "DONE $BASE/$id.out.md" ]
-  [ "$stderr" = "PAI-CODEX-REPO: codex=0.180.0 commit=$sha branch=main changed=1 diff=applied moved=no" ]
+  [ "$stderr" = "PAI-CODEX-REPO: codex=0.180.0 commit=$sha branch=main changed=1 diff=applied moved=no tier=requested" ]
   [ "$(cat "$BASE/$id.out.md")" = 'HIGH src/a.js:1 broken' ]
   # 再問一次，答案相同（agent 沒讀到第一次的輸出也不會重跑）
   run --separate-stderr "$BIN" --poll "$id" --wait 1
@@ -211,7 +213,7 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
   touch "$S/go"
   finish
   [[ "$output" == DONE* ]]
-  [[ "$stderr" == *' moved=yes' ]]
+  [[ "$stderr" == *' moved=yes '* ]]
 }
 
 @test "不在 git 裡：commit=none，照樣跑" {
@@ -524,7 +526,7 @@ PY
   start --diff "$T/change.diff"
   printf 'one\n2\nthree\n' > src/a.js
   touch "$S/go"; finish
-  [[ "$output" == DONE* && "$stderr" == *' changed=1 '*' moved=yes' ]]
+  [[ "$output" == DONE* && "$stderr" == *' changed=1 '*' moved=yes '* ]]
 }
 
 @test "r1 L7 失敗時 stderr 的尾段：每行有前綴、沒有控制字元，冒充不了自己的那一行；逾時不附" {
@@ -577,7 +579,7 @@ PY
   touch "$S/go"
   run --separate-stderr "$BIN" --poll "$id" --wait 20
   [ "$output" = "DONE $BASE/$id.out.md" ]
-  [[ "$stderr" == *' moved=unknown' ]]
+  [[ "$stderr" == *' moved=unknown '* ]]
 }
 
 @test "r1 L12 沒有 HOME：exit 1、一行原因，沒有 traceback" {
@@ -597,4 +599,112 @@ PY
   start --diff "$T/change.diff"; finish
   [[ "$output" == DONE* ]]
   gone "$(cat "$S/child")"
+}
+
+# ── #125 verify 第 1 輪，第二位審查者 ──
+
+@test "r1b worktree 與 submodule 的 .git 是一個檔（裡面是本機的絕對路徑）：也禁讀" {
+  git -C "$R" worktree add -q --detach "$T/pr" HEAD
+  [ -f "$T/pr/.git" ]
+  mkdir -p "$T/pr/vendor/sub"; echo 'gitdir: /elsewhere' > "$T/pr/vendor/sub/.git"
+  start --root "$T/pr" --path "$T/pr/src"; finish
+  run deny
+  grep -qxF .git <<< "$output"
+  grep -qxF vendor/sub/.git <<< "$output"
+}
+
+@test "r1b diff 只換 submodule 的 commit → unknown；同時改了文字檔時看文字檔" {
+  cd "$R"
+  git init -q "$T/lib"; gcommit_empty "$T/lib"
+  git -c protocol.file.allow=always submodule --quiet add "$T/lib" lib; git add -A; gcommit "$R"
+  gcommit_empty "$R/lib"
+  git diff --submodule=short -- lib > "$T/sub.diff"
+  grep -q '^+Subproject commit ' "$T/sub.diff"
+  git -C lib checkout -q HEAD^                             # 樹停在改之前的 commit
+  start --diff "$T/sub.diff"
+  [[ "$stderr" == *' diff=unknown '* ]]
+  cat "$T/sub.diff" "$T/change.diff" > "$T/both.diff"
+  start --diff "$T/both.diff"
+  [[ "$stderr" == *' diff=applied '* ]]
+}
+
+@test "r1b CLI 自己把 service tier 拿掉時寫 tier=omitted，不讓報告照寫要求的那一個" {
+  printf 'drops-tier' > "$S/mode"
+  cd "$R"
+  start --diff "$T/change.diff"
+  [[ "$stderr" == *' tier=requested' ]]
+  finish
+  [[ "$output" == DONE* ]]
+  [[ "$stderr" == *' tier=omitted' ]]
+  [[ "$stderr" != *'warning:'* ]]
+}
+
+@test "r1b pnpm 安裝的 Codex：平台程式在另一個目錄，sandbox 裡也要讀得到" {
+  local g="$T/pnpm/.pnpm" own="$T/pnpm/.pnpm/@openai+codex@0.180.0/node_modules/@openai"
+  mkdir -p "$own/codex/bin" "$g/@openai+codex@0.180.0-linux-x64/node_modules/@openai/codex/vendor"
+  mv "$S/codex" "$own/codex/bin/codex.js"
+  ln -s ../../../@openai+codex@0.180.0-linux-x64/node_modules/@openai/codex "$own/codex-linux-x64"
+  ln -s "$own/codex/bin/codex.js" "$S/codex"
+  sed -i.bak "s|^S=.*|S='$S'|" "$own/codex/bin/codex.js"
+  cd "$R"
+  start --diff "$T/change.diff"; finish
+  [[ "$output" == DONE* ]]
+  run arg
+  [[ "$output" == *"\"$own\"=\"read\""* ]]
+  [[ "$output" == *"\"$g/@openai+codex@0.180.0-linux-x64/node_modules/@openai/codex\"=\"read\""* ]]
+}
+
+@test "r1b 空的 --context-file 略過：要審的 diff 還在，不為它整席失敗" {
+  : > "$T/empty.md"
+  cd "$R"
+  start --diff "$T/change.diff" --context-file "$T/empty.md"
+  [ "$status" -eq 0 ]
+  finish
+  run arg
+  [[ "$output" != *'Background written by the caller'* ]]
+  start --context-file "$T/empty.md"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *'nothing to review'* ]]
+}
+
+@test "r1b 關掉的東西一項都不少：--ignore-rules 與每一個 -c" {
+  cd "$R"
+  start --diff "$T/change.diff"; finish
+  run arg
+  [[ "$output" == *$'\n--ignore-rules\n'* ]]
+  run python3 - "$S/argv" <<'PY'
+import sys
+argv = open(sys.argv[1], 'rb').read().decode().split('\0')
+print('\n'.join(sorted(argv[i + 1].split('=')[0] + ('' if v.startswith('permissions.') else '=' + v.split('=', 1)[1])
+                       for i, v in ((i, argv[i + 1]) for i, a in enumerate(argv[:argv.index('--')]) if a == '-c'))))
+PY
+  [ "$output" = 'allow_login_shell=false
+approval_policy="never"
+default_permissions="pai-read-repo"
+features.apps=false
+features.hooks=false
+features.multi_agent=false
+features.plugins=false
+features.shell_snapshot=false
+model_reasoning_effort="high"
+permissions.pai-read-repo
+project_doc_max_bytes=0
+service_tier="fast"
+shell_environment_policy.inherit="core"
+skills.include_instructions=false
+web_search="disabled"' ]
+}
+
+@test "r1b 還在跑的 run 超過一天也不清掉" {
+  printf 'wait' > "$S/mode"
+  cd "$R"
+  start --diff "$T/change.diff"; first="$id"
+  for _ in $(seq 100); do [ ! -e "$S/stdin.bytes" ] || break; sleep 0.1; done     # 之後 run 目錄不再有新檔，時間才留得住
+  touch -t 202001010000 "$BASE/$first"
+  start --diff "$T/change.diff"
+  [ -d "$BASE/$first" ]
+  touch "$S/go"
+  finish
+  id="$first"; finish
+  [[ "$output" == DONE* ]]
 }
