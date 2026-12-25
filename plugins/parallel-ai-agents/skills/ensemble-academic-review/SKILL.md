@@ -691,7 +691,7 @@ Codex prompt 應包含：
       ```bash
       "$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" < '<dir>/codex-failure.txt'
       ```
-   4. **這條命令非零退出或跑不起來**（例如沒有 node）→ **不要**退回手動引用。只寫 codex-call 自己的終端 token（`FAILED`／`TIMEOUT`／`--detach failed`／`--poll gave no terminal state`）、終端行裡的 HTTP 狀態碼（`HTTP NNN`，若有）與 `(exit code N)`，並註明「診斷輸出未附（pai-bound-external 無法執行）」。
+   4. **這條命令非零退出或跑不起來**（例如沒有 node）→ **不要**退回手動引用。只寫第 1 小步的固定文字（`FAILED`，不帶原因／`TIMEOUT`／`--detach failed`／`--poll gave no terminal state`／`codex-call's answer did not name this run's own output file`／`codex-call still answered RUNNING at the poll cap`）、終端行裡的 HTTP 狀態碼（`HTTP NNN`，若有）與 `(exit code N)`，並註明「診斷輸出未附（pai-bound-external 無法執行）」。暫存檔裡是還沒遮罩的原文：這時一樣跑第 3 小步的 `rm -f` 與 `rmdir`。
 
 ### Phase 4: 合併去重 + 寫入本輪結果
 

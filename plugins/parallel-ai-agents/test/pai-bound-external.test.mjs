@@ -194,6 +194,23 @@ test('接線：有 Backend B Codex leg 的兩份 SKILL.md 都叫 agent 把失敗
   }
 })
 
+test('退路：filter 跑不起來時，第 1 小步的每一種固定結果都有可寫的字，而且一樣刪掉暫存檔與目錄', () => {
+  const FIXED = ['`TIMEOUT`', '`--detach failed`', '`--poll gave no terminal state`',
+    "`codex-call's answer did not name this run's own output file`", '`codex-call still answered RUNNING at the poll cap`']
+  for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
+    const lines = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8').split('\n')
+    const compose = lines.find((l) => l.startsWith('   1. **組出要引用的原文**'))
+    const fallback = lines.find((l) => l.startsWith('   4. **這條命令非零退出或跑不起來**'))
+    assert.ok(compose && fallback, `${skill}：找不到第 1 或第 4 小步`)
+    for (const text of FIXED) {
+      assert.ok(compose.includes(text), `${skill}：第 1 小步沒有 ${text}`)
+      assert.ok(fallback.includes(text), `${skill}：退路沒有 ${text}，這種結果沒有可寫的字`)
+    }
+    assert.ok(fallback.includes('`FAILED`'), `${skill}：退路沒有 FAILED`)
+    assert.ok(/`rm -f`.*`rmdir`/.test(fallback), `${skill}：退路沒有要求刪掉暫存檔與目錄（裡面是未遮罩的原文）`)
+  }
+})
+
 test('接線：compose 的 legacy fallback 也把 codex 失敗輸出交給這支，指回 code-review Phase 3 第 3 步', () => {
   const md = readFileSync(join(ROOT, 'skills', 'ensemble-compose', 'SKILL.md'), 'utf8')
   const legacy = md.slice(md.indexOf('## Legacy fallback')).split('\n## ')[0]
