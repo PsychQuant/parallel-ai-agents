@@ -68,6 +68,8 @@ NEUTRALISE = PACK / "scripts" / "neutralise.py"
 PAI = PACK.parent / "parallel-ai-agents"
 LINT = PAI / "test" / "lint-ci-log-filter.sh"
 SHELLCHECK_ALL = PAI / "test" / "shellcheck-all.sh"
+LISTER = PAI / "bin" / "pai-list-profiles"
+LISTER_BATS = PAI / "test" / "pai-list-profiles.bats"
 ORACLE = PAI / "test" / "oracle.py"
 SELFCHECK = PAI / "test" / "oracle_selfcheck.py"
 HISTORY = PAI / "test" / "oracle_history.py"   # R64：歷史注入設定的凍結表與逐目標履行檢查（`oracle_selfcheck` 匯入）
@@ -104,6 +106,9 @@ SUITES = {
     "neutralise": (NEUTRALISE, lambda: [sys.executable, str(TESTS)],          PACK),
     # #30 verify R1：列舉器（shellcheck／py_compile 的受檢清單）的 selftest。需要 shellcheck 在 PATH。
     "shellcheck-all": (SHELLCHECK_ALL, lambda: ["bash", str(SHELLCHECK_ALL), "--selftest"], PAI),
+    # #42：層 ① bump 閘門比的是 `pai-list-profiles --json` 的輸出——標準化規則錯了，閘門就量錯東西。
+    # 它的網是 bats（驗「值相同 ⇔ 輸出相同」）與 test_validate.py（端到端）；這裡掛 bats 那一張。
+    "lister":     (LISTER,     lambda: ["bats", str(LISTER_BATS)],            PAI),
     # R37（#33 verify R36 條件 7）：神諭（`test/oracle.py`）進入突變範圍。**不帶參數**執行——只有
     # 不帶參數，`test/oracle.py` 才會掃 `test/fixtures/ci-log-filter-*.yml` 全集並額外檢查
     # `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 這兩個釘死總數；must-fail 探針本身的理由比對不受此限，帶檔案參數一樣會跑；帶檔案參數只會跳過 `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 這兩個釘死的
@@ -126,10 +131,11 @@ SUITES = {
 }
 
 # ── 結果快取（R39，使用者提議：沒改變就沿用 JSON 記錄）──────────────────────────────────
-# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這九組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 同 `validate`，整個 repo）：
+# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這十組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 同 `validate`，整個 repo）：
 #   · `lint`：selftest 只讀 fixture。
 #   · `oracle`／`oracle-inverted`：神諭讀 fixture、反向探針與假 lint，並執行 lint 本身（lint 以原文計入，見 `source_for_key`）。
 #   · `shellcheck-all`（#30）：selftest 除了自建的 fixture，還對**這個 checkout** 做一次列舉（讀每個 tracked 檔的開頭兩行），所以輸入是整個 repo，CHANGELOG 也計入。
+#   · `lister`（#42）：bats 檔讀的是自己與真的 harness（`workflows/ensemble-workflow.js`），其餘 harness 都是它寫在暫存目錄裡的。
 #   · `validate`／`neutralise`：`test_validate.py` 讀的範圍很廣（整個 `plugins/`、`.github/workflows/test.yml`、skills、bin
 #     …），逐一列舉必然漏——所以這兩組的輸入是**整個 repo**（不含 `.git`、`__pycache__`、`.pytest_cache` 與快取檔本身）。代價是任何改動
 #     都讓它們重跑；那是對的方向：漏列一個輸入，快取就會安靜地給出舊答案。
@@ -147,6 +153,7 @@ SUITE_INPUTS = {
     "validate": [(REPO_ROOT, ["**/*"], _NOT_READ)],
     "neutralise": [(REPO_ROOT, ["**/*"], _NOT_READ)],
     "shellcheck-all": [(REPO_ROOT, ["**/*"])],
+    "lister": [(REPO_ROOT, [str(_PAI_TEST / "pai-list-profiles.bats"), str(_PAI_TEST.parent / "workflows" / "ensemble-workflow.js")])],
 }
 SUITE_INPUTS["oracle-inverted"] = SUITE_INPUTS["oracle"]
 SUITE_INPUTS["selfcheck-matcher"] = [(REPO_ROOT, [str(_PAI_TEST / "oracle_selfcheck.py"), str(_PAI_TEST / "oracle_history.py")])]
@@ -339,7 +346,7 @@ MUTATIONS = [
      "    if False:"),
     ("pack 改名偵測", "    moved_pj = _find_pack_at(repo, cmp_base, pj_rel, pack_name)",
      "    moved_pj = None"),
-    ("bump 比較（tn <= tp）", "    elif tn <= tp:", "    elif False:"),
+    ("bump 比較（tn <= tp）", "    elif tn <= tp:\n", "    elif False:\n"),   # `\n`：#42 的層 ① 那一行後面帶註解，兩者才各自唯一
     ("entry name 缺席", "        if not ent_name:", "        if False:"),
     ("entry name 與 plugin.json 不符", "        elif pj_name and ent_name != pj_name:",
      "        elif False:"),
@@ -797,6 +804,75 @@ MUTATIONS += [
      '  if [ "${#errors[@]}" -gt 0 ]; then', '  if false; then', "shellcheck-all"),
     ("shellcheck-all: py_compile 以 -I 隔離 cwd（R2 row 7）",
      '(cd "$root" && python3 -I -X', '(cd "$root" && python3 -X', "shellcheck-all"),
+]
+
+# ── #42：層 ① 的 bump 閘門（`check_builtin_bumped`／`_profiles_at`）與它依賴的 `pai-list-profiles --json` ──
+# 每一條括號裡寫「關掉它，哪條測試翻色」；每一條都在本輪單獨套用、看過它翻色（見 CHANGELOG #42 段）。
+MUTATIONS += [
+    ("層 ①：版本沒有增加（→ test_builtin_lens_change_without_main_bump_is_error_and_with_bump_passes）",
+     "    elif tn <= tp:                               # 層 ①", "    elif False:                               # 層 ①"),
+    ("層 ①：求值後相同就不要求 bump——換成永遠相同（→ …_without_main_bump…）",
+     "    if new_text == old_text:", "    if True:"),
+    ("層 ①：兩側各從自己的 ref 取 harness（換成 HEAD＝兩側永遠相同 → …_without_main_bump…）",
+     'blob = subprocess.run(["git", "show", f"{ref}:{HARNESS_REL}"],',
+     'blob = subprocess.run(["git", "show", f"HEAD:{HARNESS_REL}"],'),
+    ("層 ①：PAI_HARNESS=- 顯式傳入（拿掉＝lister 兩側都求值工作目錄那份 → …_without_main_bump…）",
+     'env={**os.environ, "PAI_HARNESS": "-"})', "env={**os.environ})"),
+    ("層 ①：讀不到某側的 harness（→ test_builtin_gate_fails_loud_when_harness_missing_at_base）",
+     '    if blob.returncode != 0:\n        errs.append(f"::error::{label} 上讀不到',
+     '    if False:\n        errs.append(f"::error::{label} 上讀不到'),
+    ("層 ①：求值失敗（→ test_builtin_gate_fails_loud_when_base_profiles_cannot_be_evaluated）",
+     '    if r.returncode != 0:\n        errs.append(f"::error::無法求值 {label}',
+     '    if False:\n        errs.append(f"::error::無法求值 {label}'),
+    ("層 ①：lister 輸出不是非空物件（→ test_builtin_gate_fails_loud_when_evaluation_yields_no_profiles）",
+     "    if not isinstance(obj, dict) or not obj:", "    if False:"),
+    ("層 ①：lister 不存在／在 repo 外（→ test_builtin_gate_names_the_lister_when_it_cannot_run）",
+     "    if not lister.is_file() or not _inside(lister.resolve(), repo.resolve()):", "    if False:"),
+    ("層 ①：base 上沒有主 plugin.json（→ test_builtin_gate_fails_loud_when_main_manifest_missing_at_base）",
+     "    if cur.returncode != 0 or prv.returncode != 0:", "    if False:"),
+    ("層 ①：未 commit warning（→ test_builtin_gate_reads_committed_history_and_surfaces_uncommitted_edits）",
+     "    if wip.returncode == 0 and wip.stdout.strip():", "    if False:"),
+    ("層 ①：差異摘要經 wc() 進 annotation（→ taint 網 test_external_strings_in_annotations_are_always_wrapped）",
+     "::層 ① 的 PROFILES 改了（{wc(delta, 400)}）", "::層 ① 的 PROFILES 改了（{delta}）"),
+    ("resolve_cmp_base 例外要點名兩道 bump 閘門（→ test_resolve_cmp_base_crash_names_both_bump_gates）",
+     "    if cmp_base is crashed:", "    if False:"),
+    ("lister：--json 的物件 key 排序（→ bats「--json 是標準形」）",
+     "for (const k of Object.keys(v).sort()) {", "for (const k of Object.keys(v)) {", "lister"),
+    ("lister：--json 遇到函式要 fail-loud 而不是丟掉（→ bats「遇到 JSON 表達不了的值」）",
+     "    throw new Error('PROFILES 含無法標準化的值（' + typeof v + '）：' + at)", "    return null", "lister"),
+    ("lister：PAI_HARNESS=- 讀 stdin（→ bats「從 stdin 讀」）",
+     'if [ "$harness" = "-" ]; then', 'if false; then', "lister"),
+    ("lister：未知參數是用法錯（→ bats「未知參數是用法錯」）",
+     '- 表示 stdin）" >&2; exit 2 ;;', '- 表示 stdin）" >&2 ;;', "lister"),
+]
+
+# ── #42 verify R1 的 in-scope 修正：每一條都在本輪單獨套用、看過括號裡那條測試翻紅 ──
+MUTATIONS += [
+    ("lister：輸出容器是 null-prototype（{} 會讓 own key __proto__ 被原型 setter 吃掉 → bats「保留名為 __proto__ 的 own key」）",
+     "const o = Object.create(null)", "const o = {}", "lister"),
+    ("lister：非有限數值 fail-loud（→ bats「非有限數值」）",
+     "if (!Number.isFinite(v)) throw", "if (false) throw", "lister"),
+    ("lister：只收 plain／null-prototype 物件（放寬成任何 object → bats「Map 或 class instance」）",
+     "if (proto === Object.prototype || proto === null) {", "if (typeof v === 'object') {", "lister"),
+    ("lister：null-prototype 輸入與 plain object 同形（→ bats「undefined 視同不存在；null-prototype」）",
+     "proto === Object.prototype || proto === null", "proto === Object.prototype", "lister"),
+    ("lister：值為 undefined 的屬性視同不存在（→ bats「undefined 視同不存在」）",
+     "if (v[k] !== undefined) o[k] =", "o[k] =", "lister"),
+    ("層 ①：判定比標準形文字，不比 Python 值（→ test_builtin_gate_compares_canonical_text_not_python_values）",
+     "    if new_text == old_text:", "    if new == old:"),
+    ("層 ①：差異摘要以 JSON 序列化判等（false≠0 → test_builtin_gate_compares_canonical_text_not_python_values）",
+     "    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)", "    return a == b"),
+    ("層 ①：base 側求值失敗點出「契約變更拆兩步」（→ test_lister_harness_contract_change_is_red_even_with_bump_and_says_split_it）",
+     'if label == "base" else "")', 'if False else "")'),
+    ("層 ①：git status 也看 lister（→ test_builtin_gate_warns_that_an_uncommitted_lister_is_what_evaluates）",
+     "HARNESS_REL, MAIN_PJ_REL, LISTER_REL],", "HARNESS_REL, MAIN_PJ_REL],"),
+    ("層 ①：未 commit 的 lister 有自己的 warning（→ …_uncommitted_lister_is_what_evaluates）",
+     "        if len(committed_only) != len(paths):", "        if False:"),
+    ("層 ①：「只涵蓋已 commit」不含 lister（那句對 lister 是反話 → …_uncommitted_lister_is_what_evaluates）",
+     "committed_only = [x for x in paths if x != LISTER_REL]", "committed_only = paths"),
+    ("pull_request 的比較基準是 merge-base 不是 base 本身（→ …_without_main_bump… 的分岔 pull_request subTest、"
+     "test_event_semantics_differ_between_push_and_default）",
+     "        cmp_base = mb.stdout.strip()\n", "        cmp_base = base\n"),
 ]
 
 # ── R37（#33 verify R36 → R37）：lint 的新靶 ──────────────────────────────────────────────
@@ -2308,7 +2384,9 @@ def _apply(name, old, new, src):
     """回傳 mutate 後的原始碼。靶不唯一時 raise —— 不默默替換第一個（見模組 docstring）。"""
     if old == "__SPECIAL_NOBASE__":
         i = src.index("    if not base:\n")
-        j = src.index('    # #33 verify R6：先前寫死 "plugins/pai-lenses/…"')
+        # #42：no-base 分流搬進 resolve_cmp_base 之後，它後面緊接的是 R4 的 rev-parse 註解（R6 那句留在
+        # check_bumped）。錨點跟著換，被替換的範圍仍然恰好是 no-base 那一段。
+        j = src.index("    # #33 verify R4：先前只堵 returncode != 0。")
         return src[:i] + "    if not base:\n        return\n" + src[j:]
     n = src.count(old)
     if n != 1:
@@ -2355,7 +2433,7 @@ def check_targets_only():
             # 於是它印「全部恰好命中一次」時，另一個 anchor（一句**註解**）可能早就
             # 被改掉了。`_apply` 用 `index()` 找兩個 anchor，兩個都得在、都得唯一。
             for anchor in ("    if not base:\n",
-                           '    # #33 verify R6：先前寫死 "plugins/pai-lenses/…"'):
+                           "    # #33 verify R4：先前只堵 returncode != 0。"):
                 n = src.count(anchor)
                 if n != 1:
                     broken.append((name, f"special anchor {anchor!r:.40} 出現 {n} 次（需 1 次）"))
