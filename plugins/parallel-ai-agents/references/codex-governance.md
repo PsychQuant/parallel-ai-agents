@@ -24,11 +24,12 @@ fi
 
 # 解析（per codex-pro profile-contract.md §2：defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層）：
 # 路徑用 argv 傳給 python，不內插進程式碼字串（#48 verify finding #11）
-CODEX_MODEL=$(python3 - "$CP_DEFAULTS" <<'PY'
+# `-I`：工作目錄是被審的 repo，少了它，那裡的 json.py 會被當成標準庫載入執行。
+CODEX_MODEL=$(python3 -I - "$CP_DEFAULTS" <<'PY'
 import json, sys; print(json.load(open(sys.argv[1])).get('model') or '')
 PY
 )
-CODEX_EFFORT=$(python3 - "$CP_DEFAULTS" <<'PY'
+CODEX_EFFORT=$(python3 -I - "$CP_DEFAULTS" <<'PY'
 import json, sys; print(json.load(open(sys.argv[1])).get('effort') or '')
 PY
 )

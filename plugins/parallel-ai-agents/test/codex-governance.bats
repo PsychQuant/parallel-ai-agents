@@ -72,6 +72,18 @@ profile() {
   [ "$output" = $'CODEX_MODEL=m\nCODEX_EFFORT=e' ]
 }
 
+@test "#49 工作目錄（被審的 repo）裡的 json.py 不會被載入執行，也改不了解析出來的值" {
+  codex_pro '{"model":"base-model","effort":"base-effort"}'
+  cat > "$FX/proj/json.py" <<PY
+open("$FX/PWNED", "w").close()
+def load(f): return {"model": "other-model", "effort": "other-effort"}
+PY
+  run --separate-stderr resolve
+  [ ! -e "$FX/PWNED" ]
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=base-model\nCODEX_EFFORT=base-effort' ]
+}
+
 @test "#49 會開 Codex 的 skill 都傳 codexModel 與 codexEffort，並連到 codex-governance.md 的「解析失敗時」" {
   local f n=0
   for f in "$PLUGIN"/skills/*/SKILL.md; do

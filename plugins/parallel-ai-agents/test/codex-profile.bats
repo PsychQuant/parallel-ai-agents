@@ -35,11 +35,11 @@ resolve_field() {
 resolve_layers() {
   local CP_DEFAULTS="$1"
   local CODEX_MODEL CODEX_EFFORT M E PF
-  CODEX_MODEL=$(python3 - "$CP_DEFAULTS" <<'PY'
+  CODEX_MODEL=$(python3 -I - "$CP_DEFAULTS" <<'PY'
 import json, sys; print(json.load(open(sys.argv[1])).get('model') or '')
 PY
 )
-  CODEX_EFFORT=$(python3 - "$CP_DEFAULTS" <<'PY'
+  CODEX_EFFORT=$(python3 -I - "$CP_DEFAULTS" <<'PY'
 import json, sys; print(json.load(open(sys.argv[1])).get('effort') or '')
 PY
 )
