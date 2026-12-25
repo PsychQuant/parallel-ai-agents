@@ -31,6 +31,7 @@ echo "── bats test/ ──"
 bats test/
 
 echo "── node tests ──"
-for t in test/*.test.mjs; do echo "  $t"; node "$t"; done
+for t in test/*.test.mjs; do echo "  $t"; node "$t" || failed="${failed:-} $t"; done   # 一支失敗也把其餘跑完
+[ -z "${failed:-}" ] || { echo "node 測試失敗：$failed"; exit 1; }
 
 echo "✓ 全部通過"

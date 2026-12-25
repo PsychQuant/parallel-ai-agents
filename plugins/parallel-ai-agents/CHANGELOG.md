@@ -369,6 +369,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `references/engine-dispatch.md`「參數寫錯，但拿到了 Run ID」那一列補上漏掉的三種：`invalid agentEffort`、`invalid codexServiceTier`，以及 Codex 開著卻少給 `codexModel`／`codexEffort`。呼叫端看到這三種錯誤時，原本查不到該怎麼做。新測試從 engine 抽出每一個 `throw new Error` 的開頭，逐一比對這一列（#154）。
 - `test/README.md` 的表：`ensemble-workflow.test.mjs` 有兩列（一列還寫著 4 個 skill），刪掉舊的那一列；`pai-collect-lens-layers.bats` 沒有列，補上。`skill-docs.bats` 多一案，查每一支 `.bats` 與 `.test.mjs` 在表裡恰好一列（#85）。
 - 使用者匯出 `CDPATH` 時，`test/lint-*.sh`、`test/run.sh` 與 `references/regen-builtin-lenses.sh` 開頭的相對路徑 `cd` 會跑到別的目錄：`lint-bats.sh` 在那裡找不到任何 bats 檔，照樣回報通過（#37）。現在先拿掉 `CDPATH`。`regen-builtin-lenses.sh` 另外改成以環境變數把路徑交給 node，repo 路徑含單引號時不再語法錯誤（#29）。新測試檔 `test/repo-scripts.bats`。
+- node 測試一支失敗後，其餘照跑（#33）：`test/run.sh` 與 CI 的迴圈原本在第一支失敗時就停，後面幾支的失敗要等修好前一支、再跑一次才看得到。CI 的這一步在 bats 失敗時也照跑。整體仍然以失敗結束。
 - engine 對 `unknown ensemble profile` 與 `no active lenses after composition` 的說明改成「改好參數、開新的 run」，不再叫呼叫端改走 legacy：這兩種都是參數寫錯。
 - `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫，並補上別的 plugin 怎麼載入 engine。新增 `test/skill-dispatch.bats`。
 

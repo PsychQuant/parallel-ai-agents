@@ -39,3 +39,27 @@ setup() {
   cmp references/builtin-lenses.csv "$ROOT/references/builtin-lenses.csv"
   [ ! -e "$DECOY/references/builtin-lenses.csv" ]
 }
+
+# 在只有兩支假測試（第一支失敗、第二支通過）的目錄裡執行一段 shell；兩支都要跑到，整體仍要失敗
+runs_all_then_fails() {
+  local d="${BATS_TEST_TMPDIR}/loop"
+  mkdir -p "$d/test"
+  printf 'console.log("RAN a"); process.exit(1)\n' > "$d/test/a.test.mjs"
+  printf 'console.log("RAN b")\n' > "$d/test/b.test.mjs"
+  cd "$d"
+  run bash -e -c "$1"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"RAN a"*"RAN b"* ]]
+}
+
+@test "node 測試：一支失敗後其餘照跑，最後仍以失敗結束；run.sh 與 CI 相同（#33）" {
+  local wf="$ROOT/../../.github/workflows/test.yml" cmd
+  cmd="$(sed -n '/^for t in test\/\*\.test\.mjs/,/^\[ /p' "$ROOT/test/run.sh")"
+  [ -n "$cmd" ]
+  runs_all_then_fails "$cmd"
+  [ -f "$wf" ] || skip "不是 monorepo 佈局，沒有 workflow"
+  cmd="$(sed -n 's/^ *run: \(rc=0; for t in test\/\*\.test\.mjs.*\)$/\1/p' "$wf")"
+  [ -n "$cmd" ] || { echo "workflow 的 node 測試那一步不是這個寫法"; false; }
+  runs_all_then_fails "$cmd"
+}
