@@ -3031,6 +3031,10 @@ test('#27 r3 T17 全數字的憑證也遮；只有 token 計數欄位（明確�
   }
   const { f } = await failFinding('FAILED 2 usage {"input_tokens":1234,"output_tokens":56,"reasoning_tokens":7,"max_output_tokens":8001} prompt_tokens=31 completion_tokens: 32 cached_tokens=33 (exit code 2)')
   for (const kept of ['1234', '"output_tokens":56', '"reasoning_tokens":7', '8001', '=31', ': 32', '=33']) assert.ok(f.body.includes(kept), `計數被誤遮：${kept} → ${f.body}`)
+  // bundler 的計數 secret-like=N 不是憑證；同一個字後面接別的東西、或別的 key，照遮
+  const { f: g } = await failFinding('--detach failed (exit code 1)\npai-codex-bundle: 沒有可送出的檔案（binary=0 secret-like=2 symlinks=0）\nsecret-like=99zz client_secret=99 my-secret-like=77')
+  assert.ok(g.body.includes('secret-like=2 symlinks=0'), `bundler 的計數被遮：${g.body}`)
+  for (const leak of ['99zz', 'client_secret=99', '77']) assert.ok(!g.body.includes(leak), `${leak} 沒被遮：${g.body}`)
 })
 
 test('#27 r3 T18 跨行的憑證：PEM 區塊與跨行的引號值整段遮掉（真的 \\n 與正規化前的 CR／U+2028／U+2029 皆然）', async () => {
@@ -3096,8 +3100,15 @@ test('#73 T8 標題前面多字、寫成 failed、或是 coverage partial：body
       assert.ok([...f.body].length <= FAILURE_BODY_MAX_CP, `「${title}」的 body 沒被有界化（${[...f.body].length}）`)
     }
   }
-  // 覆蓋不完整那一行（只有計數）在引用區塊裡逐字保留
-  const line = 'PAI-BUNDLE-TRUNCATED: gaps: untracked=2 not-sent-by-policy: binary=1'
+  // 覆蓋不完整那一行（只有計數）在引用區塊裡逐字保留。用 bundler 真的印出來的那一行，不用手寫的
+  const dir = tmpHome()
+  writeFileSync(join(dir, 'a.py'), 'x = 1\n')
+  writeFileSync(join(dir, '.env'), 'X=1\n')
+  writeFileSync(join(dir, 'b.txt'), Buffer.from([0x66, 0xff, 0x0a]))
+  const bundled = spawnSync(fileURLToPath(new URL('../bin/pai-codex-bundle', import.meta.url)), ['--', dir, '--', 'true'], { encoding: 'utf8' })
+  const line = (/^PAI-BUNDLE-TRUNCATED: .*$/m.exec(bundled.stderr + bundled.stdout) || [''])[0]
+  assert.match(line, / secret-like=1 /, `bundler 沒有印出預期的那一行：${bundled.stderr}`)
+  rmSync(dir, { recursive: true, force: true })
   const { f: cov } = await codexFindingTitled({ severity: 'INFO', title: 'cross-model coverage partial', file: null, body: line }, (x) => /coverage partial/.test(x.title))
   assert.equal(fencedPart(cov.body).inner, line)
   // 其餘的 Codex finding 原樣通過：截斷會丟審閱內容

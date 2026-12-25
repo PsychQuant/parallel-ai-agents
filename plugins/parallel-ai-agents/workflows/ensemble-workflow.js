@@ -505,12 +505,13 @@ const SECRET_WORDS = 'token|secret|api[_-]?key|apikey|password|passwd|passphrase
 // run ids, model names — diagnostics, and none of them says who the account belongs to.
 const IDENTITY_WORDS = 'account[_-]?id|user[_-]?id|org[_-]?id|organi[sz]ation|email|user[_-]?name'
 const SECRET_KEY = String.raw`(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:${SECRET_WORDS}|${IDENTITY_WORDS})|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pwd)(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]+`
-// The ONLY keys whose all-digit value is kept: token COUNTS (input_tokens, output_tokens,
+// The ONLY keys whose all-digit value is kept are COUNTS: of tokens (input_tokens, output_tokens,
 // total_tokens, max_tokens, prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
 // max_output_tokens, num_tokens, token_count, tokens — and *_tokens_details, whose {…} value is left
-// to the per-key masks inside it). Every other credential key is masked whatever its value looks
+// to the per-key masks inside it), and `secret-like`, pai-codex-bundle's count of files it withheld
+// because of their names. Every other credential key is masked whatever its value looks
 // like: password=123456, otp_token=839201 and a numeric JSON access_token are secrets, not counts.
-const COUNT_KEY_RE = /^(?:(?:max|input|output|total|prompt|completion|cached|reasoning|num)[_-]?)*tokens(?:[_-]?(?:count|used|limit|remaining|details))?$|^tokens?[_-]?count$/i
+const COUNT_KEY_RE = /^(?:(?:max|input|output|total|prompt|completion|cached|reasoning|num)[_-]?)*tokens(?:[_-]?(?:count|used|limit|remaining|details))?$|^tokens?[_-]?count$|^secret-like$/i
 function isCountKey(key) {
   const last = key.slice(key.lastIndexOf('.') + 1)
   return last.length <= 64 && COUNT_KEY_RE.test(last)
