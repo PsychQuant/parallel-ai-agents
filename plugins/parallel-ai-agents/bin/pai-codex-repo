@@ -49,12 +49,12 @@ CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 ENV_KEEP = {'PATH', 'HOME', 'CODEX_HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TMPDIR', 'TZ',
             'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CODEX_CA_CERTIFICATE',
             'HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy'}
-# --ignore-user-config 之後仍要關掉的東西：這些工具不受 profile 限制（連接器、外掛、hook、網頁搜尋、0.138.0 的
-# view_image），或會把 repo 的 AGENTS.md、skill 當成指令，或會把使用者 shell 的環境帶進命令。
+# --ignore-user-config 之後仍要關掉的東西：這些工具不受 profile 限制（連接器、外掛、hook、網頁搜尋），或會把 repo 的
+# AGENTS.md、skill 當成指令，或會把使用者 shell 的環境帶進命令。只列 0.138.0 與 0.180.0 都認得的欄位：新版遇到不認得
+# 的 -c 欄位就不執行。
 CONFIG = ['approval_policy="never"', 'web_search="disabled"', 'project_doc_max_bytes=0',
-          'skills.include_instructions=false', 'allow_login_shell=false', 'shell_environment_policy.inherit="core"',
-          'tools.view_image=false'] + \
-         ['features.%s=false' % f for f in ('shell_snapshot', 'hooks', 'apps', 'plugins', 'multi_agent', 'view_image')]
+          'skills.include_instructions=false', 'allow_login_shell=false', 'shell_environment_policy.inherit="core"'] + \
+         ['features.%s=false' % f for f in ('shell_snapshot', 'hooks', 'apps', 'plugins', 'multi_agent')]
 
 
 class Stop(Exception):

@@ -130,6 +130,8 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
   [[ "$output" == *$'\nfeatures.apps=false\n'* ]]
   [[ "$output" == *'network={enabled=false}'* ]]
   [[ "$output" != *'"write"'* ]]
+  # 0.180.0 遇到不認得的 -c 欄位就整個不執行；它不認得 tools.view_image（0.138.0 認得）
+  [[ "$output" != *view_image* ]]
 }
 
 @test "有界執行：stdin 是空的（不是等不到 EOF 的 pipe），環境只有白名單裡的變數" {
