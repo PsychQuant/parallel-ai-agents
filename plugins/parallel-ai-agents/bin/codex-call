@@ -282,15 +282,25 @@ func buildRequest(auth: String, bearer: String, accountId: String, body: Data, m
     return req
 }
 
+// `text` with every literal copy of the API key replaced; unchanged when there is no key.
+func redactSecret(_ text: String, _ secret: String?, with marker: String = "[api key removed]") -> String {
+    guard let key = secret, !key.isEmpty else { return text }
+    return text.replacingOccurrences(of: key, with: marker)
+}
+
 // One short token from an API error body (`error.code`, `error.type`): letters, digits, `_`, `.`, `-`
 // only, at most 80 characters. Anything else in the field is dropped, so backend text cannot ride in.
-func errorFieldToken(_ value: Any?) -> String {
+// These are the characters a key is made of, so `secret` is taken out here too — after the filter, which
+// could join a split key, and before the cut, because a key can be longer than 80 characters.
+func errorFieldToken(_ value: Any?, secret: String? = nil) -> String {
     guard let s = value as? String else { return "none" }
-    let kept = s.unicodeScalars.filter { u in
-        (u.value >= 0x30 && u.value <= 0x39) || (u.value >= 0x41 && u.value <= 0x5A)
-            || (u.value >= 0x61 && u.value <= 0x7A) || u == "_" || u == "." || u == "-"
+    func plain(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { u in
+            (u.value >= 0x30 && u.value <= 0x39) || (u.value >= 0x41 && u.value <= 0x5A)
+                || (u.value >= 0x61 && u.value <= 0x7A) || u == "_" || u == "." || u == "-"
+        }))
     }
-    let token = String(String.UnicodeScalarView(kept.prefix(80)))
+    let token = String(redactSecret(plain(s), secret.map(plain), with: "api-key-removed").prefix(80))
     return token.isEmpty ? "none" : token
 }
 
@@ -300,16 +310,15 @@ func errorFieldToken(_ value: Any?) -> String {
 //     from a billing stop or a tier the project may not use (retrying does not help) without parsing
 //     the 500-character body excerpt;
 //   - 401 says the key was rejected and does not point the reader at the ChatGPT sign-in;
-//   - the key itself is removed from the excerpt if the API echoed it.
+//   - the key itself is removed from the excerpt and from the two fields if the API echoed it.
 func httpErrorMessage(status: Int, body: String, auth: String, secret: String? = nil) -> String {
     guard auth == AUTH_API_KEY else { return "HTTP \(status): \(body.prefix(500))" }
-    var shown = body
-    if let key = secret, !key.isEmpty { shown = shown.replacingOccurrences(of: key, with: "[api key removed]") }
+    let shown = redactSecret(body, secret)
     var fields = "error.code=none error.type=none"
     if let data = body.data(using: .utf8),
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        let e = json["error"] as? [String: Any] {
-        fields = "error.code=\(errorFieldToken(e["code"])) error.type=\(errorFieldToken(e["type"]))"
+        fields = "error.code=\(errorFieldToken(e["code"], secret: secret)) error.type=\(errorFieldToken(e["type"], secret: secret))"
     }
     let head = status == 401
         ? "HTTP 401: the API key was rejected (\(fields)) — check the key in CODEX_API_KEY / OPENAI_API_KEY and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
@@ -355,12 +364,13 @@ let CODEX_FALLBACK_MESSAGE = "Codex error"
 /// predicate rather than a presence check, which is tracked with the rest of the SSE
 /// terminal-event semantics in #100. Deliberately NOT fixed here: #25 is scoped to the
 /// missing path, which has a reproducible payload.
-func extractErrorMessage(_ json: [String: Any]) -> String {
+/// `secret` (#112): the API key, removed before the text is cut so that a key at the cut is not half shown.
+func extractErrorMessage(_ json: [String: Any], secret: String? = nil) -> String {
     let raw = (json["message"] as? String)
         ?? ((json["error"] as? [String: Any])?["message"] as? String)
         ?? ((json["response"] as? [String: Any])?["error"] as? [String: Any])?["message"] as? String
         ?? CODEX_FALLBACK_MESSAGE
-    return sanitizeBackendText(raw)
+    return sanitizeBackendText(redactSecret(raw, secret))
 }
 
 /// Cap and de-fang backend-controlled text before it becomes an error message.
@@ -561,7 +571,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             // where the trace comes first and the policy second. #25 only fixes the
             // missing extraction path, which has a reproducible payload.
             streamError = NSError(domain: "codex-call", code: -1,
-                                   userInfo: [NSLocalizedDescriptionKey: extractErrorMessage(json)])
+                                   userInfo: [NSLocalizedDescriptionKey: extractErrorMessage(json, secret: secret)])
         default:
             break
         }
@@ -1792,6 +1802,13 @@ struct Args {
 func parseArgs() -> Args {
     var a = Args()
     var args = Array(CommandLine.arguments.dropFirst())
+    // #112: an extra argument next to --auth is most likely a key given as if it were the flag's value, so it is not repeated.
+    func refuseExtra(_ arg: String) -> Never {
+        if a.authGiven || args.contains("--auth") {
+            die("unexpected positional argument (not printed, because it may be an API key: the key is never an argument, it is read from CODEX_API_KEY or OPENAI_API_KEY)")
+        }
+        die("unexpected positional argument: \(arg)")
+    }
     while !args.isEmpty {
         let head = args.removeFirst()
         func next() -> String {
@@ -1919,15 +1936,17 @@ func parseArgs() -> Args {
         case "--":
             // End of options: whatever follows is the PROMPT, even if it starts with '-'.
             for rest in args {
-                if a.prompt == nil { a.prompt = rest } else { die("unexpected positional argument: \(rest)") }
+                if a.prompt == nil { a.prompt = rest } else { refuseExtra(rest) }
             }
             args.removeAll()
         default:
             // #80: an unrecognised flag used to become the PROMPT. With a stdin prompt that meant the
             // flag string silently replaced the whole input and the call still exited 0.
-            if head.hasPrefix("-") { die("unknown option: \(head) (a PROMPT that starts with '-' goes after --)") }
+            // Only the name is printed, never what follows a `=`: that can be a key (#112).
+            if head.hasPrefix("--auth=") { die("--auth takes its value as a separate argument: --auth chatgpt or --auth api-key (the API key itself is never a flag value: it is read from CODEX_API_KEY or OPENAI_API_KEY)") }
+            if head.hasPrefix("-") { die("unknown option: \(head.prefix { $0 != "=" }) (a PROMPT that starts with '-' goes after --)") }
             if a.prompt == nil { a.prompt = head }
-            else { die("unexpected positional argument: \(head)") }
+            else { refuseExtra(head) }
         }
     }
     return a
@@ -2104,6 +2123,7 @@ if let capture = a.selftestStream {
         let c = StreamCollector()
         c.statusCode = 200                       // a capture replays as a 200 stream
         var start = 0
+        if a.auth == AUTH_API_KEY, case .found(_, let key) = apiKeyFromEnvironment() { c.auth = a.auth; c.secret = key }   // as streamCodex() does
         for end in cuts + [raw.count] { c.ingest(raw.subdata(in: start..<end)); start = end }
         c.complete(transportError: transportError)   // ...ending through the live completion path
         return c

@@ -227,6 +227,37 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [[ "$stderr" != *"$FAKE_KEY"* ]]
 }
 
+@test "--auth=<value>, or any unknown --flag=<value>, is refused without printing the value" {
+  run --separate-stderr request "--auth=$FAKE_KEY" "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"--auth takes its value as a separate argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run --separate-stderr request "--api-key=$FAKE_KEY" "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"unknown option: --api-key ("* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+}
+
+@test "an extra positional argument next to --auth is refused without being printed" {
+  # 把 api-key 當成後面要接 key 的旗標；三種順序都不能把 key 印出來
+  export CODEX_API_KEY="$OTHER_KEY"
+  run --separate-stderr request "hi" --auth api-key "$FAKE_KEY"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"unexpected positional argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run --separate-stderr request "hi" "$FAKE_KEY" --auth api-key
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"unexpected positional argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run --separate-stderr request --auth api-key -- "hi" "$FAKE_KEY"
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"unexpected positional argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+}
+
 @test "--auth given twice is refused" {
   run --separate-stderr "$BIN" --output "$T/out.md" --_selftest-request --auth chatgpt --auth chatgpt "hi"
   [ "$status" -ne 0 ]
@@ -435,4 +466,38 @@ os.replace(p+".new",p)' "$meta"
   run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 429 '{"error":{"code":"a b\u001b[2Jc","type":"t"}}' --auth api-key
   [ "$status" -eq 0 ]
   [[ "$output" == "HTTP 429 (error.code=ab2Jc error.type=t): "* ]]
+}
+
+@test "http error, api-key: a key in error.code or error.type is removed from the summary too" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 400 "{\"error\":{\"code\":\"$FAKE_KEY\",\"type\":\"bad-$FAKE_KEY\",\"message\":\"m\"}}" --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 400 (error.code=api-key-removed error.type=bad-api-key-removed): "* ]]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  # 比 80 字長的 key：先截斷再比對的話，前 80 字會照印
+  local long="$FAKE_KEY$FAKE_KEY$FAKE_KEY$FAKE_KEY"
+  run env CODEX_API_KEY="$long" "$BIN" --_selftest-http-error 400 "{\"error\":{\"code\":\"$long\"}}" --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 400 (error.code=api-key-removed error.type=none): "* ]]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+}
+
+# ── 200 串流裡的錯誤事件 ───────────────────────────────────────────────────────
+
+@test "stream error, api-key: a key echoed inside an error event is removed from the message" {
+  sse "$T/e.sse" "{\"type\":\"error\",\"error\":{\"code\":\"x\",\"message\":\"bad key $FAKE_KEY\"}}"
+  sse "$T/f.sse" "{\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"bad key $FAKE_KEY\"}}}"
+  export CODEX_API_KEY="$FAKE_KEY"
+  for f in e f; do
+    run --separate-stderr stream "$T/$f.sse" --auth api-key "hi"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"bad key [api key removed]"* ]]
+    [[ "$stderr" != *"$FAKE_KEY"* ]]
+  done
+}
+
+@test "stream error, chatgpt route: the message is unchanged" {
+  sse "$T/e.sse" '{"type":"error","error":{"code":"server_is_overloaded","message":"overloaded, try later"}}'
+  run --separate-stderr stream "$T/e.sse" "hi"
+  [ "$status" -ne 0 ]
+  [ "$stderr" = "error: overloaded, try later" ]
 }
