@@ -2202,7 +2202,7 @@ if (replicas < requested) {
 // or starts over when the first call had already written `done`.
 // Not retried: the codex seat (non-blocking, and a retry would pay for a second codex-call),
 // checkpoint-init and scratch-cleanup (their failure is only an INFO note).
-const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your limit|cancell?ed|\babort|interrupt/i
+const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your (?:\w+ )?limit|cancell?ed|\babort|interrupt/i
 const retriedSeats = []
 function agentRetryOnce(prompt, opts) {
   const again = () => {

@@ -11,7 +11,7 @@
 #                      → 等 <cmd> 返回後刪 bundle，exit code 照傳
 #   pai-codex-bundle [--max-bytes N] [--max-file-bytes N] [--max-files N] [--profile P] [--] <directory>
 #       只把 bundle 寫到 stdout（除錯／測試用）
-#   --context-stdin：從 stdin 讀一段前言（engine 組好的 context，標明是資料，#108），接上 artifact（單一檔案的
+#   --context-stdin：從 stdin 讀一段前言（engine 組好的 context 與說明，#108），接上 artifact（單一檔案的
 #       原始位元組，或目錄的 bundle）寫成一個暫存檔，再 <cmd> [args...] --prompt-file <暫存檔>，返回後刪掉。
 #       codex-call 只收一個 prompt 來源，所以要在這裡併成一份。前言是空的、artifact 是空檔或讀不到、寫檔失敗
 #       → exit 1、<cmd> 不會被呼叫。目錄時另外在最前面加一段說明：bundle 開頭的 header 是本工具寫的

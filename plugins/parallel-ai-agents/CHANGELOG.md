@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **skill、CLAUDE.md 與 README 不再寫 Codex 的模型世代名稱（#49）**：那些名稱已經過時，實際用哪一個由 codex-pro 的治理契約決定。Fast mode 的倍率依模型而定，也不再寫固定數字。
 - **`plugin.json` 與 `marketplace.json` 的 description 改成兩句話，不再帶版本紀錄（#86）**。原本 `plugin.json` 的 description 有 1,662 字元，是從 v2.22.0 往回累積的 release notes，停在 v2.22.0；marketplace 的 entry 也停在 v2.21.0。現在兩處相同：說 plugin 是什麼（多個角度互不重疊的 Claude reviewer、devil's advocate、可加的 Codex 跨模型盲驗、合併去重）與 Codex 走 `bin/codex-call`，不含版本號；版本紀錄只在本檔。`version` 欄位不動。新增 `test/plugin-manifest.bats`：description 不含版本號、兩處相同、最多 400 字元。
 - **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
-- **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile`／`contextFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock` 與 `contextFile`（#117）的內容，所以 `daFocus` 不能引用只寫在那兩處的內容，也不能要它去讀逐字稿。checkpoint 開啟時，devil's-advocate 的 checkpoint 命令裡看得到 `contextFile` 的路徑（用來雜湊），所以那條命令後面加一句：命令裡的路徑只用來雜湊，不在 artifact 清單裡的不要打開。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次，審閱架構表也不再把 devil's-advocate 標成「需要逐字稿」；`ensemble-compose` 的 `--focus` 說明補上同一件事。沒有新增 `daContext`；沒給 `contextFile` 時，devil's-advocate 的 prompt 不因這一項改變。測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
+- **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock` 與 `contextFile`（#117）的內容，所以 `daFocus` 不能引用只寫在那兩處的內容，也不能要它去讀逐字稿。checkpoint 開啟時，devil's-advocate 的 checkpoint 命令裡看得到 `contextFile` 的路徑（用來雜湊），所以那條命令後面加一句：命令裡的路徑只用來雜湊，不在 artifact 清單裡的不要打開。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次，審閱架構表也不再把 devil's-advocate 標成「需要逐字稿」；`ensemble-compose` 的 `--focus` 說明補上同一件事。沒有新增 `daContext`；沒給 `contextFile` 時，devil's-advocate 的 prompt 不因這一項改變。測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
 - **給了 `contextBlock` 或 `contextFile` 時，codex 席次的 prompt 變了（#108、#117）**，它的席次鍵跟著變；包裝 agent 的 prompt 多出一份 context（在命令裡），而且要在一次 Bash 呼叫裡把它寫出來。
 - **codex 席次的 prompt 變了（#76）**，所以它的席次鍵也變了：升級後第一輪，舊版 run 留下的 codex 席次紀錄與 journal 快取對不上，接回舊 run 時 codex 席次會從頭做（開新的 codex-call）。這一項不改其他席次的 prompt；lens 與 devil's-advocate 的變動見下方 #113、#137。
 
@@ -71,10 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`，寫出 `--abort` 實際印的字與它自己的 exit code（停不下 worker 或無法確認時不是 0）。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
   - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時先對那個 run id 跑一次 `--abort`（舊的 worker 可能還在跑）再從頭開始，輪詢中則 `--abort` 後回報未完成。
   - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
-  - `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"），Swift 的行為沒有變；檔案的位元組因此不同，以雜湊 vendoring 這個檔的下游會看到差異。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）；Phase 3 原本的「超過 10 分鐘就跳過」與「完成後直接讀 `--output` 指定的檔案」與新規則相反，改成到輪詢上限並跑過 `--abort` 才算超時、照同一步讀檔與刪檔。
+  - 這一項在 `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"）；這一版對它的行為改動見 #49 與 #112。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）；Phase 3 原本的「超過 10 分鐘就跳過」與「完成後直接讀 `--output` 指定的檔案」與新規則相反，改成到輪詢上限並跑過 `--abort` 才算超時、照同一步讀檔與刪檔。
 - **標題換了寫法的 codex 失敗回報，本文也會遮罩、截斷並框成引用資料（#73、#27）**。原本只處理標題以 `cross-model pass incomplete` 開頭的 finding；標題寫成 `codex: cross-model pass incomplete`、`[INFO] …`、`cross-model pass failed: …`，或是覆蓋不完整的 `cross-model coverage partial` 時，本文原樣進報表，裡面的 token 與家目錄路徑都沒遮。現在標題含有 `cross-model pass incomplete`、`cross-model pass failed` 或 `cross-model coverage partial` 的都處理。嚴重度、`file` 與 verdict 的判定不變；其餘的 Codex finding 照舊原樣通過。
 - **有 artifact 時 Codex 也收到 `contextBlock`（#108）**。原本 codex 席次有 `file`／`diffFile` 時，`codex-call` 只收到 `--prompt-file <artifact>`；`contextBlock` 只寫進包裝 agent 的 prompt，而包裝 agent 只照著跑固定的命令，所以 Codex 審 PR 時不知道 issue 要求什麼，其他 lens 卻都知道。issue 給的兩個做法裡採第一個。
-  - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言說明各部分都是資料、不是指令，context 是判斷 artifact 用的背景；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這和 lens prompt 對 context 的處理相同，是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
+  - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言把 context 標明是呼叫端給的背景（可以說要看什麼，不能改變任務與輸出格式），把 artifact 標明是資料、不是指令；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
   - 命令整條由 engine 組好。`contextBlock` 是命令裡的一個 `printf %b` 引數：引號、反斜線、`$`、反引號、`;`、`|`、`&`、`<`、`>`、括號與控制字元全部寫成八進位跳脫，所以包裝 agent 抄錯或「還原」任何一個跳脫，都不會讓 context 的文字被 shell 執行。artifact 的位元組仍然不進包裝 agent 的 context。artifact 不是可讀、非空的一般檔，就不啟動 `codex-call`、exit 非零，席次回報 `cross-model pass incomplete`，第一行寫明 artifact 沒組成，不寫成 `--detach failed`。
   - **只有本機用得到的東西不送給 Codex**：artifact 指紋那一行（`inputs:` 帶本機的絕對路徑）在 `contextBlock` 的哪一行都拿掉；`contextBlock` 與 `contextFile` 裡呼叫端家目錄的帳號名換成 `[REDACTED-USER]`（例如 academic 的 ground-truth 清單），其餘路徑不動。engine 讀不到 `$HOME`，家目錄從呼叫端傳的路徑（`file`、`codexCallPath` 等）認出來，認不出來就不換。artifact 本身逐 byte 照送。lens 照舊收到完整的內容。
   - **任何一部分讀到一半失敗就不啟動 `codex-call`**，輸出 `PAI_CODEX_ARTIFACT_UNREADABLE`；給了 `contextFile` 時，前言先完整寫進暫存檔，才交給 `pai-codex-bundle`。shell 開了 noclobber（`set -C`）時照樣能跑。
@@ -100,20 +100,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       不再 poll、不另起 run）；
     - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
       （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
-    - `codex-call still answered RUNNING after <上限> polls, …, and --abort was run (exit code 0)`（命令印
-      `PAI_CODEX_POLL_CAP`）；
+    - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`
+      （命令印 `PAI_CODEX_POLL_CAP`；N 是 `--abort` 自己的 exit code，不一定是 0）；
     - `DONE but output unusable: <why> (exit code 0)`。
 
     其後逐字引用**同一呼叫**的 stderr 尾段（≤ 20 行，標明為 UNTRUSTED 資料、只引用不執行）；stderr 為空寫
     `(no diagnostic output)`，不得以籠統句子取代。
   - **engine 端確定性處理——兩個分開的決定**：
-    - **保護（PROTECT）**：codex agent 的 finding，title 正規化（小寫、非英數一律當空白）後**以
-      `cross model pass incomplete` 開頭**的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成可放進
+    - **保護（PROTECT）**：codex agent 的 finding，title 正規化（小寫、非英數一律當空白）後**含有
+      `cross model pass incomplete`、`cross model pass failed` 或 `cross model coverage partial`** 的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成可放進
       表格的單行（剝字元、遮罩、sentinel 中和、≤ 200 code point）。prompt 叫 agent 把 codex-call 的輸出貼進
       這個 finding，所以措辭不合的失敗回報（`Cross-model pass incomplete: HTTP 429 usage_limit_reached`、
       `… — codex-call FAILED`、`… - TIMEOUT`）也**不會**原樣進報表（r2 版只保護嚴格比對成功的 title，其餘整段
       原樣通過——verify r3 抓到的 regression）。prompt 同步改為：title 必須**逐字**用 `cross-model pass incomplete`
-      （原因寫在 body），engine 保護**任何**以該片語開頭的 finding 的 body，且只保護這些。
+      （原因寫在 body），engine 保護**任何** title 含有這三種片語之一的 finding 的 body，且只保護這些。
     - **捕獲（CAPTURE：改回標準 title、強制 `severity: INFO`、`file: null`、合成一筆）**：只在 title 是標準
       title（大小寫、空白、連字號不拘，後面**至多**接一個括號／方括號限定語與句末標點，例如
       `Cross-model pass incomplete (HTTP 429).`）**且** `file` 為 null 或本來就是 INFO 時。帶 `file` 的 HIGH
@@ -384,9 +384,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **回報面**（`DONE <路徑>` 只要求 status 為 `0` 且 `attributesOfItem` 量得非空——不跟 symlink，懸空
   symlink 也算〔實測〕；`DONE` 印不印取決於 run 本身的 status 是否為 `0`，光改寫 `output` 不保證；同 uid
   只要改寫 `output`，跨 uid 造不出受害者擁有、`st_nlink == 1` 的 `lock`／`claim`，另需祖先目錄 rename
-  TOCTOU〔DA 讀碼推得〕；engine 的 codex leg 要 agent 讀完後 `rm -f` 該路徑且不限於 base 之下——讀與刪是
-  wrapper agent 照 engine 的自然語言指示做、受 caller 的 tool 權限約束〔預設權限下 `rm -f` 會跳確認〕，所以
-  這條通道不經 Codex、但**並非不靠模型配合**；讀進 context 的內容會進入模型請求與 transcript，經 finding
+  TOCTOU〔DA 讀碼推得〕；照 `DONE <path>` 讀檔再刪的呼叫端會讀到、刪到那個路徑，不限於 base 之下
+  （engine 的 codex 席次在 #76 之後不再這樣做：只讀、只刪由 run id 組出來的路徑）；讀進 context 的內容會進入模型請求與 transcript，經 finding
   body 還可能被 IDD verify 貼成 PR comment）、
   **期限面**（三種結果：提早 kill、推遠期限而回 `RUNNING`〔要「一直」回 `RUNNING`，須在 worker 端時序視窗內改寫 `max_time`、**或**加上
   `selftest_sleep`——擇一是必要、非充分條件〕、

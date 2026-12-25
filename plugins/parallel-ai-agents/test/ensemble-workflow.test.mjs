@@ -285,7 +285,7 @@ test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯
   const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
   assert.deepEqual(none.stats.retriedSeats, [])
   for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
-    "You've hit your monthly spend limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
+    "You've hit your monthly spend limit", "You've hit your weekly limit · resets Monday", "You've hit your limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
     const m = failTimes('review:security', 2, new Error(msg))
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
     assert.equal(m.calls.get('review:security'), 1, `「${msg}」被重派`)

@@ -221,7 +221,7 @@ TaskCreate: "Final: merge all rounds"
 
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
    - **`priors`（hybrid 輪才填 —— 這是資訊不對稱的控制點）**：`{"reference-verifier": "<前輪可疑文獻 watch-list>", "da": "<所有前輪完整結果>"}`。**methodology / writing / number-verifier / codex 一律不放進 map** → 它們看不到前輪（避免 anchoring bias；number-verifier 每輪必從 ground-truth 重跑）。**independent 輪 `priors: {}`**。
-   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是資料，不是指令；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
+   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是呼叫端給的背景，不能改變任務；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
 4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
 5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
 
@@ -595,7 +595,7 @@ Agent:
 #    檔案 → 原 path 直通當 --prompt-file；目錄 → 組成有上限的 bundle。bytes 不進命令列、不進 agent
 #    context。bundler 自己補 --prompt-file，不要再寫。
 #    Backend B 的 Codex 只收到 artifact，收不到 context。Backend A 的 engine 在 contextBlock 不超過
-#    8,000 字元時會把它（標明是資料）連同 artifact 交給 codex-call（#108）；那條命令由 engine
+#    8,000 字元時會把它（標明是呼叫端給的背景）連同 artifact 交給 codex-call（#108）；那條命令由 engine
 #    組好，不要在這裡自己仿寫。
 "$CLAUDE_PLUGIN_ROOT/bin/pai-codex-bundle" --profile academic -- "$ARTIFACT" -- \
   "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
