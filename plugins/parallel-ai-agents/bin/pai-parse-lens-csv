@@ -7,6 +7,8 @@ CSV，每列 = 一個自訂 lens，輸出 JSON array 到 stdout：
 
 契約：
   - header 需含 key, focus（needsSrt / override 為可選欄）
+  - key / focus 去掉頭尾的空白與 U+FEFF（harness 用 JS 的 trim()，它會去掉 U+FEFF、Python 的 strip() 不會；
+    把帶 BOM 的檔接在另一份後面時，BOM 會留在中間某一列的 key 前面，#41）
   - 跳過 key 或 focus 為空的列（與 harness 的 customLenses filter 對稱）
   - needsSrt / override ∈ {1,true,yes}（不分大小寫）→ true；否則省略該欄
   - 保留列序、不去重（跨來源去重由 harness 做：預設 first-wins，標了
@@ -18,6 +20,10 @@ CSV，每列 = 一個自訂 lens，輸出 JSON array 到 stdout：
 import csv
 import json
 import sys
+
+
+# str.strip() 會去掉的每一個字元（最大的是 U+3000），加上 U+FEFF
+_BLANK = "".join(c for c in map(chr, range(0x3001)) if c.isspace()) + "\ufeff"
 
 
 def _truthy(value):
@@ -37,8 +43,8 @@ def main():
         # → 每列 r.get('key') 回 None → 整批 lens 被靜默丟棄。
         with open(path, newline="", encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
-                key = (row.get("key") or "").strip()
-                focus = (row.get("focus") or "").strip()
+                key = (row.get("key") or "").strip(_BLANK)
+                focus = (row.get("focus") or "").strip(_BLANK)
                 if not key or not focus:
                     continue
                 item = {"key": key, "focus": focus}

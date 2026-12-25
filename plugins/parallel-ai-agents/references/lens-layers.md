@@ -158,14 +158,16 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | `unversioned` | 裝了 `pai-lenses` 但無 semver 目錄（`plugin.json` 缺 `version`） | ✅ |
 | `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
-**個人 lens 撞名的提示（#41）**也走 `warnings`，以「提示：」開頭，五個 skill 都照上面的規則原文逐條印。它與層的 `status`
+**個人 lens 撞名或內容相同的提示（#41）**也走 `warnings`，以「提示：」開頭，五個 skill 都照上面的規則原文逐條印
+（`ensemble-compose` 與 `ensemble-academic-review` 各有一種情形不印，見下方「沒有比的」）。它與層的 `status`
 無關（`ok` 也會有），不是損壞：
 
-| 層 ③ 的一條 lens，與內建清單或已安裝的 pack 同 key，而且 | 提示 |
+| 層 ③ 的一條 lens，和內建清單或已安裝的 pack 裡的一條比 | 提示 |
 |---|---|
-| 內容相同（標不標 `override` 都一樣） | 已收錄，本機可刪 |
-| 內容不同、沒標 `override` | 沒生效，要取代請標 override |
-| 內容不同、標了 `override` | 不提示（它正在取代那一條） |
+| 同 key、內容相同（標不標 `override` 都一樣） | 已收錄，本機可刪 |
+| 同 key、內容不同、沒標 `override` | 沒生效，要取代請標 override |
+| 同 key、內容不同、標了 `override` | 不提示（它正在取代那一條） |
+| key 不同、內容相同（標不標 `override` 都一樣） | 已收錄，本機可刪；寫出公共層那條的名字。兩條都會派，同一份清單審兩次 |
 
 - **只提示。** collector 不刪、不改任何檔案，`lenses` 也照舊原樣輸出。
 - **「內容相同」比 `key`、`override` 以外的每一個欄位**，也就是 `focus` 與 `needsSrt`。`needsSrt` 不同就是不同：
@@ -174,9 +176,17 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
   比的是 CSV 解析後的值，所以引號寫法、欄位順序、BOM、換行符號（CRLF／LF）、整段文字頭尾的空白與換行都不算差異；
   其餘逐字比，差一個標點、全形半形或中間某一行的行尾空白就是不同。
 - **比的對象是實際在跑的那一條**：同一個 key 在內建與 pack 都有時，pack 標了 `override` 就和 pack 的比，沒標就和內建的比。
-  所以「已收錄」表示刪掉本機那條之後，跑的 lens 不變；和 pack 相同、但 pack 那條自己也被內建擋下時，說的是「沒生效」。
-- **沒有比的**：`ensemble-compose` 的 `--include`、`--lens`、`--lens-file`（collector 不知道這些參數，所以用了 `--include`
-  時上一條不保證成立）；同一個個人檔裡自己重複的 key；`ambiguous`／`unversioned` 而沒載入的 pack。內建清單讀的是
+  所以「已收錄」表示刪掉本機那條之後，跑的 lens 不變（key 不同時是只少掉重複的那一條）；和 pack 相同、但 pack 那條自己
+  也被內建擋下時，說的是「沒生效」。
+- **提示裡的 key 是顯示用的**：壓成一行，看不見的控制與格式字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
+  同一個個人檔裡這個 key 不只一條時，提示寫出是第幾條（不算標題列與缺 `key`／`focus` 的列），只指那一條。
+- **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面兩種情形上一條不保證成立，由 skill 的報表段處理：
+  - `ensemble-compose` 的 `--include`、`--lens`、`--lens-file`。include 的 lens 排在層 ②③ 之前，會佔掉同名的 key；
+    提示提到的 key 與它同名時不印那條提示。
+  - `disableLenses`（`ensemble-academic-review` 的 `--no-numeric`／`--no-references`）。被停用的 key 每一層都不跑，標了
+    `override` 也一樣，而且不留 provenance；提示提到的 key 被停用時不印那條提示，改印「本輪停用」。
+
+  另外也沒有比：同一個個人檔裡自己重複的 key；`ambiguous`／`unversioned` 而沒載入的 pack。內建清單讀的是
   `references/builtin-lenses.csv`，讀不到時多一條警告，只和 pack 比。
 
 `empty` 與 `unversioned` 是刻意加的防安靜失敗：前者會讓一個存在的檔案什麼都不貢獻，
@@ -270,7 +280,7 @@ security,"（取代內建的 security lens）……",,true
 ## 相關
 
 - `references/builtin-lenses.csv` — 層 ① 的唯讀 catalog（**編它不改變任何行為**；真源是 `PROFILES`）
-- `bin/pai-collect-lens-layers` — 層 ②③ 的蒐集器，也產生個人 lens 撞名的提示（#41）
+- `bin/pai-collect-lens-layers` — 層 ②③ 的蒐集器，也產生個人 lens 撞名或內容相同的提示（#41）
 - `bin/pai-parse-lens-csv` — CSV 解析的單一真相源
 - 設計 spec（**歷史紀錄**）：`docs/superpowers/specs/2026-07-29-lens-pack-externalization-design.md`
   —— **D1／D7（獨立 repo、平行 repo）與 D7 反駁欄的「不應吃真實 lens repo」已於 #33 推翻**，

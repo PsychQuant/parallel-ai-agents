@@ -715,6 +715,7 @@ Codex prompt 應包含：
 產出本輪比較表：
 
 0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條，含個人 lens 撞名的「提示：」，#41）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。
+   - **本輪停用的 key**（#41）：`--no-numeric`／`--no-references` 停用的 key 每一層都不跑，標了 `override` 的個人 lens 也一樣，而且不會留下處置紀錄。collector 不知道這兩個旗標，所以提示提到的 key（個人那條，或「名字不同的 lens」點名的那條）在本輪的 `disableLenses` 裡時，不印那條提示。collector 的 `lenses` 裡有 key 在 `disableLenses` 裡的，每一條改印 `<_layer> lens「<key>」本輪停用（<旗標>），沒有跑；標 override 也不會跑`。
 1. **去重**：相同問題 → 合併，標註來源
 2. **severity 以最高為準**
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity

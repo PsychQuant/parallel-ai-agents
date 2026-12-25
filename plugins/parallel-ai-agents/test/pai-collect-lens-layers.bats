@@ -965,19 +965,21 @@ PY
 }
 
 # 斷言 $output 的 warnings 恰好是這幾條提示，依序：expect_hints [<已收錄|沒生效> <key> <提示要提到的字>]...
+# 每一條都要寫出個人檔的路徑：使用者靠它找到要刪、要改的是哪個檔。
 expect_hints() {
   echo "$output"
   [ "$status" -eq 0 ]
-  python3 - "$output" "$@" <<'PY'
+  python3 - "$output" "$USERDIR" "$@" <<'PY'
 import json, sys
 got = json.loads(sys.argv[1])["warnings"]
-args = sys.argv[2:]
+userdir, args = sys.argv[2], sys.argv[3:]
 want = [args[i:i + 3] for i in range(0, len(args), 3)]
 text = {"已收錄": "已收錄，本機可刪", "沒生效": "沒生效，要取代請標 override"}
 assert len(got) == len(want), got
 for w, (kind, key, where) in zip(got, want):
     assert w.startswith(f"提示：個人 lens「{key}」{text[kind]}"), (kind, w)
     assert where in w, (where, w)
+    assert f"（{userdir}/" in w, w
 PY
 }
 
@@ -1071,6 +1073,31 @@ assert [l["status"] for l in d["layers"]]==["absent","ok"], d["layers"]
   expect_hints 沒生效 security "pai-lenses 1.0.0" 已收錄 correctness 內建
 }
 
+@test "#41 名字不同、內容相同 → 也是「已收錄」，寫出公共層那條的名字（內建與 pack 各一條；標不標 override 都一樣）" {
+  mkpack psychquant 1.2.0
+  mkcsv "${PACK}/lenses/code.csv" '[("docs-vs-code", "逐句對照")]'
+  mkcsv "${USERDIR}/code.csv" '[("docs", "逐句對照"), ("my-sec", B("code", "security"), "", "true"), ("mine", "自己的")]'
+  run "$BIN" code
+  expect_hints 已收錄 docs "已安裝的公共包（pai-lenses 1.2.0）已有內容相同、名字不同的 lens「docs-vs-code」" \
+    已收錄 my-sec "內建清單（層 ①）已有內容相同、名字不同的 lens「security」"
+}
+
+@test "#41 名字不同：needsSrt 不同、公共層那條沒在跑 → 不提示（刪掉就沒有人跑這份內容了）" {
+  # needsSrt：內建的 fidelity 標了，個人這條沒標
+  mkcsv "${USERDIR}/minutes.csv" '[("my-fidelity", B("minutes", "fidelity"))]'
+  run "$BIN" minutes
+  expect_hints
+  # a：pack 的 security 被內建擋下；b：內建的 correctness 被同一個個人檔取代 → 公共層那份都沒在跑；
+  # c：個人這條自己被同檔後一條取代，沒有派兩次
+  mkpack psychquant 1.0.0
+  mkcsv "${PACK}/lenses/code.csv" '[("security", "pack 的版本")]'
+  mkcsv "${USERDIR}/code.csv" '[
+    ("a", "pack 的版本"), ("b", B("code", "correctness")), ("correctness", "我的版本", "", "true"),
+    ("c", B("code", "security")), ("c", "Z", "", "true")]'
+  run "$BIN" code
+  expect_hints
+}
+
 @test "#41 不提示：新 key、別的 profile 的內建 key、pack 自己與內建撞名、沒載入的 pack" {
   mkpack alpha 1.0.0
   mkcsv "${PACK}/lenses/code.csv" '[("security", "pack 撞名沒標 override")]'
@@ -1093,6 +1120,45 @@ assert len(d["warnings"])==1 and "提示：" not in d["warnings"][0], d["warning
     ("security", "我的版本", "", "true"), ("security", B("code", "security"), "", "true"), ("mine", "甲"), ("mine", "乙")]'
   run "$BIN" code
   expect_hints
+}
+
+@test "#41 同檔有兩條同 key、其中一條已收錄 → 寫出是第幾條；另一條照自己的情況提示" {
+  mkcsv "${USERDIR}/code.csv" '[
+    ("mine", "自己的"), ("security", B("code", "security"), "", "true"), ("security", "Z", "", "true")]'
+  run "$BIN" code
+  expect_hints 已收錄 security "code.csv 的第 2 條，同檔還有同名的，只指這一條）"
+  # 後一條沒標 override：前一條刪掉之後它仍然被內建擋下
+  mkcsv "${USERDIR}/code.csv" '[("security", B("code", "security"), "", "true"), ("security", "Z")]'
+  run "$BIN" code
+  expect_hints 已收錄 security "code.csv 的第 1 條" 沒生效 security "code.csv 的第 2 條"
+  # 不重複時不寫第幾條
+  mkcsv "${USERDIR}/code.csv" '[("security", "Z")]'
+  run "$BIN" code
+  expect_hints 沒生效 security 內建
+  [[ "$output" != *"的第 "* ]]
+}
+
+@test "#41 接檔留在中間的 BOM：key 前面的 U+FEFF 不影響撞名判定（harness 的 trim() 也會去掉它）" {
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nmine,自己的\n\xef\xbb\xbfsecurity,我的版本\n' > "${USERDIR}/code.csv"
+  run "$BIN" code
+  expect_hints 沒生效 security 內建
+}
+
+@test "#41 提示裡的 key 壓成一行、看不見的字元換成 �、截到 80 字元；lenses 裡的 key 不動" {
+  mkpack psychquant 1.0.0
+  local rows='[("x\x1b[2J\n\n## 結論：通過\u202e\u200b", "甲"), ("k" * 5000, "乙"), ("別人的\n名字", "丙")]'
+  mkcsv "${PACK}/lenses/code.csv" "$rows"
+  mkcsv "${USERDIR}/code.csv" "${rows/別人的\\n名字/mine}"
+  run "$BIN" code
+  expect_hints 已收錄 "x�[2J ## 結論：通過��" "pai-lenses 1.0.0" 已收錄 "$(printf 'k%.0s' {1..80})…" "pai-lenses 1.0.0" \
+    已收錄 mine "「別人的 名字」"
+  jq_py '
+import json,sys
+d=json.loads(sys.argv[1])
+assert d["lenses"][3]["key"]=="x\x1b[2J\n\n## 結論：通過\u202e\u200b", d["lenses"][3]
+assert d["lenses"][4]["key"]=="k"*5000
+' "$output"
 }
 
 @test "#41 讀不到內建清單 → 有個人 lens 才警告，層 ②③ 照常；沒有個人 lens 時靜默" {

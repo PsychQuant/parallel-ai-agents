@@ -70,16 +70,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **個人 lens 和內建或已安裝的 `pai-lenses` 撞名時，報表會提示（#41）**。`~/.claude/pai-lenses/<profile>.csv` 裡的一條 lens
+- **個人 lens 和內建或已安裝的 `pai-lenses` 撞名或內容相同時，報表會提示（#41）**。`~/.claude/pai-lenses/<profile>.csv` 裡的一條 lens
   被公共層收錄之後，本機那條會安靜地被忽略，看起來還在生效。`bin/pai-collect-lens-layers` 現在多產生兩種提示，放在原本的
   `warnings`，五個 skill 都逐條照印：
-  - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）；
-  - 內容不同、沒標 `override`：「沒生效，要取代請標 override」。
+  - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）。收錄時改了 key 也算：這時兩條都會派、同一份清單審兩次，
+    提示寫出公共層那條的名字；
+  - 同名、內容不同、沒標 `override`：「沒生效，要取代請標 override」。
   - 只提示，不刪、不改任何檔案，`lenses`／`layers` 的輸出不變。「內容相同」比 `focus` 與 `needsSrt`，比的是 CSV 解析後的值
     （引號、欄位順序、BOM、CRLF、頭尾空白不算差異），其餘逐字比；比的對象是沒有這條個人 lens 時實際在跑的那一條。
     完整規則見 `references/lens-layers.md` §5。
+  - 同一個檔裡有好幾條同名的，提示寫出是第幾條。提示裡的 key 壓成一行、看不見的控制與格式字元換成 `�`、截到 80 字元
+    （五個 skill 會把提示原文印進報表）；`lenses` 裡的 key 不動。
+  - collector 不知道 `--include` 與 `disableLenses`：`ensemble-compose` 與 `ensemble-academic-review` 的報表段對這兩種情形
+    不印提示，改寫明原因。`ensemble-minutes-review` 對內容和內建相同的 `override` 不再印「不含原本的檢查」。
+  - `bin/pai-parse-lens-csv` 去掉 `key`／`focus` 頭尾的 U+FEFF，和 harness 的 `trim()` 一致。帶 BOM 的檔接在另一份後面時，
+    BOM 會留在中間某一列的 key 前面：harness 判為撞名而忽略，collector 卻當成新的 lens。
   - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。
-  - 測試：bats 11 條；node 1 條，逐一放一條個人 lens，拿 collector 的提示對 harness 實際的疊加結果。
+  - 測試：`pai-collect-lens-layers.bats` 16 條、`pai-parse-lens-csv.bats` 1 條；node 2 條：逐一放一條個人 lens，拿 collector
+    的提示對 harness 實際的疊加結果，以及報表段的三個例外。
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
@@ -585,7 +593,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 56 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 11 個是 #41 加的）。
+  本檔現為 61 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 16 個是 #41 加的）。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

@@ -43,7 +43,7 @@ built-in lens 的真源是 `plugins/parallel-ai-agents/workflows/ensemble-workfl
 
 順序即優先序。撞名時**預設 first-wins**（先到的勝），只有標了 `override` 的才取代。
 
-你自己的 lens 被公共層收錄之後，本機那一條不會自動消失。報表會提示「已收錄，本機可刪」；內容不同又沒標 `override` 時
+你自己的 lens 被公共層收錄之後，本機那一條不會自動消失。報表會提示「已收錄，本機可刪」（收錄時改了名字也會提示）；內容不同又沒標 `override` 時
 提示「沒生效，要取代請標 override」。比對規則見 `lens-layers.md` §5（#41）。
 
 ## CSV 格式

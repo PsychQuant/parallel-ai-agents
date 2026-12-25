@@ -104,6 +104,13 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   [[ "$output" == *'"key": "perf"'* ]]
 }
 
+@test "中間的 BOM（把帶 BOM 的檔接在後面）→ 欄位頭尾的 U+FEFF 與空白（含全形）一起去掉，只剩 BOM 的 key 算空（同 harness 的 trim()，#41）" {
+  printf 'key,focus\n\xef\xbb\xbfperf,檢查\n \xef\xbb\xbf ,沒有名字\n\xe3\x80\x80\xef\xbb\xbf a\xef\xbb\xbfb\xe3\x80\x80,\xef\xbb\xbf x\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf '[{"key": "perf", "focus": "檢查"}, {"key": "a\xef\xbb\xbfb", "focus": "x"}]')" ]
+}
+
 @test "CRLF 行尾 → 正常解析（csv 模組處理）" {
   printf 'key,focus\r\nperf,檢查\r\n' > "$CSV"
   run "$BIN" "$CSV"
