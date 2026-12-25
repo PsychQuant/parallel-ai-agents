@@ -944,13 +944,17 @@ function scratchFor(dirKey, ckDir, runLabel) {
   return {
     run,
     display: '${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/' + run,
+    // The last step uses a plain mkdir: it fails when something of an earlier attempt could not be deleted, and
+    // the seat must not take that for its own. umask and the second look at the base cover another run's
+    // sweep, which may remove the empty base between the first look and that mkdir.
     setup: (seat) =>
       [
         SCRATCH_BASE_SH + `; s="$b/${run}/${seat}"`,
+        'umask 077',
         'if mkdir -p -m 700 "$b" && [ -O "$b" ] && [ ! -L "$b" ] && chmod 700 "$b"; then',
         '  ' + SCRATCH_UNLOCK_SH('s'),
         '  rm -rf -- "$s"',
-        '  if mkdir -p "$s"; then echo "PAI_SCRATCH $s"; else echo "PAI_SCRATCH UNAVAILABLE"; fi',
+        '  if mkdir -p "${s%/*}" && mkdir "$s" && [ -O "$b" ] && [ ! -L "$b" ]; then echo "PAI_SCRATCH $s"; else echo "PAI_SCRATCH UNAVAILABLE"; fi',
         'else',
         '  echo "PAI_SCRATCH UNAVAILABLE"',
         'fi',
@@ -971,9 +975,10 @@ function scratchFor(dirKey, ckDir, runLabel) {
       [
         SCRATCH_BASE_SH + `; r="$b/${run}"`,
         'if [ -d "$b" ] && [ -O "$b" ] && [ ! -L "$b" ]; then',
+        '  chmod 700 "$b"',
         '  ' + SCRATCH_UNLOCK_SH('r'),
         '  rm -rf -- "$r"',
-        '  find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +1 2>/dev/null | while IFS= read -r d; do ' + SCRATCH_UNLOCK_SH('d') + '; done',
+        '  find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +1 2>/dev/null | while IFS= read -r d; do case "$d" in "$b"/*) ' + SCRATCH_UNLOCK_SH('d') + ' ;; esac; done', // a name with a line break: its second half would be a path in the current directory
         '  find "$b" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null',
         '  rmdir "$b" 2>/dev/null',
         '  if [ -e "$r" ] || [ -L "$r" ]; then echo "PAI_SCRATCH LEFT $r"; else echo "PAI_SCRATCH CLEAN"; fi',

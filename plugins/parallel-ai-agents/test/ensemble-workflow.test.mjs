@@ -1226,6 +1226,58 @@ test('#137 base 不是自己的真目錄（symlink）時：建立命令回 UNAVA
   }
 })
 
+test('#137 建立命令只在目錄真的是空的、base 仍是自己的 0700 目錄時才印路徑；清理命令不碰目前目錄底下的東西', async () => {
+  const tmp = scratchTmp()
+  try {
+    const r = await promptsFor({ ...BASE })
+    const { setup } = scratchCmds(r.seen.get('review:security'))
+    const sweep = sweepOf(r.seen.get('scratch-cleanup'))
+    const base = join(tmp, `pai-ensemble-scratch-${UID}`)
+    // PATH 前面放一支替身：先做原本的事，再做 after（模擬另一個行程剛好插在兩步之間）
+    const withStub = (name, script) => {
+      const bin = join(tmp, 'bin-' + name)
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(join(bin, name), '#!/bin/sh\n' + script + '\n')
+      chmodSync(join(bin, name), 0o755)
+      return { env: { TMPDIR: tmp, PATH: bin + ':' + process.env.PATH } }
+    }
+    const env = { env: { TMPDIR: tmp } }
+    const dir = sh('umask 022\n' + setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+    writeFileSync(join(dir, 'stale'), 'from the attempt before')
+    // 上次留下的刪不掉（例如容器以 root 寫的檔）：不能把有舊檔的目錄當成空的交出去
+    assert.match(sh(setup, tmp, withStub('rm', 'exit 1')).out, /^PAI_SCRATCH UNAVAILABLE$/m, '舊檔還在，卻照樣印了路徑')
+    assert.match(sh(setup, tmp, env).out, /^PAI_SCRATCH \//m)
+    assert.match(sh(setup, tmp, env).out, /^PAI_SCRATCH \//m, '乾淨的目錄重跑要照常成功')
+    // 另一個 run 的清理剛好在檢查之後移除空的 base：重建出來的仍是 0700
+    rmSync(base, { recursive: true })
+    const raced = sh('umask 022\n' + setup, tmp, withStub('chmod', '/bin/chmod "$@"; rmdir "$2"')).out
+    assert.match(raced, /^PAI_SCRATCH \//m, raced)
+    assert.equal(statSync(base).mode & 0o777, 0o700, 'base 被重建成別人讀得到的目錄')
+    // 檢查之後 base 換成連結：不交出連結後面的目錄
+    rmSync(base, { recursive: true })
+    mkdirSync(join(tmp, 'elsewhere'))
+    assert.match(sh(setup, tmp, withStub('chmod', `/bin/chmod "$@"; rmdir "$2" && ln -s '${join(tmp, 'elsewhere')}' "$2"`)).out, /^PAI_SCRATCH UNAVAILABLE$/m, 'base 被換掉之後仍印了路徑')
+    rmSync(base)
+    // base 自己的權限被拿掉時，看不到裡面不等於裡面是空的
+    const kept = sh(setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+    chmodSync(base, 0)
+    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH CLEAN$/m)
+    if (existsSync(base)) chmodSync(base, 0o700)
+    assert.ok(!existsSync(kept), '印了 CLEAN，席次的目錄卻還在')
+    // 舊 run 目錄的名稱含換行時，第二行是相對路徑，不能拿它去改目前目錄底下的東西
+    mkdirSync(join(base, 'x\nsub'), { recursive: true })
+    const old = new Date(Date.now() - 3 * 86400 * 1000)
+    utimesSync(join(base, 'x\nsub'), old, old)
+    const cwd = join(tmp, 'session-repo')
+    mkdirSync(join(cwd, 'sub'), { recursive: true })
+    chmodSync(join(cwd, 'sub'), 0o500)
+    assert.match(sh(sweep, tmp, { ...env, cwd }).out, /^PAI_SCRATCH CLEAN$/m)
+    assert.equal(statSync(join(cwd, 'sub')).mode & 0o777, 0o500, '清理命令改了 session 目錄底下的權限')
+  } finally {
+    rmTree(tmp)
+  }
+})
+
 test('#137 TMPDIR 沒設、是空的或是相對路徑時 base 落在 /tmp；任何情況下要刪的路徑都是絕對路徑、結尾是引擎寫的名稱', async () => {
   const r = await promptsFor({ ...BASE })
   const { setup, remove } = scratchCmds(r.seen.get('review:security'))
