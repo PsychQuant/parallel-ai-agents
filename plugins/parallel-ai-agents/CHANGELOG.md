@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`codex-call --json-schema` 的後續強化（#94）**：
+  - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done` 與 `response.output_item.done` 裡的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
+  - **schema 檔上限 1 MiB**：超過就在送出前 exit 1，`--detach` 不建 run，也不再把整份大檔讀進記憶體。API 文件的上限是名稱與 enum 值等合計 120,000 字（不含 description），1 MiB 留了足夠的餘裕；是否符合 API 的上限仍由後端判定。
+  - **報錯順序寫進契約並加測試**：同時缺 `--output`、prompt 或 schema 有問題時，依這個順序報第一個（現況，行為不變）。
+  - **提醒**：`--help` 與契約寫明整份檔會送到後端、不檢查它像不像 schema，不要指到含機密的檔。
+  - **測試**：`--_worker <id> --_selftest-payload` 印出 worker 從 `meta.json` 重建的請求 body，斷言 schema 原文與順序不變；以前 worker 弄丟 schema 時測試仍會通過。測試在 `test/codex-call-schema-file.bats` 與 `test/codex-call-backend-errors.bats`。
 - **`codex-call` 一般模式認得拒答與未完成的回覆（#93）**。原本只有 `--json-schema` 會處理：一般模式下拒答印成「completed with no text output」，看不出是拒答；以 `incomplete` 結束（`max_output_tokens`、`content_filter`）的回覆照樣把部分文字寫檔、exit 0，ensemble 的 codex 席次會把半份當成完整的審查。現在兩種模式一樣：exit 1、不寫檔，訊息附拒答原文或未完成的 reason，用量行照印。
   - **既有呼叫端會看到的改變**：以 `incomplete` 結束的呼叫從 exit 0 變成 exit 1，部分文字不再寫出（背景模式從 `DONE` 變成 `FAILED 422 …`）。沒收到完成事件的一般模式回覆照舊寫出。
   - 本後端拒答與截斷時實際送出的事件沒有量過；判斷照 Responses API 的文件（契約 §9）。

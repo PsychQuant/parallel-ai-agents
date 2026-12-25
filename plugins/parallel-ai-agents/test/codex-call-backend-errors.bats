@@ -280,6 +280,45 @@ COMPLETED='{"type":"response.completed","response":{"status":"completed","usage"
   [ "$(cat "$T/out.md")" = "half of the review" ]
 }
 
+# ── 拒答的其他送法（#94）─────────────────────────────────────────────────────
+
+schema() { printf '%s\n' '{"type":"object","properties":{},"required":[],"additionalProperties":false}' >"$T/schema.json"; echo "$T/schema.json"; }
+
+@test "a refusal that never came as a delta is still recognised, in both modes (#94)" {
+  local done_event='{"type":"response.refusal.done","refusal":"I cannot help with that request."}'
+  local item_event='{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"refusal","refusal":"I cannot help with that request."}]}}'
+  local ev
+  for ev in "$done_event" "$item_event"; do
+    sse "$T/refusal.sse" "$ev" "$COMPLETED"
+    run --separate-stderr stream "$T/refusal.sse" --json-schema "$(schema)" "p"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"refused to answer: I cannot help with that request."* ]]
+    run --separate-stderr stream "$T/refusal.sse" "p"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"refused to answer: I cannot help with that request."* ]]
+    [ ! -e "$T/out.md" ]
+  done
+}
+
+@test "a refusal sent as deltas and again in full is quoted once (#94)" {
+  sse "$T/refusal.sse" "$REFUSAL" \
+    '{"type":"response.refusal.done","refusal":"I cannot help with that request."}' \
+    '{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"refusal","refusal":"I cannot help with that request."}]}}' \
+    "$COMPLETED"
+  run --separate-stderr stream "$T/refusal.sse" --json-schema "$(schema)" "p"
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"refused to answer: I cannot help with that request." ]]
+}
+
+@test "an output item with ordinary text is not a refusal (#94)" {
+  sse "$T/ok.sse" "$TEXT" \
+    '{"type":"response.output_item.done","item":{"type":"message","content":[{"type":"output_text","text":"half of the review"}]}}' \
+    '{"type":"response.output_item.done","item":{"type":"reasoning","summary":[]}}' "$COMPLETED"
+  run --separate-stderr stream "$T/ok.sse" "p"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "half of the review" ]
+}
+
 # ── 鉤子本身 ───────────────────────────────────────────────────────────────────
 
 @test "--_selftest-no-response / --_selftest-refresh-failure: malformed numbers are refused" {

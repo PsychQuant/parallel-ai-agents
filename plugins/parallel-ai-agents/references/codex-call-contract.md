@@ -19,8 +19,9 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 - 阻塞直到回應完成或 `--max-time` 到期。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
 - exit `0` 且 `FILE` 非空 = 成功。**空輸出視為失敗**（exit 非零，不寫檔）——空檔會被 ensemble 誤讀成「通過」。
 - **拒答與未完成的回覆視為失敗，有沒有 `--json-schema` 都一樣（#93）**：exit 非零、不寫檔，也不寫出已收到的部分文字。
-  拒答的訊息是 `Codex refused to answer: <拒答原文>`；終止事件是 `response.incomplete`、或 `status` 是 `incomplete`
-  （例如 `max_output_tokens`、`content_filter`）時是 `Codex response ended incomplete (reason: <reason>) — …`，沒有 reason
+  拒答從 `response.refusal.delta`、`response.refusal.done` 或 `response.output_item.done` 裡 `type` 是 `refusal` 的內容
+  認出（#94；後兩者只在還沒收到 delta 時採用，同一段不會引用兩次）。拒答的訊息是
+  `Codex refused to answer: <拒答原文>`；終止事件是 `response.incomplete`、或 `status` 是 `incomplete`（例如 `max_output_tokens`、`content_filter`）時是 `Codex response ended incomplete (reason: <reason>) — …`，沒有 reason
   就寫 `not given`。#93 之前，一般模式下拒答印成「沒有文字輸出」，未完成的部分文字照樣寫檔、exit `0`。
   **一般模式沒收到完成事件**（或狀態是其他值）時仍照寫、exit `0`；`--json-schema` 下則拒收。
 - **exit `4` = 失敗，而且主請求的本體（prompt、圖片、schema）一個 byte 都沒送出（#89；只有同步模式）**：
@@ -47,10 +48,13 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   "schema":<檔案原文>,"strict":true}}`。**schema 以原文嵌入**：驗證過的檔案文字（去掉開頭 BOM 與前後空白）
   直接放進請求，property 順序與數值寫法都不變——strict 輸出依 schema 順序生成欄位，順序屬於 caller 的要求。
   `name` 固定、`strict` 固定開啟，沒有關閉的旗標（非 strict 只是提示，等於沒鎖）。送出前驗證，任一項不符
-  exit `1`、**在讀 auth 之前**、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄；不是合法 JSON（含空檔與尾逗號——
-  Foundation 的 `JSONSerialization` 接受尾逗號，原文又是原樣送出，所以另外掃描字串外的尾逗號）；頂層不是 object（陣列或純量）；旗標給了兩次。schema 是否符合 strict 模式的規則由後端判定，錯誤經既有的
+  exit `1`、**在讀 auth 之前**、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄；超過 1 MiB（1,048,576 bytes，#94；
+  最多讀到上限多一個 byte，symlink 看目標的內容）；不是合法 JSON（含空檔與尾逗號——
+  Foundation 的 `JSONSerialization` 接受尾逗號，原文又是原樣送出，所以另外掃描字串外的尾逗號）；頂層不是 object（陣列或純量）；旗標給了兩次。
+  **這個檔整份送到後端，本工具不檢查它像不像 schema**（#94）：不要指到含機密的 JSON 檔。
+  檢查順序（#94）：先報缺 `--output`，再報 prompt 的問題，然後才讀 schema。schema 是否符合 strict 模式的規則由後端判定，錯誤經既有的
   HTTP 錯誤路徑轉出（上限見下面「後端文字怎麼印」；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
-  回覆端**只接受狀態為 `completed` 的回覆**：拒答（`response.refusal.delta`）、狀態 `incomplete`、沒收到完成事件
+  回覆端**只接受狀態為 `completed` 的回覆**：拒答、狀態 `incomplete`、沒收到完成事件
   或其他狀態、輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、**不寫檔**。`response.completed` 的
   `status` 欄位缺少或不是字串時，依事件類型視為 completed（`response.incomplete` 同理視為 incomplete）。
   重複的 key（例如兩個同名 property）在 JSON 語法上合法，本地不擋；以哪一個為準由後端決定。訊息引用的拒答原文、reason 與輸出
@@ -284,7 +288,9 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **隱藏旗標同 uid 皆可達**：它們是測試鉤子不是安全邊界，契約 §6 第一列已把同 uid 排除。worker 端的 `selftest_*` 鉤子讀的是 `meta.json` 而不是旗標，所以寫得到 base 者不需要呼叫本工具就能對正式 run 開啟它們（§6 第 (5) 項的測試鉤子面）。
 - `--selftest-error-extract`（#25，既有）。
 - `--_selftest-payload`（#87）：同步模式專用。跑完參數解析、prompt 讀取與圖片驗證，把**將要送出**的
-  request body 以 sorted-key JSON 印到 stdout、exit `0`；不讀 auth、不發 HTTP。與背景模式旗標並用 → exit `1`。
+  request body 以 sorted-key JSON 印到 stdout、exit `0`；不讀 auth、不發 HTTP。與背景模式旗標並用 → exit `1`，
+  唯一例外是 `--_worker <id> --_selftest-payload`（#94）：worker 照常取鎖、從 `meta.json`＋`prompt.txt` 重建請求，
+  在讀憑證之前把 body 印到 stdout、寫 status `0`，不發 HTTP、不寫輸出檔。
   它的位置就在圖片驗證之後、讀 auth 之前，所以「壞圖被拒時沒印出 payload」同時證明驗證先於送出。
 - `--_selftest-request`（#112）：同步模式專用。把**將要送出**的請求的 URL、method、header 與 `--auth` 的值以
   sorted-key JSON 印到 stdout、exit `0`；不讀 `auth.json`、不發 HTTP。`Authorization` 的值只印
@@ -346,7 +352,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
   被拒時經上面的非 200 訊息轉出；本工具不為這條路另組 body。
 - **`--auth api-key` 沒有對真實的 API 驗證過（#112）**：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。URL、header、
   key 的來源、訊息格式與用量行的解析有測試；「API 實際接受這個請求並回傳帶 `usage` 的結束事件」沒有。
-- **拒答與未完成的事件序列沒有對真後端量過（#93）**：判斷依據是 Responses API 的文件（`response.refusal.delta`、
+- **拒答與未完成的事件序列沒有對真後端量過（#93）**：判斷依據是 Responses API 的文件（拒答的三種事件、
   `response.incomplete`、`status: "incomplete"`）；測試全部重播自己寫的事件檔。本後端若以別的事件表示截斷，部分文字仍會
   寫檔、exit `0`。
 - **背景模式的用量只在 `DONE` 時由 `--poll` 重印（#112）**：來源是 `worker.log` 尾段（最後 12 行、1,200 bytes 內）

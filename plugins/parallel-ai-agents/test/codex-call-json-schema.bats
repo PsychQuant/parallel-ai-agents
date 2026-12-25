@@ -409,4 +409,5 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
   run "$BIN" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"--json-schema FILE"* ]]
+  [[ "$output" == *"file that holds secrets"* ]]     # 提醒：不要指到含機密的檔（#94）
 }

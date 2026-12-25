@@ -600,6 +600,11 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             if let delta = json["delta"] as? String { accumulated += delta }
         case "response.refusal.delta":
             if let delta = json["delta"] as? String { refusal += delta }
+        case "response.refusal.done":
+            noteWholeRefusal(json["refusal"])
+        case "response.output_item.done":
+            let content = (json["item"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            for part in content where part["type"] as? String == "refusal" { noteWholeRefusal(part["refusal"]) }
         case "response.completed", "response.incomplete":
             let r = json["response"] as? [String: Any]
             // The event type already says which: a missing `status` falls back to it, for both types.
@@ -618,6 +623,12 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         default:
             break
         }
+    }
+
+    // #94: the same refusal can come as deltas, as `response.refusal.done` and again inside the finished
+    // output item. The full text only counts when nothing has been collected yet, so it is never quoted twice.
+    func noteWholeRefusal(_ text: Any?) {
+        if refusal.isEmpty, let t = text as? String { refusal = t }
     }
 }
 
@@ -735,18 +746,38 @@ func jsonObjectText(_ data: Data) -> (text: String?, why: String) {
     return (s.trimmingCharacters(in: .whitespacesAndNewlines), "")
 }
 
+// #94: the largest schema file that is sent. The API documents a limit of 120,000 characters for all property
+// names, enum values and the like together (descriptions are not counted). 1 MiB leaves ample room above that:
+// it is not that limit, it stops a large file that is no schema from being read whole and sent.
+let JSON_SCHEMA_MAX_BYTES = 1024 * 1024
+
 // Read and check the schema file before anything is sent (and before --detach creates a run). Only the
-// file's own shape is checked here; whether it satisfies strict mode is the backend's call, and its
+// file's own size and shape are checked here; whether it satisfies strict mode is the backend's call, and its
 // error (`invalid_json_schema`, naming the rule) reaches the caller.
 func loadJsonSchema(_ path: String) -> String {
     let fm = FileManager.default
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue, fm.isReadableFile(atPath: path),
-          let data = fm.contents(atPath: path)
+          let data = readAtMost(JSON_SCHEMA_MAX_BYTES + 1, from: path)
     else { die("--json-schema \(path): cannot read schema (missing, unreadable, or a directory)") }
+    if data.count > JSON_SCHEMA_MAX_BYTES {
+        die("--json-schema \(path): larger than the 1 MiB limit (\(JSON_SCHEMA_MAX_BYTES) bytes)")
+    }
     let (text, why) = jsonObjectText(data)
     guard let schema = text else { die("--json-schema \(path): \(why)") }
     return schema
+}
+
+// The first `limit` bytes of a file, or all of it if shorter; nil on an error. By reading, not by asking for
+// the size: the size of a symlink is its own, and a pipe has none.
+func readAtMost(_ limit: Int, from path: String) -> Data? {
+    guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+    defer { try? fh.close() }
+    var data = Data()
+    do {
+        while data.count < limit, let chunk = try fh.read(upToCount: limit - data.count), !chunk.isEmpty { data.append(chunk) }
+    } catch { return nil }
+    return data
 }
 
 // The request body as bytes, with the schema text (if any) spliced into its slot.
@@ -835,10 +866,23 @@ func buildRequestBody(prompt: String, model: String, effort: String, serviceTier
     return body
 }
 
+// #94: set by `--_worker <id> --_selftest-payload`. The worker rebuilds its request from meta.json; this prints
+// the body it would send, from the same call a live worker makes, and stops before reading credentials.
+var SELFTEST_PAYLOAD_ONLY = false
+
 func streamCodex(prompt: String, outputFile: String, model: String, effort: String,
                  serviceTier: String, maxTime: Int, instructions: String,
                  images: [[String: Any]] = [], jsonSchema: String? = nil,
                  authMode: String = AUTH_CHATGPT) throws {
+    let body = try serializeRequestBody(
+        buildRequestBody(prompt: prompt, model: model, effort: effort, serviceTier: serviceTier,
+                         instructions: instructions, images: images, jsonSchema: jsonSchema),
+        jsonSchema: jsonSchema)
+    if SELFTEST_PAYLOAD_ONLY {
+        FileHandle.standardOutput.write(body + Data("\n".utf8))
+        return
+    }
+
     let bearer: String
     let accountId: String
     if authMode == AUTH_API_KEY {
@@ -857,11 +901,7 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
         accountId = (tokens["account_id"] as? String) ?? ""
     }
 
-    let body = buildRequestBody(prompt: prompt, model: model, effort: effort, serviceTier: serviceTier,
-                                instructions: instructions, images: images, jsonSchema: jsonSchema)
-
-    let req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId,
-                           body: try serializeRequestBody(body, jsonSchema: jsonSchema), maxTime: maxTime)
+    let req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId, body: body, maxTime: maxTime)
 
     let collector = StreamCollector()
     collector.auth = authMode
@@ -1900,7 +1940,8 @@ func parseArgs() -> Args {
         // Hidden test hook (#112), only with --_selftest-sleep: the selftest worker logs a usage line.
         case "--_selftest-usage": a.selftestUsage = true
         // Hidden test hook (#87): prints the request body that would be sent (sorted-key JSON) and
-        // exits 0 — no auth read, no HTTP. Same reason as --selftest-error-extract below.
+        // exits 0 — no auth read, no HTTP. Same reason as --selftest-error-extract below. With --_worker it
+        // prints the body that worker would send (#94).
         case "--_selftest-payload": a.selftestPayload = true
         // Hidden test hook (#92): replays an SSE capture through the same ingest() / finalizeOutput() as a
         // live stream and exits — no auth read, no HTTP. The post-stream checks are otherwise unreachable
@@ -1962,7 +2003,9 @@ func parseArgs() -> Args {
             --json-schema FILE
                            constrain the reply to this JSON Schema (strict structured output;
                            also with --detach). The file must be a JSON object and is sent as
-                           written, property order included; the backend rejects schemas that
+                           written, property order included, up to 1 MiB. The whole file goes to
+                           the backend, so do not point this at a file that holds secrets; it
+                           is not checked for being a schema. The backend rejects schemas that
                            break strict-mode rules. Only a completed reply that is a JSON object
                            is written: a refusal, a truncated or unfinished reply, or anything
                            else exits non-zero and writes nothing.
@@ -2072,7 +2115,7 @@ if a.authGiven && (a.workerId != nil || a.pollId != nil || a.abortId != nil || a
 }
 if a.selftestRequest && modes > 0 { die("--_selftest-request is only supported in synchronous mode") }
 if a.selftestUsage && a.selftestSleep == nil { die("--_selftest-usage requires --_selftest-sleep") }
-if a.selftestPayload && modes > 0 { die("--_selftest-payload is only supported in synchronous mode") }
+if a.selftestPayload && modes > 0 && a.workerId == nil { die("--_selftest-payload is only supported in synchronous mode (or with --_worker)") }
 if a.selftestStream != nil && modes > 0 { die("--_selftest-stream is only supported in synchronous mode") }
 if a.selftestCuts != nil && a.selftestStream == nil { die("--_selftest-cuts requires --_selftest-stream") }
 if a.selftestEnd != nil && a.selftestStream == nil { die("--_selftest-end requires --_selftest-stream") }
@@ -2100,7 +2143,7 @@ if a.detach, let raw = a.maxTimeRaw, !(Int(raw).map { $0 > 0 } ?? false) {
 if a.detach && a.maxTime <= 0 { die("--max-time must be a positive integer") }
 
 // Background-mode dispatch (#37). These need no --output and no prompt of their own.
-if let id = a.workerId { runWorker(id: id) }
+if let id = a.workerId { SELFTEST_PAYLOAD_ONLY = a.selftestPayload; runWorker(id: id) }
 if let id = a.pollId   { doPoll(id: id, wait: a.pollWait ?? 0) }
 if let id = a.abortId  { doAbort(id: id) }
 if let id = a.forceReapId { doForceReap(id: id) }
