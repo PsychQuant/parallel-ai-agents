@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -3119,13 +3120,20 @@ async function codexFindingTitled(finding, match) {
 }
 // 線性時間怎麼量，才不會因為機器忙而變紅（#27 r3 T26、#73 T7）：
 // - 量這個 process 自己用掉的 CPU 時間，不量牆上時鐘：被別的程式搶走 CPU 的時間不算；
-// - 跟同一個時候量的「同長度、已知是二次方的掃描」比，不跟固定的毫秒數比：機器變慢時兩邊一起變慢。
-// 實測（N = 7900）：線性的案例第一輪最多是尺的 1/4（含暖機），把六條規則各改回二次方的寫法都是
-// 1 倍以上，門檻取 1/3。任一輪過了就算過；二次方的寫法量幾輪都過不了。
+// - 跟同一個時候量的「長度 PERF_N、已知是二次方的掃描」（尺）比，不跟固定的毫秒數比：機器變慢時兩邊一起變慢。
+// 每個案例量兩次：
+// - 整條路徑、長度 PERF_N（本文先截到 8000 才遮罩），要小於尺的 1/3；
+// - 只跑遮罩、長度 16 倍，要小於尺的 3 倍。長度 16 倍時線性變 16 倍、二次方變 256 倍，常數較小的二次方在這裡才分得
+//   出來：實測線性的案例最多是尺的 1.2 倍；PEM_RE 少了 `$` 時 PERF_N 只要尺的 1/12，這裡是 12 倍。
 const PERF_N = 7900
+const PERF_SCALE = 16
+const maskRules = (() => {
+  const { sliceRules } = createRequire(import.meta.url)(join(__dirname, '..', 'bin', 'pai-bound-external'))
+  return new Function(`${sliceRules(harnessSrc)}\nreturn (s) => maskLocalIdentity(maskSecrets(s), true)`)()
+})()
 async function fastestCpuMs(fn) {
   let best = Infinity
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 3 && (i === 0 || best < 1000); i++) {
     const t0 = process.cpuUsage()
     await fn()
     const { user, system } = process.cpuUsage(t0)
@@ -3133,15 +3141,20 @@ async function fastestCpuMs(fn) {
   }
   return best
 }
-let quadraticMs = null
-async function assertLinear(name, fn) {
-  let ms
-  for (let i = 0; i < 10; i++) {
-    if (i > 0 || quadraticMs == null) quadraticMs = await fastestCpuMs(() => /[a-z]+@/.test('a'.repeat(PERF_N)))
-    ms = await fastestCpuMs(fn)
-    if (ms < quadraticMs / 3) return
+const quadraticMs = () => fastestCpuMs(() => /[a-z]+@/.test('a'.repeat(PERF_N)))
+async function assertLinear(cases) {
+  const long = cases(PERF_N * PERF_SCALE)
+  let ruler = await quadraticMs()
+  for (const [i, [name, body]] of cases(PERF_N).entries()) {
+    for (const [what, limit, fn] of [['整條路徑', 1 / 3, () => failFinding(body)], [`遮罩、長度 ${PERF_SCALE} 倍`, 3, () => maskRules(long[i][1])]]) {
+      let ms = await fastestCpuMs(fn)
+      for (let round = 0; round < 9 && ms >= ruler * limit && ms < ruler * 10; round++) {   // 差 10 倍以上不用再量
+        ruler = await quadraticMs()
+        ms = await fastestCpuMs(fn)
+      }
+      assert.ok(ms < ruler * limit, `${name}（${what}）：${ms.toFixed(1)} ms，尺是 ${ruler.toFixed(1)} ms——不是線性時間`)
+    }
   }
-  assert.fail(`${name}：${ms.toFixed(1)} ms，同長度的二次方掃描是 ${quadraticMs.toFixed(1)} ms——不是線性時間`)
 }
 
 test('#27 r3 T17 全數字的憑證也遮；只有 token 計數欄位（明確的 allowlist）保留數字', async () => {
@@ -3385,14 +3398,13 @@ test('#27 r3 T25b 受保護的標題：換行併成空白、最多 200 個字再
 })
 
 test('#27 r3 T26 線性時間：(exit code N) 前的長空白、大量未收尾的引號 key、大量 BEGIN、長反斜線串', async () => {
-  const N = PERF_N
-  const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
-  for (const [name, body] of [['exit-suffix whitespace', 'FAILED 2' + ' '.repeat(N) + '(exit code 1)x'],
+  await assertLinear((N) => {
+    const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
+    return [['exit-suffix whitespace', 'FAILED 2' + ' '.repeat(N) + '(exit code 1)x'],
     ['"token":" repeats', rep('"token":"')], ['\\"token\\":\\" repeats', rep('\\"token\\":\\"')], ["'token':' repeats", rep("'token':'")],
     ['BEGIN repeats', rep('-----BEGIN PRIVATE KEY-----\n')], ['backslash run', '\\"token\\":\\"' + '\\'.repeat(N)],
-    ['token= repeats', rep('token=')], ['container', 'token=' + '['.repeat(N)]]) {
-    await assertLinear(name, () => failFinding(body))
-  }
+    ['token= repeats', rep('token=')], ['container', 'token=' + '['.repeat(N)]]
+  })
 })
 
 test('#27 r3 T27 合併後的失敗 finding 只帶標準欄位（不沿用第 1 筆的 line 或多餘欄位）', async () => {
@@ -3572,17 +3584,16 @@ test('#73 T3b 內文裡的 OpenAI 專案 id（proj_…）與 org-／user- 一樣
 })
 
 test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、很長的 local part／網域、大量 org-／user-、大量帳號 key', async () => {
-  const N = PERF_N
-  const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
-  for (const [name, body] of [['long local, no @', 'a'.repeat(N)], ['/Users/ repeats', rep('/Users/')], ['/home// repeats', rep('/home//')], ['long name', '/Users/' + 'a'.repeat(N)],
+  await assertLinear((N) => {
+    const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
+    return [['long local, no @', 'a'.repeat(N)], ['/Users/ repeats', rep('/Users/')], ['/home// repeats', rep('/home//')], ['long name', '/Users/' + 'a'.repeat(N)],
     ['backslash separators', '\\Users' + '\\'.repeat(N)], ['a@ repeats', rep('a@')], ['@ run', AT.repeat(N)], ['long domain', 'x' + AT + 'a'.repeat(N)],
     ['dotted domain', 'x' + AT + rep('a.')], ['dotted local', rep('a.') + AT], ['a@a. repeats', rep('a@a.')], ['org- repeats', rep('org-')],
     ['user- long', 'user-' + 'a'.repeat(N)], ['"account_id":" repeats', rep('"account_id":"')], ['email= repeats', rep('email=')],
     ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)],
     ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'],
-    ['credentials: then keys on the next lines', rep('token:\n"token"')]]) {
-    await assertLinear(name, () => failFinding(body))
-  }
+    ['credentials: then keys on the next lines', rep('token:\n"token"')]]
+  })
 })
 
 // ── #45 目錄模式：Codex leg 不得把整棵原始碼樹讀進 context ─────────────────
