@@ -31,6 +31,14 @@ final class StreamCollector {
     }
 }
 
+func wireServiceTier(_ tier: String) -> String {
+    switch tier.lowercased() {
+    case "fast", "priority": return "priority"
+    case "flex":             return "flex"
+    default:                 return tier
+    }
+}
+
 func buildRequestBody(prompt: String, model: String, serviceTier: String) -> [String: Any] {
     var body: [String: Any] = [
         "model": model,
@@ -41,13 +49,7 @@ func buildRequestBody(prompt: String, model: String, serviceTier: String) -> [St
     if jsonSchema != nil {
         body["text"] = ["format": ["type": "json_schema", "schema": schema]]
     }
-    let wireTier: String = {
-        switch serviceTier.lowercased() {
-        case "fast", "priority": return "priority"
-        case "flex":             return "flex"
-        default:                 return serviceTier
-        }
-    }()
+    let wireTier = wireServiceTier(serviceTier)
     if !wireTier.isEmpty { body["service_tier"] = wireTier }
     return body
 }

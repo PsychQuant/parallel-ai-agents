@@ -435,7 +435,8 @@ def codex_call_usage(src):
         request[src.value(m, 1)] = src.line(m.start(1))
         request.update(swift_value(src, m.end(), src.value(m, 1)))
 
-    tier = src.find(r"\bswitch serviceTier\.lowercased\(\)", "switch serviceTier.lowercased()", a)
+    wire, (a, _) = func("wireServiceTier")
+    tier = src.find(r"\bswitch tier\.lowercased\(\)", "wireServiceTier 的 switch tier.lowercased()", a)
     returns = re.compile(r'\breturn ("_+")').finditer(src.mask, *src.inside(tier.end(), "{"))
     tiers = {src.value(m, 1): src.line(m.start(1)) for m in returns}
 
@@ -457,7 +458,7 @@ def codex_call_usage(src):
         "request": (request, "buildRequestBody", src.line(build.start())),
         "event": (events, "processEvent", src.line(process.start())),
         "refresh": (fields, "refreshIfNeeded", src.line(refresh.start())),
-        "tier": (tiers, "buildRequestBody", src.line(tier.start())),
+        "tier": (tiers, "wireServiceTier", src.line(wire.start())),
     }
 
 

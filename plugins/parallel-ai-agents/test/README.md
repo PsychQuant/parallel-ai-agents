@@ -75,7 +75,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `request:` 請求欄位（巢狀寫成 `text.format.schema`） | `codex-api/src/common.rs` 的 `ResponsesApiRequest` | `buildRequestBody` |
 | `event:` SSE 事件（官方只寫一行 log 的不算處理） | `codex-api/src/sse/responses.rs` | `processEvent` |
 | `refresh:` token 更新：ChatGPT 登入會送的欄位，與內容格式（`application/json` 之類） | `login/src/oauth/client.rs`；格式與傳 `None` 的欄位看呼叫端 `login/src/auth/manager.rs` | `refreshIfNeeded` |
-| `tier:` service tier 的線路值 | `protocol/src/config_types.rs` | `buildRequestBody` |
+| `tier:` service tier 的線路值 | `protocol/src/config_types.rs` | `wireServiceTier` |
 | `ws-request:`、`ws-event:` 只出現在 WebSocket 那條路的欄位與事件 | `common.rs` 的 `ResponseCreateWsRequest`、`codex-api/src/endpoint/responses_websocket.rs` | 同上 |
 
 官方對 OpenAI 預設走 WebSocket，`codex-call` 走 HTTP SSE，所以 `ws-` 的項目多半不適用；仍然列出來由人判斷，因為那是官方實際使用的那條路。它們另有前綴：記成不適用之後，同一個名稱若也出現在 HTTP 那條路，會以 `request:`／`event:` 再報一次。
