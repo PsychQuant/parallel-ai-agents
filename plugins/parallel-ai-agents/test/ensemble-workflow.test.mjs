@@ -129,16 +129,21 @@ test('#115 沒給 agentEffort（含 null、\'\'）：reviewer 與 DA 的 opts �
   for (const v of [null, '']) {
     const r = await run({ agentEffort: v })
     assert.equal(r.out.stats.dispatchEffort, null)
+    for (const [label, o] of r.opts) {
+      if (!MECHANICAL_SEATS.has(label)) assert.ok(!('effort' in o), `agentEffort=${JSON.stringify(v)}：${label} 帶了 effort`)
+    }
     for (const [label, p] of base.prompts) {
       if (label !== 'checkpoint-init') assert.equal(r.prompts.get(label), p, `agentEffort=${JSON.stringify(v)} 改了 ${label} 的 prompt`)
     }
   }
-  const guard = await runEnsemble({ profile: 'nope', file: '/x', agentEffort: 'high' }, allPass)
-  assert.equal(guard.stats.dispatchEffort, 'high', 'early-return 的 stats 沒帶 dispatchEffort')
+  for (const profile of ['nope', 'custom']) { // 未知的 profile；組合後沒有 lens
+    const { stats } = await runEnsemble({ profile, file: '/x', agentEffort: 'high', agentModel: 'sonnet' }, allPass)
+    assert.deepEqual([stats.agents, stats.dispatchEffort, stats.dispatchModel], [0, 'high', 'sonnet'], `${profile}：early-return 的 stats 沒帶 dispatchEffort／dispatchModel`)
+  }
 })
 
 test('#115 明寫的不合法 agentEffort 在派發前 throw', async () => {
-  for (const bad of ['minimal', 'HIGH', 'ultra', 3, true, ['low']]) {
+  for (const bad of ['minimal', 'HIGH', 'ultra', 3, 0, true, false, ['low']]) {
     let dispatched = 0
     await assert.rejects(
       () => runEnsemble({ profile: 'code', file: '/x', codexEnabled: false, agentEffort: bad }, async () => { dispatched++; return { findings: [] } }),
@@ -152,12 +157,17 @@ test('#115 明寫的不合法 agentEffort 在派發前 throw', async () => {
 test('#115 存檔鍵：改 agentEffort 換掉 lens 與 DA 的鍵（同改 model），codex 的鍵不動', async () => {
   const key = (p) => p.match(/main\([^\n]*?, "([0-9a-f]{16})", \[/)[1]
   const args = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' }
+  const plain = new Map()
   const keys = async (extra) => {
     const seen = new Map()
     await runEnsemble({ ...args, ...extra }, async (p, o) => { seen.set(o.label, String(p)); return { findings: [], saved: true } })
     return new Map([...seen].filter(([l]) => !MECHANICAL_SEATS.has(l)).map(([l, p]) => [l, key(p)]))
   }
   const none = await keys({})
+  // 沒給 effort 的鍵就是 #115 之前的鍵：model、換行、存檔關閉時的 prompt（DA 再接換行與 contextBlock）的 FNV-1a 64
+  const fnv = (t) => { let h = 0xcbf29ce484222325n; for (const b of Buffer.from(t, 'utf8')) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn; return h.toString(16).padStart(16, '0') }
+  await runEnsemble({ ...args, checkpoint: false }, async (p, o) => { if (!MECHANICAL_SEATS.has(o.label)) plain.set(o.label, String(p)); return { findings: [] } })
+  for (const [label, p] of plain) assert.equal(none.get(label), fnv(`opus\n${p}${label === 'devils-advocate' ? '\n' : ''}`), `${label}：沒給 agentEffort 的鍵變了`)
   const low = await keys({ agentEffort: 'low' })
   const high = await keys({ agentEffort: 'high' })
   const sonnet = await keys({ agentModel: 'sonnet' })
