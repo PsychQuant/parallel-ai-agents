@@ -39,6 +39,9 @@
    新增一道閘門卻忘了加靶 → 照樣「0 靶壞」+ 高殺率，而那道閘門其實沒被量到。
    對沖的是靶壞會 fail-loud：改動被 mutate 的那幾行時靶會對不上，逼你回來更新。
    **新增閘門時請一併加靶**；`main()` 的回傳值對「靶壞」是 1，不是 0。
+4. **缺平台工具時被跳過的項目沒有量到**（#109）。`oracle_selfcheck.py` 的 `REQUIRES` 列出需要 `sandbox-exec` 或 `/bin/dash` 的探針；工具不在時那幾項印「跳過」、
+   基準驗證照樣是綠的。只被那幾項殺掉的靶在那個平台上會存活。前置檢查之後與收尾各印一次是哪個守備單位的第幾項被跳過；那些守備單位這一輪新量到的結果
+   不寫進快取檔，也不能與有那個工具的平台的結果互相比較。
 
 ## 一個踩過的坑
 
@@ -2507,20 +2510,54 @@ def _apply(name, old, new, src):
     return src.replace(old, new)
 
 
-def precheck_suites(suites):
+# #109：`oracle_selfcheck.py` 缺平台工具（`REQUIRES`：`sandbox-exec`、`/bin/dash`）時把那一項印成這一行、照樣 rc=0。對突變量測來說那一項等於不存在：只被它殺掉的靶在這個平台上會存活，
+# 而基準驗證是綠的，看不出來。這個樣式從基準驗證的**完整** stdout 讀（不是 `precheck_suites` 回傳的 2000 字尾巴）。字樣與 `oracle_selfcheck.SKIP_LINE` 是同一行，改要兩邊一起改
+# （`test_validate.py` 的 `test_mutation_skip_line_matches_what_oracle_selfcheck_prints` 把兩邊接起來）。
+SKIP_RE = re.compile(r"^↷ 第 (\d+) 項 (.*)：跳過（沒有 (.+?)，或它在這裡跑不起來）$", re.M)
+
+
+def skipped_items(stdout):
+    """基準驗證的輸出裡，因為缺平台工具而跳過的項目：`[(項次, 說明, 缺的工具)]`，照輸出的順序。"""
+    return [(int(n), what, tool) for n, what, tool in SKIP_RE.findall(stdout)]
+
+
+def precheck_suites(suites, skipped=None):
     """對每個守備單位的驗證指令各跑一次（同指令＋同工作目錄去重），回傳紅的 `[(suite, rc, 輸出尾巴)]`。
     R28 D9：綠底線是 mutation 量測的前提——基準紅時「殺掉」與「什麼都沒量到」分不開（R9 M15 的洞）。
-    測試網：`test_mutation_precheck_runs_every_suite_command`（用假 suite 釘「每條指令恰好跑一次、任一紅就點名」）。"""
+    測試網：`test_mutation_precheck_runs_every_suite_command`（用假 suite 釘「每條指令恰好跑一次、任一紅就點名」）。
+    #109：`skipped` 給一個 dict 時，把每個守備單位的基準驗證裡因為缺平台工具而跳過的項目填進去（`{suite: [(項次, 說明, 工具)]}`；沒有跳過的守備單位不出現）。回傳值不變。"""
     seen, failures = {}, []
     for name, (_f, cmd, cwd) in suites.items():
         key = (tuple(cmd()), str(cwd))
         if key not in seen:
             r = subprocess.run(list(key[0]), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            seen[key] = (r.returncode, r.stdout[-2000:] + r.stderr[-2000:])
-        rc, tail = seen[key]
+            seen[key] = (r.returncode, r.stdout[-2000:] + r.stderr[-2000:], skipped_items(r.stdout))
+        rc, tail, skips = seen[key]
         if rc != 0:
             failures.append((name, rc, tail))
+        if skips and skipped is not None:
+            skipped[name] = list(skips)
     return failures
+
+
+def skip_notice(skipped, sel_suites=None, withheld=None):
+    """#109：基準驗證有項目因為缺平台工具被跳過時要印的告示（空 dict 回空清單）。逐個守備單位點名被跳過的項次與缺的工具，並說明三件事：跳過不算通過；
+    這些守備單位的結果不能與有那個工具的平台互相比較；這一輪它們的新結果不寫進共用的快取檔。`sel_suites`（這一輪選到的靶所屬的守備單位）給了的話，
+    標出哪些守備單位這一輪根本沒有靶；`withheld`（`{suite: 沒寫進快取的結果數}`）在收尾時給。"""
+    if not skipped:
+        return []
+    lines = ["⚠ 缺少平台工具：下列守備單位的基準驗證有項目被跳過（跳過不算通過，那些項目在這個平台上沒有量到）："]
+    for name, items in skipped.items():
+        tools = sorted({t for _n, _w, t in items})
+        note = "" if sel_suites is None or name in sel_suites else "（這一輪沒有選到它的靶）"
+        lines.append("  守備單位 `%s`%s：第 %s 項被跳過，缺 %s" % (name, note, "、".join(str(n) for n, _w, _t in items), "、".join(tools)))
+        for n, what, tool in items:
+            lines.append("    第 %d 項（缺 %s）：%s" % (n, tool, what))
+    lines.append("  這些守備單位的結果**不能**與有這些工具的平台的結果互相比較：只被這些項目殺掉的靶，在這裡會是「存活」。")
+    lines.append("  這一輪這些守備單位**新量到**的結果不寫進快取檔（快取檔進了版控，會被帶到有這些工具的平台上）；鍵相同的既有條目照常沿用。")
+    if withheld:
+        lines.append("  沒有寫進快取檔的結果：%s。" % "、".join("`%s` %d 筆" % (k, v) for k, v in withheld.items()))
+    return lines
 
 
 def check_targets_only():
@@ -2649,8 +2686,13 @@ def main():
     # 現在對 SUITES 裡每一條不同的驗證指令各跑一次，任一紅就整輪不跑、點名是哪個 suite。
     # 全部命中快取時**也要跑**（#33 verify R39 第 4 列）：R39 以為「那些結果是在綠底線下量的」就夠了，但底線可以因為
     # 不在 key 裡的東西變紅，快取卻照樣回「殺掉」——R9 M15 的洞以快取的形狀重開。worker 由父行程檢查過。
-    if not args.worker and not precheck_ok():
+    # #109：基準驗證是綠的，但其中有項目因為缺平台工具被跳過（`oracle_selfcheck.py` 的 `REQUIRES`）時，在這裡點名，收尾再印一次。
+    skipped = {}
+    if not args.worker and not precheck_ok(skipped):
         return 1
+    sel_suites = {suite_of(MUTATIONS[i]) for i in sel}
+    for line in skip_notice(skipped, sel_suites):
+        print(line, flush=True)
     for i in sel:
         if i in results:
             kind = results[i][0]
@@ -2663,11 +2705,18 @@ def main():
         fresh = run_serial(run_sel, emit=bool(args.only))
     current = set(keys.values())
     merged = {k: v for k, v in stored.items() if k in current}
+    withheld = {}
     for i, (kind, why) in fresh.items():
         results[i] = (kind, why, False)
         if use_cache and i in keys and kind != "broken":
+            # #109：守備單位的基準驗證有項目因為缺平台工具被跳過時，它這一輪新量到的結果不寫進快取檔——「存活」可能只是因為殺它的那一項沒跑，
+            # 而鍵裡沒有記「哪些項目被跳過」（指紋有 `sandbox-exec` 的狀態，沒有 `/bin/dash` 在不在），寫進去之後可能在有那個工具的平台上被當成同一個答案沿用。同一個守備單位一律不寫（殺掉的也不寫：規則只有一條，不必逐筆判斷是哪一項殺的）。
+            if suite_of(MUTATIONS[i]) in skipped:
+                withheld[suite_of(MUTATIONS[i])] = withheld.get(suite_of(MUTATIONS[i]), 0) + 1
+                continue
             merged[keys[i]] = [kind, why]
-    if use_cache and (fresh or merged != stored):
+    # #109：這一輪的新結果全部因為上面的規則沒寫時，不為了它們重寫快取檔（`merged != stored` 仍然會寫：過期的鍵照常清掉）。
+    if use_cache and (len(fresh) > sum(withheld.values()) or merged != stored):
         save_cache(cache_path, merged, fp_now)
     killed = [MUTATIONS[i][0] for i in sel if results[i][0] == "killed"]
     survived = [MUTATIONS[i][0] for i in sel if results[i][0] == "survived"]
@@ -2683,6 +2732,11 @@ def main():
         if fp_state not in ("none", "same"):    # 開頭印過一次，隔著整輪的輸出；「沿用 0」的原因要在摘要旁邊看得到（#91、#118）
             for line in fp_lines:
                 print(line)
+    notice = skip_notice(skipped, sel_suites, withheld)   # #109：前置檢查之後印過一次，隔著整輪的輸出；摘要旁邊要看得到
+    if notice:
+        print()
+        for line in notice:
+            print(line)
     return rc
 
 
@@ -2804,9 +2858,9 @@ def run_serial(sel, emit):
             f.write_text(originals[k], encoding="utf-8")
     return results
 
-def precheck_ok():
+def precheck_ok(skipped=None):
     print("前置：確認每個守備單位未 mutate 的驗證指令都是綠的 …", flush=True)
-    failures = precheck_suites(SUITES)
+    failures = precheck_suites(SUITES, skipped)
     for name, rc, tail in failures:
         print(f"✗ 守備單位 `{name}` 的基準驗證就沒過（rc={rc}）—— 先修綠再量 mutation，"
               "否則它的每個靶都會被誤判為『殺掉』。\n" + tail)
