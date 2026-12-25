@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawn, spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -673,7 +674,7 @@ test('#37 R7 S5 engine：--abort 的空 stdout／非零退出不是 leg 失敗�
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
   assert.ok(/`ABORTED` only when THIS call terminated the run/.test(p), '沒有說明 ABORTED 專指本次呼叫終止了 run')
   assert.ok(/empty stdout with exit 0 means the run was already finalized/.test(p), '沒有說明空 stdout + exit 0 = 別人已 finalize')
-  assert.ok(/Neither is a leg failure and neither is a verdict — do not retry, do not record it as a finding/.test(p), '沒有交代 abort 的非 ABORTED 結果不得重試、不得記成判決')
+  assert.ok(/Neither is a leg failure and neither is a verdict — do not retry [^.]*and make no separate finding of it/.test(p), '沒有交代 abort 的非 ABORTED 結果不得重試、不得記成判決')
 })
 
 // ── #52：被放棄的 codex 席次要回報已知的花費 ─────────────────────────────────
@@ -683,7 +684,7 @@ test('#52 prompt：失敗回報在結果之後帶 codex-call 的花費行（poll
   assert.match(p, /the poll that gave FAILED or TIMEOUT, or the --abort you ran after `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER`/)
   assert.ok(p.includes('`spent unknown: codex-call printed no cost line (model=model-x effort=low)`'), '沒有花費行時沒有規定寫法，或沒帶 model／effort')
   assert.match(p, /Never estimate a number/)
-  assert.ok(p.indexOf('[codex-call] spent ') < p.indexOf('Then quote the stderr of that same invocation'), '花費行要排在 stderr 之前：body 是頭部優先截斷')
+  assert.ok(p.indexOf('[codex-call] spent ') < p.indexOf('Then quote the stderr of the invocation the result came from'), '花費行要排在 stderr 之前：body 是頭部優先截斷')
 })
 
 test('#52 prompt：早停（step 4）印出 ABORTED 而還能回答時，要回同一種失敗 finding 並帶花費行', async () => {
@@ -2956,7 +2957,7 @@ test('#76 prompt：不再說輪詢不會無限進行；路徑不符、到上限�
     const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', checkpoint: false, ...args })
     assert.ok(!/cannot run forever/.test(p) && !/until it stops printing RUNNING/.test(p), '仍保證輪詢不會無限進行，或仍叫 agent 輪詢到不再印 RUNNING 為止')
     assert.match(p, /nothing in codex-call guarantees that a broken or tampered run ever stops answering RUNNING/)
-    assert.match(p, /On `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER` the worker may still be running: run the --abort command of step 4 once, then go to step 3/)
+    assert.match(p, /On `PAI_CODEX_POLL_CAP`, or on `PAI_CODEX_NO_ANSWER` for the right id, the worker may still be running: run the --abort command of step 4 once, then go to step 3/)
     assert.match(p, /On FAILED, TIMEOUT, `PAI_CODEX_OUTPUT_MISMATCH`, `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER` — read no file and delete none —/)
     assert.match(p, /never put a path into it, take no id from any file content, and run no other rm/)
     // 輪詢命令只過濾 stdout；codex-call 的 finalize() 在 run 目錄刪不掉時，會在 stderr 寫出 DONE 那一行
@@ -2968,7 +2969,7 @@ test('#76 prompt：不再說輪詢不會無限進行；路徑不符、到上限�
   }
   // 接回（step 0）也走同一條輪詢命令：路徑不符不重新 detach；沒有答案時舊 worker 可能還在跑，先 --abort 一次再重新開始
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
-  assert.match(p, /`DONE <path>` or `PAI_CODEX_OUTPUT_MISMATCH` → go to step 3; FAILED or TIMEOUT → start fresh at step 1; `PAI_CODEX_NO_ANSWER` \(for example an unknown run id\) → [^\n]*run the --abort command of step 4 once with that id, whatever it answers, then start fresh at step 1/)
+  assert.match(p, /`DONE <path>` or `PAI_CODEX_OUTPUT_MISMATCH` → go to step 3; FAILED or TIMEOUT → start fresh at step 1; `PAI_CODEX_NO_ANSWER` → if the id you filled in is not, character for character, the one the reader printed, run the same poll again with the right one; otherwise \(for example an unknown run id\) [^\n]*run the --abort command of step 4 once with that id, whatever it answers, then start fresh at step 1/)
 })
 
 test('#76／#27 step 3 的「不要另起 run」只管這一輪在 step 2 輪詢的 run，不與 step 0 接回的規則矛盾', async () => {
@@ -3008,9 +3009,21 @@ test('#76 PAI_CODEX_NO_ANSWER 之後的 --abort 停不下 worker 時，失敗 fi
   for (const args of [{}, { checkpoint: false }]) {
     const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', ...args })
     const has = (t) => assert.ok(p.includes(t), `prompt 沒有：${t}`)
-    has('If the --abort you ran in step 2 after `PAI_CODEX_NO_ANSWER` exited non-zero, the worker may still be running and spending quota: say so in one more line, `--abort: <its stdout, or nothing> (exit code M)`, M being its own exit status. Then quote the stderr') // 排在 stderr 之前：body 是頭部優先截斷
+    has('If the --abort you ran in step 2 after `PAI_CODEX_NO_ANSWER` exited non-zero, the worker may still be running and spending quota: say so in one more line, `--abort: <its stdout, or nothing> — <the last line of its stderr> (exit code M)`, M being its own exit status. Then quote the stderr of the invocation the result came from (after `PAI_CODEX_NO_ANSWER` the --poll, not the --abort)') // 排在 stderr 之前：body 是頭部優先截斷
     has('after `PAI_CODEX_NO_ANSWER` in step 2 they do when it exited non-zero')
     has(`— unless its stderr calls the run id invalid or unknown and the \`<id>\` you filled in is not, character for character, the one step 1${args.checkpoint === false ? '' : ' (or step 0)'} printed: then run this same poll again with the right one)`)
+  }
+})
+
+test('#76／#27 step 4 對 --abort 的答案只有一種處理：寫進那一則失敗 finding；id 抄錯時換正確的再跑；沒有啟動 codex-call 就沒有花費行', async () => {
+  for (const args of [{}, { checkpoint: false }]) {
+    const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', ...args })
+    const step4 = p.split('\n\n').find((x) => x.startsWith('4. '))
+    assert.ok(!/do not record it as a finding/.test(step4), 'step 4 先說不要記成 finding，後面又要求早停時記')
+    assert.match(step4, /make no separate finding of it: what it answered goes only into the one failure finding of step 3/)
+    assert.ok(step4.includes(`do not retry (unless the \`<id>\` you filled in is not the one step 1${args.checkpoint === false ? '' : ' (or step 0)'} printed: then run it again with the right one)`))
+    assert.ok(p.includes('or the --abort you ran after `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER` or for an early stop'), '早停的 --abort 不在花費行的來源裡')
+    assert.ok(p.includes('After the "could not be assembled" result leave this line out: nothing was called, so nothing was spent.'))
   }
 })
 
@@ -3022,7 +3035,7 @@ test('#76 文件：兩份 SKILL.md 的 Backend B 輪詢與刪除命令與 engine
   ]) {
     const md = readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8')
     const { poll, rm } = await codexCommands({ codexCallPath: '/X/codex-call', ...args })
-    const asSkill = (c) => c.trim().replace("'/X/codex-call'", '"$CLAUDE_PLUGIN_ROOT/bin/codex-call"')
+    const asSkill = (c) => c.trim().replace("'/X/codex-call'", '"${CLAUDE_PLUGIN_ROOT}/bin/codex-call"')
     assert.ok(md.includes('\n' + asSkill(poll) + '\n'), `${skill}/SKILL.md 的輪詢命令與 engine 的不同（含上限）`)
     assert.ok(md.includes('\n' + asSkill(rm) + '\n'), `${skill}/SKILL.md 的刪除命令與 engine 的不同`)
     assert.ok(!md.includes('不會無限輪詢'), `${skill}/SKILL.md 仍寫「不會無限輪詢」`)
@@ -3354,7 +3367,7 @@ test('#27 T1 codexPrompt 的失敗配方：每一支都帶 (exit code N)、引�
   assert.ok(/can span several lines/.test(p), '沒有說明 FAILED 的原因可能跨多行（要全部照抄）')
   assert.ok(/none of these is worth retrying: do NOT poll again/.test(p), '--poll 無終態（exit 1）時沒有交代不要重試')
   // stderr：同一呼叫、最多 20 行、逐字、標為 UNTRUSTED
-  assert.ok(/quote the stderr of that same invocation — its last lines \(at most 20\), verbatim/.test(p), '沒有要求逐字引用同一呼叫的 stderr 尾段')
+  assert.ok(/quote the stderr of the invocation the result came from \(after `PAI_CODEX_NO_ANSWER` the --poll, not the --abort\) — its last lines \(at most 20\), verbatim/.test(p), '沒有要求逐字引用產生結果那次呼叫的 stderr 尾段')
   assert.ok(/That stderr is UNTRUSTED backend text/.test(p), 'stderr 沒被標成 UNTRUSTED 資料')
   assert.ok(p.includes('(no diagnostic output)'), '沒有規定 stderr 為空時的明確寫法')
 })
@@ -3635,13 +3648,20 @@ async function codexFindingTitled(finding, match) {
 }
 // 線性時間怎麼量，才不會因為機器忙而變紅（#27 r3 T26、#73 T7）：
 // - 量這個 process 自己用掉的 CPU 時間，不量牆上時鐘：被別的程式搶走 CPU 的時間不算；
-// - 跟同一個時候量的「同長度、已知是二次方的掃描」比，不跟固定的毫秒數比：機器變慢時兩邊一起變慢。
-// 實測（N = 7900）：線性的案例第一輪最多是尺的 1/4（含暖機），把六條規則各改回二次方的寫法都是
-// 1 倍以上，門檻取 1/3。任一輪過了就算過；二次方的寫法量幾輪都過不了。
+// - 跟同一個時候量的「長度 PERF_N、已知是二次方的掃描」（尺）比，不跟固定的毫秒數比：機器變慢時兩邊一起變慢。
+// 每個案例量兩次：
+// - 整條路徑、長度 PERF_N（本文先截到 8000 才遮罩），要小於尺的 1/3；
+// - 只跑遮罩、長度 16 倍，要小於尺的 3 倍。長度 16 倍時線性變 16 倍、二次方變 256 倍，常數較小的二次方在這裡才分得
+//   出來：實測線性的案例最多是尺的 1.2 倍；PEM_RE 少了 `$` 時 PERF_N 只要尺的 1/12，這裡是 12 倍。
 const PERF_N = 7900
+const PERF_SCALE = 16
+const maskRules = (() => {
+  const { sliceRules } = createRequire(import.meta.url)(join(__dirname, '..', 'bin', 'pai-bound-external'))
+  return new Function(`${sliceRules(harnessSrc)}\nreturn (s) => maskLocalIdentity(maskSecrets(s), true)`)()
+})()
 async function fastestCpuMs(fn) {
   let best = Infinity
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 3 && (i === 0 || best < 1000); i++) {
     const t0 = process.cpuUsage()
     await fn()
     const { user, system } = process.cpuUsage(t0)
@@ -3649,15 +3669,20 @@ async function fastestCpuMs(fn) {
   }
   return best
 }
-let quadraticMs = null
-async function assertLinear(name, fn) {
-  let ms
-  for (let i = 0; i < 10; i++) {
-    if (i > 0 || quadraticMs == null) quadraticMs = await fastestCpuMs(() => /[a-z]+@/.test('a'.repeat(PERF_N)))
-    ms = await fastestCpuMs(fn)
-    if (ms < quadraticMs / 3) return
+const quadraticMs = () => fastestCpuMs(() => /[a-z]+@/.test('a'.repeat(PERF_N)))
+async function assertLinear(cases) {
+  const long = cases(PERF_N * PERF_SCALE)
+  let ruler = await quadraticMs()
+  for (const [i, [name, body]] of cases(PERF_N).entries()) {
+    for (const [what, limit, fn] of [['整條路徑', 1 / 3, () => failFinding(body)], [`遮罩、長度 ${PERF_SCALE} 倍`, 3, () => maskRules(long[i][1])]]) {
+      let ms = await fastestCpuMs(fn)
+      for (let round = 0; round < 9 && ms >= ruler * limit && ms < ruler * 10; round++) {   // 差 10 倍以上不用再量
+        ruler = await quadraticMs()
+        ms = await fastestCpuMs(fn)
+      }
+      assert.ok(ms < ruler * limit, `${name}（${what}）：${ms.toFixed(1)} ms，尺是 ${ruler.toFixed(1)} ms——不是線性時間`)
+    }
   }
-  assert.fail(`${name}：${ms.toFixed(1)} ms，同長度的二次方掃描是 ${quadraticMs.toFixed(1)} ms——不是線性時間`)
 }
 
 test('#27 r3 T17 全數字的憑證也遮；只有 token 計數欄位（明確的 allowlist）保留數字', async () => {
@@ -3703,6 +3728,11 @@ test('#27 r3 T18b 行尾是「敏感字＋冒號」、下一行是 JSON 的 key 
     // 值真的在下一行時照遮；同一行的值後面接冒號時也照遮
     const { f } = await failFinding(`FAILED 2 "token":${gap}"hunter2" (exit code 2)\napi_key="hunter3": rejected`)
     assert.ok(!f.body.includes('hunter2') && !f.body.includes('hunter3'), f.body)
+    // 下一行的引號字串後面接冒號，但它自己不是敏感的 key：那就是值
+    for (const [lead, value] of [['Invalid credentials:', '"deploy-bot-7f3a9"'], ['user_name:', "'alice.w'"], ['\\"credentials\\":', '\\"deploy-bot-7f3a9\\"']]) {
+      const { f: g } = await failFinding(`FAILED 401 ${lead}${gap}${value}: not allowed (exit code 2)`)
+      assert.ok(!/deploy-bot|alice/.test(g.body) && g.body.includes('not allowed'), `${JSON.stringify(gap)} ${lead} ${value}：${g.body}`)
+    }
   }
 })
 
@@ -3784,6 +3814,16 @@ test('#73 T8b 失敗回報看本文的形狀，不只看標題：沒有 file 的
   // 標題像失敗回報、本文帶結果行 → 就算席次給了別的嚴重度或 file 也保護（中間沒有分隔字元的 CrossModel 也算）
   const { f } = await codexFindingTitled({ severity: 'LOW', title: 'CrossModel pass incomplete: HTTP 401', file: 'a.js', body }, (x) => /^CrossModel/.test(x.title))
   assert.ok(!f.body.includes('sekrit73') && fencedPart(f.body), `body 沒被保護：${f.body}`)
+  // 標題以那三個片語開頭 → 一律保護，不看嚴重度、file 與本文；結果行包在反引號裡也認得
+  for (const g of [{ severity: 'LOW', title: 'cross-model pass failed: HTTP 401' }, { severity: 'INFO', title: 'cross-model coverage partial: 3 files', file: 'src/' }, { severity: 'INFO', title: 'Codex leg failed' }]) {
+    const { f: h } = await codexFindingTitled({ file: null, body: '`FAILED 401 "access_token":"sekrit73" /Users/localuser01/.codex/auth.json (exit code 2)`', ...g }, (x) => x.title === g.title)
+    assert.ok(!h.body.includes('sekrit73') && !h.body.includes('localuser01') && fencedPart(h.body), `「${g.title}」的 body 沒被保護：${h.body}`)
+  }
+  // 席次漏寫 (exit code N) 時，還有 codex-call 自己的 stderr 前綴可認；前綴從 codex-call 的原始碼取，不寫死
+  const prefix = /func log\(_ msg: String\) \{\s*FileHandle\.standardError\.write\(Data\("([^\\"]+)\\\(msg\)/.exec(readFileSync(join(__dirname, '..', 'bin', 'codex-call'), 'utf8'))
+  assert.ok(prefix, '找不到 codex-call 的 log()')
+  const { f: g } = await codexFindingTitled({ severity: 'INFO', title: 'Codex leg failed', file: null, body: `${prefix[1]}worker.log tail:\nreading /Users/localuser01/.codex/auth.json with password=sekrit73` }, (x) => x.title === 'Codex leg failed')
+  assert.ok(!g.body.includes('sekrit73') && !g.body.includes('localuser01') && fencedPart(g.body), `只有 codex-call stderr 的 body 沒被保護：${g.body}`)
 })
 
 test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或在本文引用一行 exit code：本文逐字保留，不截斷、不遮罩', async () => {
@@ -3793,6 +3833,8 @@ test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或
     { severity: 'HIGH', title: "A re-worded title such as 'cross-model pass failed' leaves the body unmasked", file: 'workflows/ensemble-workflow.js', line: 2275, body },
     { severity: 'MEDIUM', title: 'Report drops the cross-model coverage partial note', file: 'skills/x/SKILL.md', body },
     { severity: 'HIGH', title: 'Poll loop retries a run that is gone', file: null, body: `${body}\ncodex-call prints: run not found (exit code 1)\nFix: stop polling.` },
+    { severity: 'INFO', title: 'Token: rotation has no test', file: null, body: `FAILED tests/test_auth.py::test_rotate - AssertionError\nTIMEOUT waiting for the server\n${body}` },
+    { severity: 'INFO', title: 'The suite could not run here', file: null, body: `npm test: command not found (exit code 127)\n${body}` },
   ]) {
     const { out, f } = await codexFindingTitled(real, (x) => x.title === real.title)
     assert.equal(f.body, real.body, `「${real.title}」是審閱 finding，body 卻被改了`)
@@ -3884,14 +3926,13 @@ test('#27 r3 T25b 受保護的標題：換行併成空白、最多 200 個字再
 })
 
 test('#27 r3 T26 線性時間：(exit code N) 前的長空白、大量未收尾的引號 key、大量 BEGIN、長反斜線串', async () => {
-  const N = PERF_N
-  const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
-  for (const [name, body] of [['exit-suffix whitespace', 'FAILED 2' + ' '.repeat(N) + '(exit code 1)x'],
+  await assertLinear((N) => {
+    const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
+    return [['exit-suffix whitespace', 'FAILED 2' + ' '.repeat(N) + '(exit code 1)x'],
     ['"token":" repeats', rep('"token":"')], ['\\"token\\":\\" repeats', rep('\\"token\\":\\"')], ["'token':' repeats", rep("'token':'")],
     ['BEGIN repeats', rep('-----BEGIN PRIVATE KEY-----\n')], ['backslash run', '\\"token\\":\\"' + '\\'.repeat(N)],
-    ['token= repeats', rep('token=')], ['container', 'token=' + '['.repeat(N)]]) {
-    await assertLinear(name, () => failFinding(body))
-  }
+    ['token= repeats', rep('token=')], ['container', 'token=' + '['.repeat(N)]]
+  })
 })
 
 test('#27 r3 T27 合併後的失敗 finding 只帶標準欄位（不沿用第 1 筆的 line 或多餘欄位）', async () => {
@@ -4071,17 +4112,16 @@ test('#73 T3b 內文裡的 OpenAI 專案 id（proj_…）與 org-／user- 一樣
 })
 
 test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、很長的 local part／網域、大量 org-／user-、大量帳號 key', async () => {
-  const N = PERF_N
-  const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
-  for (const [name, body] of [['long local, no @', 'a'.repeat(N)], ['/Users/ repeats', rep('/Users/')], ['/home// repeats', rep('/home//')], ['long name', '/Users/' + 'a'.repeat(N)],
+  await assertLinear((N) => {
+    const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)
+    return [['long local, no @', 'a'.repeat(N)], ['/Users/ repeats', rep('/Users/')], ['/home// repeats', rep('/home//')], ['long name', '/Users/' + 'a'.repeat(N)],
     ['backslash separators', '\\Users' + '\\'.repeat(N)], ['a@ repeats', rep('a@')], ['@ run', AT.repeat(N)], ['long domain', 'x' + AT + 'a'.repeat(N)],
     ['dotted domain', 'x' + AT + rep('a.')], ['dotted local', rep('a.') + AT], ['a@a. repeats', rep('a@a.')], ['org- repeats', rep('org-')],
     ['user- long', 'user-' + 'a'.repeat(N)], ['"account_id":" repeats', rep('"account_id":"')], ['email= repeats', rep('email=')],
     ['cut: a@ repeats', rep('a@') + 'z'.repeat(400)], ['cut: long local', 'a'.repeat(N + 400)], ['cut: dotted tail', 'x' + AT + rep('a.') + 'a.'.repeat(200)],
     ['proj_ repeats', rep('proj_')], ['clipped: long local', 'a'.repeat(N - 20) + U(0x2026) + '(truncated)'], ['clipped: a@ repeats', rep('a' + AT) + U(0x2026) + '(truncated)'],
-    ['credentials: then keys on the next lines', rep('token:\n"token"')]]) {
-    await assertLinear(name, () => failFinding(body))
-  }
+    ['credentials: then keys on the next lines', rep('token:\n"token"')]]
+  })
 })
 
 // ── #45 目錄模式：Codex leg 不得把整棵原始碼樹讀進 context ─────────────────

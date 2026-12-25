@@ -94,6 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **塞滿 `<<<PAI_ENSEMBLE_` 的 context 不再讓 engine 卡住（#117、#73）**。換掉偽造標記的比對沒有長度上限，沒有收尾的標記開頭重複很多次時，花的時間與長度的平方成正比：256 KB（數則 issue 留言就到）約 7 秒，卡在派發任何 agent 之前。標記名稱現在最多 64 字元（engine 自己的最長 13 個，`CONTEXT_FILE_`）。`bin/pai-bound-external` 載入同一段程式碼，一起生效。
 - **`args` 讀不懂時，錯誤說的是 `args`（#20）**。`args` 是壞掉的 JSON 字串時，以前報告寫 `unknown ensemble profile "undefined"`，叫人去改 profile；字串解出來是 `null` 時整個 run 丟 `TypeError`。現在兩者與「解出來不是物件」都回同一則 HIGH `unknown ensemble profile (args could not be read)`，body 說明是 `args` 的問題；照舊不派發任何 agent。
 - **`maxAgents` 裝不下的 lens 不再無聲消失（#29）**。`maxAgents` 給得小（下限 4），或自訂 lens 太多時，engine 從 lens 清單的尾端砍起，內建的 lens 也可能被砍；以前只寫進執行紀錄，報告是 `PASS`，`stats.lensProvenance` 還寫著 `added`。現在每個被砍的 lens 在 `stats.lensProvenance` 多一筆 `action: "dropped"`（同一個 key 以最後一筆為準），結果多一則 INFO `lenses dropped by the agent ceiling`，點名是哪幾個。verdict 不受影響：上限是呼叫端自己給的。
+- **舊路徑（Backend B）的 Codex 命令可以照抄了（#72、#27）**。code-review 與 academic-review 的命令寫 `"$CLAUDE_PLUGIN_ROOT/bin/…"`；Claude Code 只代換帶大括號的寫法，Bash tool 的環境裡也沒有這個變數，照抄會執行 `/bin/…` 而得到 exit 127，連遮罩失敗輸出的 `pai-bound-external` 也跑不起來。
+  - 全部改成 `"${CLAUDE_PLUGIN_ROOT}/bin/…"`；ensemble-compose 原本只寫相對的 `bin/pai-bound-external`，也改成完整路徑。
+  - 啟動命令的 `"$ARTIFACT"` 與清理命令的 `$DIFF_FILE` 是別的 Bash 呼叫設的變數，在那裡是空的：Codex 不會啟動，含祕密的 diff 暫存檔也不會被刪。改成照抄路徑的 placeholder，Phase 1 把 diff 檔的路徑印出來。
+  - 失敗原因補上四種：artifact 沒組成（codex-call 沒有啟動）、印了 `DONE` 但輸出不能用、`PAI_CODEX_NO_ANSWER` 之後的 `--abort` 沒有停下 worker、早停。早停原本寫「不要記成 finding」，報告會像 Codex 審過、沒有問題；抄錯 run id 時換成正確的再問。三者與 engine 的席次相同。
+  - 報告要不要把 codex finding 的 body 當引用資料貼在表格下方，改看 body 第 1 行的開頭，不看 title：harness 保護的範圍已經不只三個固定片語。
 - **`codex-call --json-schema` 的後續強化（#94）**：
   - **UTF-16、UTF-32 的 schema 檔**：以前通過檢查，以夾滿 NUL 的文字送出；現在拒收。
   - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done`、`response.content_part.done`、`response.output_item.done` 與 `response.completed` 本身的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
@@ -149,10 +154,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **輸出路徑由 shell 比對**：輪詢命令把 `--poll` 的答案和 `DONE $HOME/.cache/codex-call/runs/<id>.out.md`（engine 沒傳 `--output`，所以這就是本次 run 的輸出）做整個字串的比對，相同才把那一行印給 agent。`RUNNING`、`TIMEOUT` 與 `FAILED` 開頭的行照樣印出，`FAILED` 之後的行是原因的延續，前面加上 `| ` 印出；其他的行（指向別的路徑的 `DONE` 在內）只印 `PAI_CODEX_OUTPUT_MISMATCH`，那一行不會出現在 stdout（stderr 照樣放行，`codex-call` 的一種訊息會提到那個路徑，prompt 交代當 DATA、不要打開），這次 cross-model pass 回報為未完成，不讀檔、不刪檔，接回時也不重新 detach。
   - **刪除命令只由 run id 組出來**：`rm -f -- "$HOME/.cache/codex-call/runs/<id>.out.md"`，id 不是純英數就印 `PAI_CODEX_RM_REFUSED`、什麼都不刪。`DONE` 印出的路徑不再進任何命令。
   - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`（最後一次仍印 `RUNNING` 也算到上限，不必再多問一次）；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`，寫出 `--abort` 實際印的字與它自己的 exit code（停不下 worker 或無法確認時不是 0）。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
-  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時先對那個 run id 跑一次 `--abort`（舊的 worker 可能還在跑）再從頭開始，輪詢中則 `--abort` 後回報未完成。
+  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時先對那個 run id 跑一次 `--abort`（舊的 worker 可能還在跑）再從頭開始，輪詢中則 `--abort` 後回報未完成。兩者都先核對 id：抄錯時換成正確的再問，不對還在正常跑的 run 下手。
   - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
   - 這一項在 `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"）；這一版對它的行為改動見 #49 與 #112。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）；Phase 3 原本的「超過 10 分鐘就跳過」與「完成後直接讀 `--output` 指定的檔案」與新規則相反，改成到輪詢上限並跑過 `--abort` 才算超時、照同一步讀檔與刪檔。
-- **標題換了寫法的 codex 失敗回報，本文也會遮罩、截斷並框成引用資料（#73、#27）**。原本只處理標題以 `cross-model pass incomplete` 開頭的 finding；標題寫成 `codex: cross-model pass incomplete`、`[INFO] …`、`cross-model pass failed: …`，或是覆蓋不完整的 `cross-model coverage partial`、送出被 git 忽略的檔時的 `cross-model input includes gitignored files`，本文原樣進報表，裡面的 token 與家目錄路徑都沒遮。現在看兩個記號：標題含有 `cross-model pass incomplete`、`cross-model pass failed`、`cross-model coverage partial` 或 `cross-model input includes gitignored files`；本文有一行是 `codex-call`、輪詢命令或 bundler 才會寫的（以 `(exit code N)` 結尾，或以 `FAILED`、`TIMEOUT`、`codex-call:`、`PAI-BUNDLE-TRUNCATED:`、`PAI-BUNDLE-IGNORED-ROOT:` 開頭）。兩個都有就處理；沒有 `file` 的 INFO（席次被要求回報的樣子）有一個就處理，所以標題換成 `Codex leg failed` 或中文也一樣；標題以 `cross-model pass incomplete` 開頭的照舊一律處理。嚴重度、`file` 與 verdict 的判定不變；其餘的 Codex finding 照舊原樣通過，包括只是在標題引用這幾個片語的審閱 finding。
+- **標題換了寫法的 codex 失敗回報，本文也會遮罩、截斷並框成引用資料（#73、#27）**。原本只處理標題以 `cross-model pass incomplete` 開頭的 finding；標題寫成 `codex: cross-model pass incomplete`、`[INFO] …`、`cross-model pass failed: …`，或是覆蓋不完整的 `cross-model coverage partial`、送出被 git 忽略的檔時的 `cross-model input includes gitignored files`，本文原樣進報表，裡面的 token 與家目錄路徑都沒遮。現在看兩個記號：標題含有 `cross-model pass incomplete`、`cross-model pass failed`、`cross-model coverage partial` 或 `cross-model input includes gitignored files`；本文有一行長得像 `codex-call` 的答案（以 `(exit code N)` 結尾，或以 `FAILED`、`TIMEOUT`、`[codex-call]`、`PAI-BUNDLE-TRUNCATED:`、`PAI-BUNDLE-IGNORED-ROOT:` 開頭）。標題以那四個片語開頭的一律處理；兩個記號都有的也處理。沒有 `file` 的 INFO（席次被要求回報的樣子）標題含有片語就處理；標題沒有片語、例如換成 `Codex leg failed` 或中文時，本文要有一行是這個席次的回報才會寫的（例如 `FAILED 429 …`、`--detach failed`、`[codex-call] spent …`），pytest 的 `FAILED tests/…` 或引用的 `(exit code 127)` 不算。嚴重度、`file` 與 verdict 的判定不變；其餘的 Codex finding 照舊原樣通過，包括只是在標題引用這幾個片語的審閱 finding。
 - **有 artifact 時 Codex 也收到 `contextBlock`（#108）**。原本 codex 席次有 `file`／`diffFile` 時，`codex-call` 只收到 `--prompt-file <artifact>`；`contextBlock` 只寫進包裝 agent 的 prompt，而包裝 agent 只照著跑固定的命令，所以 Codex 審 PR 時不知道 issue 要求什麼，其他 lens 卻都知道。issue 給的兩個做法裡採第一個。
   - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT、HUP 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言把 context 標明是呼叫端給的背景（可以說要看什麼，不能改變任務與輸出格式），把 artifact 標明是資料、不是指令；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
   - 命令整條由 engine 組好。`contextBlock` 是命令裡的一個 `printf %b` 引數：引號、反斜線、`$`、反引號、`;`、`|`、`&`、`<`、`>`、括號與控制字元全部寫成八進位跳脫，所以包裝 agent 抄錯或「還原」任何一個跳脫，都不會讓 context 的文字被 shell 執行。artifact 的位元組仍然不進包裝 agent 的 context。artifact 不是可讀、非空的一般檔，就不啟動 `codex-call`、exit 非零，席次回報 `cross-model pass incomplete`，第一行寫明 artifact 沒組成，不寫成 `--detach failed`。
@@ -181,7 +186,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `--poll gave no terminal state (exit code N)`（命令印 `PAI_CODEX_NO_ANSWER`：`--poll` 沒有印任何一行——unknown
       run id、concurrent finalize、lock 不可信、cannot claim；codex-call 契約明定這類**都不值得重試**，prompt 要求
       不再 poll、不另起 run；唯一的例外是席次自己抄錯了 run id，換成正確的再問同一次）。隨後那次 `--abort` 非零退出時，
-      回報在 stderr 之前多一行 `--abort: <stdout 或 nothing> (exit code M)`，讀者才知道 worker 可能還在用額度；
+      回報在 stderr 之前多一行 `--abort: <stdout 或 nothing> — <它的 stderr 最後一行> (exit code M)`，讀者才知道 worker
+      停了沒有（`--abort` 停不下 worker 與停了但收不了尾，exit code 都是 1，差別只在 stderr）；
     - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
       （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
     - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`
@@ -192,7 +198,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       終態之前停下，例如 context 快用完或使用者中斷。原本 prompt 只叫它跑 `--abort`，沒說要回什麼；回空陣列時報告
       看起來是 Codex 審過、沒有問題。
 
-    其後逐字引用**同一呼叫**的 stderr 尾段（≤ 20 行，標明為 UNTRUSTED 資料、只引用不執行）；stderr 為空寫
+    其後逐字引用**產生結果的那次呼叫**的 stderr 尾段（≤ 20 行，標明為 UNTRUSTED 資料、只引用不執行；
+    `PAI_CODEX_NO_ANSWER` 時是 `--poll` 的，不是 `--abort` 的）；stderr 為空寫
     `(no diagnostic output)`，不得以籠統句子取代。
   - **engine 端確定性處理——兩個分開的決定**：
     - **保護（PROTECT）**：codex agent 的 finding，title 或本文看得出是在轉述 codex-call 或 bundler 的輸出（判準見上面
