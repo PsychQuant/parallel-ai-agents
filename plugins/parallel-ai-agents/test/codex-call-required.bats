@@ -87,6 +87,5 @@ os.replace(p+".new",p)' "$T/emptyhome/.cache/codex-call/runs"
     sleep 0.25
   done
   [ "$status" -eq 2 ]
-  # `run` merges stderr into $output, and a failed poll prints the worker.log tail there first
-  [[ "$output" == *"FAILED 1 meta.json has no model or no effort"* ]]
+  [[ "$output" == "FAILED 1 meta.json has no model or no effort"* ]]
 }
