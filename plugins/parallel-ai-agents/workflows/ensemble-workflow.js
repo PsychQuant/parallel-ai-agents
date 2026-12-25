@@ -1953,7 +1953,11 @@ for (const [origin, group] of [['builtin', profile.lenses], ['include', included
       assembled = [...assembled, lens]
       lensProvenance.push({ key: l.key, origin, action: 'added' })
     } else if (l.override) {
-      lensProvenance.push({ key: l.key, origin, action: 'overridden', overrodeFrom: originBySlot[slot] })
+      // An override that carries the profile's own built-in text back in loses no check, so the report
+      // must not say the built-in is gone (#41). Compared here so the skill never compares prose by eye.
+      const own = profile.lenses.find((b) => b.key === l.key)
+      const sameAsBuiltin = !!own && own.focus === l.focus && !!own.needsSrt === !!l.needsSrt
+      lensProvenance.push({ key: l.key, origin, action: 'overridden', overrodeFrom: originBySlot[slot], ...(sameAsBuiltin ? { sameAsBuiltin } : {}) })
       originBySlot[slot] = origin
       assembled = assembled.map((cur, i) => (i === slot ? lens : cur))
     } else {

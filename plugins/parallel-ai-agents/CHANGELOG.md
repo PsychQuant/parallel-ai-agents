@@ -82,7 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 同一個檔裡有好幾條同名的，提示寫出是第幾條。提示裡的 key 壓成一行、看不見的控制與格式字元換成 `�`、截到 80 字元
     （五個 skill 會把提示原文印進報表）；`lenses` 裡的 key 不動。
   - collector 不知道 `--include` 與 `disableLenses`：`ensemble-compose` 與 `ensemble-academic-review` 的報表段對這兩種情形
-    不印提示，改寫明原因。`ensemble-minutes-review` 對內容和內建相同的 `override` 不再印「不含原本的檢查」。
+    不印提示，改寫明原因。`ensemble-minutes-review` 對內容和內建相同的 `override` 不再印「不含原本的檢查」：harness 在
+    `stats.lensProvenance` 的那一筆標 `sameAsBuiltin: true`，pack 換掉內建、個人檔又換回原文時也涵蓋。
   - `bin/pai-parse-lens-csv` 去掉 `key`／`focus` 頭尾的 U+FEFF，和 harness 的 `trim()` 一致。帶 BOM 的檔接在另一份後面時，
     BOM 會留在中間某一列的 key 前面：harness 判為撞名而忽略，collector 卻當成新的 lens。
   - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。

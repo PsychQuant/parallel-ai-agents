@@ -139,6 +139,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 
 **同一條 built-in 被 pack 與 user 都 override** 時會有兩筆 `overridden`（第一筆 `overrodeFrom: "builtin"`、
 第二筆 `overrodeFrom: "custom"`）；實際在跑的是**該 key 最後一筆** `overridden` 的那一層，警告要點名它。
+那一筆帶 `sameAsBuiltin: true` 時，在跑的內容（`focus` 與 `needsSrt`）和這個 profile 的同名 built-in 相同，檢查沒有少，
+不印「built-in 被取代」的警告（#41）。
 
 `ensemble-minutes-review` 的 Phase 3 有逐欄的來源表與上述各警告的文案。
 

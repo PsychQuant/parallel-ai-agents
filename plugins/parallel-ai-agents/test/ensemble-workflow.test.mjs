@@ -3231,13 +3231,26 @@ test('#41 報表段的三個例外：--include 佔掉 key、disableLenses、minu
   assert.deepEqual(off.provenance, [])
   assert.match(skill('ensemble-academic-review'), /在本輪的 `disableLenses` 裡時，不印那條提示/)
 
-  // minutes：內容和內建相同、標了 override 的個人 lens 記成 overridden，但檢查沒有少；
-  // pack 先換掉內建、個人那條和 pack 相同時，原本的檢查真的不在 → 例外只限收錄在內建清單的
-  const fidelity = (await run({ profile: 'minutes' })).focus('fidelity')
-  const same = await run({ profile: 'minutes', customLenses: [{ key: 'fidelity', focus: fidelity, needsSrt: true, override: true }] })
-  assert.deepEqual(same.provenance, [{ key: 'fidelity', origin: 'custom', action: 'overridden', overrodeFrom: 'builtin' }])
-  assert.equal(same.focus('fidelity'), fidelity)
-  assert.match(skill('ensemble-minutes-review'), /說「已收錄」於\*\*內建清單（層 ①）\*\*[^。]*不印這行警告。\s*提示說收錄在公共包的不算例外/)
+  // minutes：標了 override 的 lens 一律記成 overridden，內容和 built-in 相同時檢查其實沒有少。
+  // 看的是在跑的那一筆的 sameAsBuiltin，不是「提示：」—— pack 換掉、個人檔換回原文時沒有提示
+  const { focus: of } = await run({ profile: 'minutes' })
+  const own = { key: 'fidelity', focus: of('fidelity'), needsSrt: true, override: true }
+  const pack2 = { key: 'fidelity', focus: 'PACK', needsSrt: true, override: true }
+  const other = { ...own, focus: of('completeness') }   // 內建清單裡另一條的文字
+  for (const [customLenses, same] of [
+    [[own], true], [[pack2, own], true],
+    [[own, pack2], false], [[pack2], false], [[other], false], [[{ ...own, needsSrt: false }], false],
+  ]) {
+    const { focus, provenance } = await run({ profile: 'minutes', customLenses })
+    const last = provenance[provenance.length - 1]
+    assert.deepEqual(last, { key: 'fidelity', origin: 'custom', action: 'overridden',
+      overrodeFrom: customLenses.length > 1 ? 'custom' : 'builtin', ...(same ? { sameAsBuiltin: true } : {}) })
+    if (same) assert.equal(focus('fidelity'), own.focus)
+  }
+  // 只有 built-in 自己的那條算：跨 profile 拉進來的 include 被同文取代，不是 built-in
+  const inc = await run({ profile: 'code', includeLenses: ['minutes.fidelity'], customLenses: [own] })
+  assert.deepEqual(inc.provenance, [{ key: 'fidelity', origin: 'custom', action: 'overridden', overrodeFrom: 'include' }])
+  assert.match(skill('ensemble-minutes-review'), /那最後一筆帶 `sameAsBuiltin: true`[^。]*不印這行警告/)
 })
 
 // ── runner ── 新案請加在這條線之上；迴圈之後註冊的 test() 不會執行。
