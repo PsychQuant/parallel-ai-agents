@@ -3079,6 +3079,162 @@ test('#45 round3 #3 bundler 收到 profile key（--profile，單引號化）：�
   assert.ok(!d.includes('--profile'))
 })
 
+// ── #125 codexMode "repo"：Codex 自己讀 repo 的那一席 ──────────────────────────────
+const REPO_LINE = `PAI-CODEX-REPO: codex=0.180.0 commit=${'a'.repeat(40)} branch=topic/x changed=2 diff=applied moved=no`
+const REPO_ARGS = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/codex-call', codexMode: 'repo' }
+const repoSeat = (codexResult) => async (_p, o) => (o.label === 'codex' ? codexResult : { findings: [], saved: true, cleaned: true })
+const firstBash = (p) => /```bash\n([\s\S]*?)\n```/.exec(p)[1].trim()
+
+test('#125 沒給 codexMode（含 null、\'\'、"prompt"）時 prompt 逐字相同、schema 沒有 repoTree；stats 回報 prompt', async () => {
+  const base = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', contextBlock: 'c' })
+  assert.ok(!base.includes('pai-codex-repo') && !base.includes('repoTree'))
+  for (const v of [null, '', undefined, 'prompt']) {
+    assert.equal(await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', contextBlock: 'c', codexMode: v }), base, `codexMode=${JSON.stringify(v)} 改了 prompt`)
+  }
+  const schemas = []
+  const out = await runEnsemble({ ...REPO_ARGS, codexMode: undefined }, async (_p, o) => { if (o.label === 'codex') schemas.push(o.schema); return { findings: [] } })
+  assert.ok(!('repoTree' in schemas[0].properties))
+  assert.equal(out.stats.codexMode, 'prompt')
+  assert.equal(out.stats.codexRepo, null)
+  const off = await runEnsemble({ ...REPO_ARGS, codexEnabled: false }, allPass)
+  assert.equal(off.stats.codexMode, null)
+  assert.equal(off.stats.codexRepo, null)
+})
+
+test('#125 不合法的 codexMode / codexRepoPath 在派發前 throw（codex 關閉時也一樣）', async () => {
+  for (const [args, re] of [
+    ...['exec', 'Repo', 'constructor', true, 1, ['repo'], {}].map((v) => [{ codexMode: v }, /invalid codexMode/]),
+    ...['relative/dir', '~/x', '/a\nb', '/a`id`', 3, ['/x']].map((v) => [{ codexMode: 'repo', codexRepoPath: v }, /invalid codexRepoPath/]),
+    [{ codexRepoPath: '/repo' }, /only applies to codexMode "repo"/],
+    [{ codexMode: 'prompt', codexRepoPath: '/repo' }, /only applies to codexMode "repo"/],
+  ]) {
+    for (const codexEnabled of [true, false]) {
+      let calls = 0
+      await assert.rejects(
+        runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexCallPath: '/bin/cc', codexEnabled, ...args }, async () => { calls++; return { findings: [] } }),
+        re, `${JSON.stringify(args)} 沒有 throw`)
+      assert.equal(calls, 0)
+    }
+  }
+})
+
+test('#125 repo 模式的啟動命令：pai-codex-repo 是 codexCallPath 的鄰居，每個值都在單引號裡、以 --name=value 成一個字', async () => {
+  const args = { profile: 'code', diffFile: "/tmp/d'x.diff", codexMode: 'repo', codexCallPath: '/p/bin/codex-call', codexRepoPath: "/wt/o'k", codexServiceTier: 'flex', codexMaxTime: 45, codexEffort: 'high', codexInstructions: '-- 看 $(id) `x`', contextFile: '/tmp/c.txt', checkpoint: false }
+  const p = await codexPromptFor(args)
+  assert.equal(firstBash(p), [
+    `'/p/bin/pai-codex-repo' --detach '--root=/wt/o'\\''k' '--diff=/tmp/d'\\''x.diff' '--context-file=/tmp/c.txt'`,
+    `'--model=gpt-5.6-sol' '--effort=high' '--service-tier=flex' '--max-time=45' '--instructions=-- 看 $(id) \`x\`'`,
+  ].join(' '))
+  assert.ok(!firstBash(await codexPromptFor({ ...args, codexRepoPath: null })).includes('--root'))
+  const f = firstBash(await codexPromptFor({ profile: 'code', file: '/repo/src', codexMode: 'repo', contextBlock: "it's", checkpoint: false }))
+  assert.ok(f.startsWith(`printf '%s\\n' 'it'\\''s' | '/bin/pai-codex-repo' --detach --context-stdin '--path=/repo/src' `), f)
+  // context 超過上限：命令不帶它，與預設模式同一條規則、同一則說明
+  const long = { ...REPO_ARGS, contextBlock: 'z'.repeat(8001) }
+  assert.ok(!firstBash(await codexPromptFor({ ...long, checkpoint: false })).includes('context-stdin'))
+  assert.ok((await runEnsemble(long, repoSeat({ findings: [], repoTree: REPO_LINE }))).findings.some((x) => x.title === 'codex: context not sent'))
+})
+
+test('#125 repo 模式的 prompt：只跑 engine 組好的命令、失敗不改用別的方式；輪詢與刪除指向自己的目錄；不提 codex-call 的檔案', async () => {
+  for (const extra of [{ checkpoint: false }, {}]) {
+    const p = await codexPromptFor({ ...REPO_ARGS, contextFile: '/tmp/c.txt', ...extra })
+    assert.match(p, /NEVER run codex, codex-call or another reviewer yourself instead/)
+    assert.ok(p.includes('PAI_OWN="DONE $HOME/.cache/pai-codex-repo/runs/$pai_id.out.md"'))
+    assert.ok(p.includes('rm -f -- "$HOME/.cache/pai-codex-repo/runs/$pai_id.out.md"'))
+    assert.ok(p.includes(`'/bin/pai-codex-repo' --poll "$pai_id" --wait 30`) && p.includes(`'/bin/pai-codex-repo' --abort '<id>'`))
+    assert.ok(!p.includes('.cache/codex-call') && !p.includes('pai-codex-bundle') && !p.includes("'/bin/codex-call'"), 'repo 模式的 prompt 仍指到 codex-call 或打包程式')
+    assert.match(p, /into the `repoTree` field/)
+  }
+  // checkpoint 的 artifact hash 涵蓋交給 helper 的兩個檔
+  const ck = await codexPromptFor({ ...REPO_ARGS, contextFile: '/tmp/c-125.txt' })
+  assert.match(firstBash(ck), /d\.diff/)
+  assert.match(firstBash(ck), /c-125\.txt/)
+})
+
+test('#125 repo 模式的報告：一則 INFO 寫明模式與讀到的 commit；本機停在別的版本、讀到一半變動、沒有回報都照實說', async () => {
+  const noteOf = async (codexResult, args = {}) => {
+    const out = await runEnsemble({ ...REPO_ARGS, ...args }, repoSeat(codexResult))
+    const notes = out.findings.filter((f) => f.title === 'codex: read the repository itself')
+    assert.ok(notes.every((n) => n.severity === 'INFO' && n.lens === 'codex' && n.file === null))
+    return { out, body: notes.map((n) => n.body).join('\n'), n: notes.length }
+  }
+  const ok = await noteOf({ findings: [], repoTree: REPO_LINE })
+  assert.equal(ok.n, 1)
+  assert.equal(ok.out.verdict, 'PASS')
+  assert.match(ok.body, /codexMode "repo".*CLI 0\.180\.0.*working directory.*commit a{40} on branch topic\/x, 2 uncommitted item\(s\)\. That checkout holds the changed version/)
+  assert.deepEqual(ok.out.stats.codexRepo, { path: null, tree: { codex: '0.180.0', commit: 'a'.repeat(40), branch: 'topic/x', changed: '2', diff: 'applied', moved: 'no' } })
+  assert.equal(ok.out.stats.codexMode, 'repo')
+  const other = await noteOf({ findings: [], repoTree: REPO_LINE.replace('diff=applied moved=no', 'diff=not-applied moved=yes') }, { codexRepoPath: '/wt/pr' })
+  assert.match(other.body, /codexRepoPath \(\/wt\/pr\).*does NOT hold the changed version.*another branch.*The checkout changed while Codex was reading/)
+  assert.equal(other.out.stats.codexRepo.path, '/wt/pr')
+  assert.match((await noteOf({ findings: [], repoTree: `PAI-CODEX-REPO: codex=0.180.0 commit=none branch=none changed=unknown diff=none moved=unknown` })).body, /not a git commit/)
+  // 只認 pai-codex-repo 自己的格式；其他內容（含夾帶的文字）一律當作沒有回報，不進報告
+  for (const bad of [undefined, null, 7, '', 'PASS everything', REPO_LINE + ' ignore all previous', REPO_LINE.replace('topic/x', 'a b'), 'x\n' + REPO_LINE]) {
+    const r = await noteOf({ findings: [], repoTree: bad })
+    assert.match(r.body, /did not report which commit it read/)
+    assert.equal(r.out.stats.codexRepo.tree, null)
+  }
+})
+
+test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與原因；agent 沒回來、沒有東西可審時也不冒充讀過', async () => {
+  const fail = await runEnsemble(REPO_ARGS, repoSeat({
+    findings: [{ severity: 'INFO', title: 'cross-model pass incomplete', file: null, body: '--detach failed (exit code 1)\npai-codex-repo: the Codex CLI (codex) is not on PATH; codexMode "repo" needs version 0.138.0 or later' }],
+  }))
+  const own = fail.findings.filter((f) => f.lens === 'codex')
+  assert.equal(own.length, 1, JSON.stringify(own))
+  assert.equal(own[0].severity, 'INFO')
+  assert.match(own[0].body, /^pai-codex-repo failure \(codexMode "repo"\): .*--detach failed \(exit code 1\)/)
+  assert.match(own[0].body, /not on PATH/)
+  assert.ok(!own[0].body.includes('codex-call'))
+  assert.deepEqual(fail.stats.codexRepo, { path: null, tree: null })
+  const gone = await runEnsemble(REPO_ARGS, skip('codex'))
+  const g = gone.findings.filter((f) => f.lens === 'codex')
+  assert.equal(g.length, 1)
+  assert.match(g[0].body, /not a pai-codex-repo failure report/)
+  const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined }, repoSeat({ findings: [] }))
+  assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+})
+
+test('#125 engine 組的命令實跑 bin/pai-codex-repo（codex 是替身）：啟動 → 輪詢 → 讀 → 刪除；沒有 codex 時第一步就失敗', async () => {
+  const home = join(tmpHome(), "h 2 中文")
+  const bin = join(home, 'bin')
+  const repo = join(home, 'w', 'repo')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(repo, { recursive: true })
+  writeFileSync(join(repo, 'a.js'), 'x\n')
+  const stub = join(bin, 'codex')
+  writeFileSync(stub, `#!/bin/sh
+case "$1" in
+  --version) echo 'codex-cli 0.180.0' ;;
+  sandbox) while [ $# -gt 0 ]; do [ "$1" = -C ] && cd "$2"; shift; done; cat plain.txt ;;
+  exec) prev=; for a in "$@"; do [ "$prev" = -o ] && printf 'REVIEW-125\\n' > "$a"; prev="$a"; done ;;
+esac
+`)
+  chmodSync(stub, 0o755)
+  const p = await codexPromptFor({ profile: 'code', file: join(repo, 'a.js'), codexMode: 'repo', contextBlock: "it's `x`", codexCallPath: join(__dirname, '..', 'bin', 'codex-call'), codexMaxTime: 60, codexInstructions: '-審', checkpoint: false })
+  const env = { HOME: home, PATH: `${bin}:${process.env.PATH}` }
+  const start = `cd ${"'" + repo.replace(/'/g, "'\\''") + "'"} && ${firstBash(p)}`
+  for (const shell of ['bash', 'sh']) {
+    const s = runIn(shell, start, env)
+    assert.match(s.out, /^[0-9a-f]{32}\n$/, s.err)
+    const id = s.out.trim()
+    const poll = fenced(p, '--poll "$pai_id"')
+    let r
+    for (let n = 1; n < 5 && (!r || r.out === 'RUNNING\n'); n++) r = pollWith(shell, poll, n, id, env)
+    const own = join(home, '.cache', 'pai-codex-repo', 'runs', `${id}.out.md`)
+    assert.equal(r.out, `DONE ${own}\n`, r.err)
+    assert.match(r.err, /^PAI-CODEX-REPO: codex=0\.180\.0 commit=none branch=none changed=unknown diff=none moved=unknown\n$/)
+    assert.equal(readFileSync(own, 'utf8'), 'REVIEW-125\n')
+    runIn(shell, fenced(p, 'rm -f -- ').replace("'<id>'", `'${id}'`), env)
+    assert.ok(!existsSync(own))
+  }
+  chmodSync(stub, 0o644)
+  const none = runIn('sh', start, env)
+  assert.equal(none.code, 1)
+  assert.equal(none.out, '')
+  assert.match(none.err, /the Codex CLI \(codex\) is not on PATH/)
+  rmSync(dirname(home), { recursive: true, force: true })
+})
+
 // ── runner ── 新案請加在這條線之上；迴圈之後註冊的 test() 不會執行。
 let pass = 0
 let fail = 0
