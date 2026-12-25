@@ -950,7 +950,8 @@ class ValidateTest(unittest.TestCase):
         self.bump_main()
         self.fx.commit("bump 主 plugin")
         out = self.assertGreen(("--base", base, "--event", "push"), msg="改層 ① 且已 bump")
-        self.assertIn("主 plugin 已 bump：2.24.0 → 2.99.0", out)
+        now = json.loads((REPO / self.MAIN_PJ).read_text(encoding="utf-8"))["version"]   # 寫死版本號的話，主 plugin 每發一版這條就紅
+        self.assertIn(f"主 plugin 已 bump：{now} → 2.99.0", out)
 
     def test_builtin_gate_compares_canonical_text_not_python_values(self):
         """#42 verify R2：判定先前比 json.loads 後的 Python 值，而 Python 的 `False == 0`——`codexDefault: false` → `0`

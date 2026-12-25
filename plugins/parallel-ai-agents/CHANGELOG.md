@@ -1047,6 +1047,7 @@ R12 的 12 列全部確認修好（三個 lens 各自用探針／fixture 重現�
     - (8) 封閉清單的治理規則補上 `075ebbc`（R69 的對象）與 `6048228`（R71 的對象）的條目，同樣寫「暫不另列，待使用者確認」：兩棵樹的 payload 與四個注入設定函式和現在的樹相同（去掉 docstring 比 AST）。**列不列仍由使用者決定**，清單沒有動。
     - (9) `GIT_TRACE*`：**不清**，在 `git_env()` 的 docstring 寫明只清「決定作用在哪個 repo」與「連網」兩類；那是呼叫者自己要求的追蹤輸出。
     - (10) `_ev` 的預算計的是字元不是位元組：文字更正，上限不變。
+  - **合併帶出來的**：#42 的核心測試寫死主 plugin 的版本（2.24.0），而 `main` 已經是 2.26.0，合併之後就紅；改成讀 repo 現在的版本。
   - **合併後要重量的範圍**：動到 `oracle.py`、`oracle_history.py`、`oracle_selfcheck.py`、`mutation_check.py`、`test_validate.py`，`lint` 以外的守備單位的鍵都失效；`mutation-cache.json` 沒有動，也沒有重新產生。這一輪只跑了新增與改錨點的靶。
 - **verify R69 → R70**（R69 判 FAIL：0 HIGH、2 個 blocking MEDIUM、約 25 條 LOW；報告 https://github.com/PsychQuant/parallel-ai-agents/pull/34#issuecomment-6762842226 。四個豁免類之外沒有新的繞過，停損不觸發；兩個 blocking 都在神諭的自我檢查這一層。閘門〔lint、`.github/`、`neutralise.py`、`validate.py`、`run.sh`〕這一輪沒有動；`oracle.py` 只動 docstring，去掉 docstring 的 AST 與 `075ebbc` 相同）。
   - **第 1 列：重抽這條權威路徑仍能安靜跳過**（Codex、logic、security、DA；R67 第 1 列的同一類）。R68 在 `rev-parse` 成功之後把 `cat-file -e` 的任何非零碼都當成「沒有這個 commit」（被訊號終止、129 也算），九棵都如此就印「淺層 clone」跳過；也沒有確認 git 找到的是哪個 repo——九棵樹都在的工作樹，環境裡只多一個 `GIT_DIR` 指到別處，就從 `(True, [])` 變成跳過（2026-11-10 重現）。`rev-parse` 丟例外那一支沒有案，真的重抽怎麼接到 `main()` 也沒有網（把 `return True` 改成 `return False`、repo 根目錄的層數寫錯、整個呼叫換成永遠跳過，`--selftest-matcher` 都 rc=0）。改法：
