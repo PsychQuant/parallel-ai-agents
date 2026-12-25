@@ -198,6 +198,41 @@ PY
 0 ABORTED" ]
 }
 
+# run 目錄裡的檔被換成 FIFO：開檔讀取會等一個永遠不來的寫入者（macOS 沒有 `timeout`，用 perl 的 alarm）
+within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
+
+@test "a FIFO as meta.json of a stale run does not hang the GC of a later --detach" {
+  detach --_selftest-sleep 0; old="$id"
+  wait_status "$BASE/$old"
+  rm "$BASE/$old/meta.json"; mkfifo "$BASE/$old/meta.json"; touch -t 202001010000 "$BASE/$old"
+  within 30 "$BIN" --detach --model m --effort e --_selftest-sleep 0 "p"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BASE/$old" ]
+  grep -F "gc: run $old finished but was never reported" <<<"$stderr" | grep -qF 'model=unknown effort=unknown usage unknown'
+}
+
+@test "a FIFO as meta.json or status does not hang --poll or --abort" {
+  detach --_selftest-sleep 0; a="$id"
+  detach --_selftest-sleep 0; b="$id"
+  wait_status "$BASE/$a"; wait_status "$BASE/$b"
+  rm "$BASE/$a/status"; mkfifo "$BASE/$a/status"
+  rm "$BASE/$b/meta.json"; mkfifo "$BASE/$b/meta.json"
+  within 30 "$BIN" --poll "$a"
+  [ "$status" -eq 2 ]; [ "$output" = "FAILED status missing" ]
+  within 30 "$BIN" --abort "$b"
+  [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+}
+
+@test "--abort of a run whose claim file cannot be trusted does not promise that the GC will remove it" {
+  detach --_selftest-sleep 60
+  rm "$BASE/$id/claim"; mkdir "$BASE/$id/claim"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *"the worker was terminated"*"Remove it with \`--force-reap $id\` or by hand"* ]]
+  run --separate-stderr "$BIN" --force-reap "$id"
+  [ "$status" -eq 0 ]; [ "$output" = "REAPED" ]
+}
+
 # ── 串流失敗時已知的用量 ───────────────────────────────────────────────────────
 
 sse() { local f="$1" e; shift; : >"$f"; for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done; }

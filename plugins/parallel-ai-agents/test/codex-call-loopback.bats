@@ -291,5 +291,8 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   [ "$status" -eq 1 ]
   run --separate-stderr "$BIN" --output "$T/o" --model m --effort e --_selftest-refresh "hi"
   [ "$status" -eq 4 ]
+  run --separate-stderr call --_selftest-fail "hi"      # 沒有 --_selftest-sleep 時它以前被忽略，請求照送
+  [ "$status" -eq 4 ]
+  [ "$stderr" = "error: --_selftest-fail requires --_selftest-sleep" ]
   [ "$(requests)" -eq 0 ]
 }
