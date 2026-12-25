@@ -1129,6 +1129,36 @@ test('#137 × #113 清理命令不改檔案的權限：與別處共用 inode 的
   }
 })
 
+test('#137 PATH 含空元素或相對項目時照樣解得了鎖：GNU find 會因此整條拒絕 -execdir，busybox find 沒有 -execdir', async () => {
+  const tmp = scratchTmp()
+  try {
+    const r = await promptsFor({ ...BASE })
+    const { setup, remove } = scratchCmds(r.seen.get('review:security'))
+    const sweep = sweepOf(r.seen.get('scratch-cleanup'))
+    // 不認得 -execdir 的 find，放在 PATH 最前面
+    const old = join(tmp, 'old-find')
+    mkdirSync(old)
+    writeFileSync(join(old, 'find'), '#!/bin/sh\nfor a in "$@"; do [ "$a" = -execdir ] && { echo "find: unrecognized: -execdir" >&2; exit 1; }; done\nPATH=${PATH#*:} exec find "$@"\n')
+    chmodSync(join(old, 'find'), 0o755)
+    const shallow = (d) => { mkdirSync(join(d, 'locked')); writeFileSync(join(d, 'locked', 'f'), 'x'); chmodSync(join(d, 'locked'), 0) }
+    for (const [name, PATH] of [['結尾是空元素', process.env.PATH + ':'], ['含 .', process.env.PATH + ':.'], ['含 node_modules/.bin', 'node_modules/.bin:' + process.env.PATH], ['find 沒有 -execdir', old + ':' + process.env.PATH]]) {
+      const env = { env: { TMPDIR: tmp, PATH } }
+      const seatDir = () => sh(setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+      for (const [what, plant] of [['一層的 000 目錄', shallow], ['超過 PATH_MAX 的樹', buildLongTree]]) {
+        plant(seatDir())
+        assert.deepEqual(readdirSync(seatDir()), [], `${name}：重跑建立命令沒有清空${what}`)
+        plant(seatDir())
+        assert.match(sh(remove, tmp, env).out, /^PAI_SCRATCH REMOVED$/m, `${name}：席次的刪除命令刪不掉${what}`)
+        plant(seatDir())
+        assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH CLEAN$/m, `${name}：結尾的清理刪不掉${what}`)
+      }
+    }
+  } finally {
+    spawnSync('chmod', ['-R', 'u+rwx', tmp])
+    rmTree(tmp)
+  }
+})
+
 test('#137 base 不是自己的真目錄（symlink）時：建立命令回 UNAVAILABLE，刪除與 cleanup 都不穿過它刪東西', async () => {
   const tmp = scratchTmp()
   try {
