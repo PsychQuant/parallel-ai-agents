@@ -2746,6 +2746,8 @@ test('#27 T1 codexPrompt 的失敗配方：每一支都帶 (exit code N)、引�
     '`the artifact could not be assembled, so codex-call was not started (exit code N)`']) {
     assert.ok(p.includes(branch), `失敗配方缺少這一支（或沒帶 exit code）：${branch}`)
   }
+  // step 1 對「artifact 沒組成」另給一種第 1 行；step 3 的列舉不能把每一種非零退出都說成 --detach failed
+  assert.ok(p.includes('The result is one of: `--detach failed (exit code N)`, or the "could not be assembled" line of step 1, when step 1 exited non-zero;'), 'step 3 的列舉與 step 1 對不起來')
   // #9：FAILED 的原因可能跨行；--poll 以 exit 1 結束（無終態）時不要重試
   assert.ok(/can span several lines/.test(p), '沒有說明 FAILED 的原因可能跨多行（要全部照抄）')
   assert.ok(/none of these is worth retrying: do NOT poll again/.test(p), '--poll 無終態（exit 1）時沒有交代不要重試')
