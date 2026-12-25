@@ -367,7 +367,8 @@ func httpErrorMessage(status: Int, body: String, auth: String, secret: String? =
 
 // The line printed at the end of a call. The four numbers come from the terminal event's
 // `response.usage`; with --auth api-key they are what the call is billed on. A terminal event without
-// usage, or no terminal event at all, gives `usage unknown` — never zeros.
+// usage, or no terminal event at all, gives `usage unknown` — never zeros. Cache writes are a fifth
+// number at the end, only when the response reports them: an absent field is not a zero.
 func usageSummary(_ usage: [String: Any]?) -> String {
     guard let u = usage,
           let input = (u["input_tokens"] as? NSNumber)?.intValue,
@@ -375,7 +376,9 @@ func usageSummary(_ usage: [String: Any]?) -> String {
     else { return "usage unknown" }
     let cached = ((u["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? NSNumber)?.intValue ?? 0
     let reasoning = ((u["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? NSNumber)?.intValue ?? 0
+    let written = ((u["input_tokens_details"] as? [String: Any])?["cache_write_tokens"] as? NSNumber)?.intValue
     return "usage input=\(input) cached_input=\(cached) output=\(output) reasoning=\(reasoning)"
+        + (written.map { " cache_write=\($0)" } ?? "")
 }
 
 // MARK: - Service tier: requested and served (#111)
@@ -1444,11 +1447,13 @@ func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     return clampToBudget(stripUnsafeScalars(joined), maxBytes: maxBytes, maxLines: maxLines)
 }
 
-/// #112: the worker's own `usage …` line, for --poll to repeat when it reports DONE and for spentLine
-/// (#52). Only a line of exactly the shape usageSummary() prints is repeated — worker.log also carries
-/// backend text, and nothing else from it belongs on a successful poll's stderr. Backend and model text
-/// starts at the `worker finished:` line (a failure's message, possibly several lines), so the search
-/// stops there: a usage line quoted in a failure message is not the worker's.
+/// #112: the worker's own `usage …` line, repeated by --poll when it reports DONE, by --force-reap before
+/// it deletes the run, and inside spentLine (#52) for every other end. nil when the worker was stopped
+/// before the reply's last event. Only a line of exactly the shape usageSummary() prints is repeated —
+/// worker.log also carries backend text, and nothing else from it belongs on their stderr. Backend and
+/// model text starts at the `worker finished:` line (a failure's message, possibly several lines), so the
+/// search stops there: a usage line quoted in a failure message is not the worker's. The shape is all that
+/// is checked: whoever can write the run directory can put a line of that shape there (contract §6 (5)).
 func usageLineFromWorkerLog(_ dir: String) -> String? {
     let tail = tailOfFile(dir + "/worker.log", maxLines: 12, maxBytes: 1200)
     let prefix = "[codex-call] "
@@ -1457,7 +1462,7 @@ func usageLineFromWorkerLog(_ dir: String) -> String? {
         let rest = String(line.dropFirst(prefix.count))
         if rest.hasPrefix("worker finished: ") { break }
         if rest == "usage unknown" { return rest }
-        if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}$",
+        if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}( cache_write=[0-9]{1,12})?$",
                       options: .regularExpression) != nil { return rest }
     }
     return nil
@@ -1854,6 +1859,7 @@ func doForceReap(id: String) -> Never {
     let out = runsBase() + "/" + id + ".out.md"
     var st = stat()
     let haveOutput = lstat(out, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0
+    if let u = usageLineFromWorkerLog(dir) { log(u) }   // #112: nothing when the directory is gone
     // No claim, no `reported`: the documented bypass. A concurrent poll/abort gets `unknown run id`.
     // Round 11 R11-5: "always retrieves the output" must survive a failed cleanup — the token
     // carries the output path (contract §2 lists it; round 10 printed a third token it had not).
@@ -2228,10 +2234,11 @@ func parseArgs() -> Args {
                   Any other status: the request may have been sent, or an argument was refused
                   (exit 1, before sending). Messages can quote the backend; the status cannot.
             Every finished call ends with a `usage input=… cached_input=… output=… reasoning=…`
-            line on stderr (`usage unknown` when the reply carried no usage). With --service-tier,
-            a `service_tier requested=… served=…` line follows: served is what the reply says it was
-            served with (`unknown` when it does not say); the line starts with `warning:` when that
-            is not the requested tier. The exit code does not change.
+            line on stderr, plus ` cache_write=…` when the reply reports cache writes (`usage unknown`
+            when the reply carried no usage). With --service-tier, a `service_tier requested=… served=…`
+            line follows: served is what the reply says it was served with (`unknown` when it does not
+            say); the line starts with `warning:` when that is not the requested tier. The exit code
+            does not change.
             """)
             exit(0)
         case "--":

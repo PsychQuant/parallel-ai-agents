@@ -22,10 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **key 不落地**：不在 argv、`meta.json`（只記 `auth` 的值）、`prompt.txt`、`status`、`lock`、`worker.log`、stderr 與輸出檔。`--auth` 的值不合法、寫成 `--auth=<值>`、或帶了 `--auth` 又多出一個位置引數時，訊息都不重印那個值；不認得的 `--x=<值>` 只印 `=` 之前的部分。
   - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕；回應本體（含 `error.code`、`error.type` 兩欄）與 200 串流裡的錯誤事件若含 key 的原文會被移除。`codex-call` 自己不重試。
   - `--detach` 支援 `--auth`；`meta.json` 的 `auth` 不是已知的值時 worker 以失敗結束，不改走另一條路。
-  - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`、§7 三個新的測試鉤子、§9 五項新增的已知限制。
+  - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`（兩個方向）與 `worker.log`、§7 三個新的測試鉤子、§9 五項新增的已知限制。
   - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。
-  - 測試：`test/codex-call-auth.bats`，46 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。「不讀 `auth.json`」由其中一則證明：選憑證收在一個函式裡，`--_selftest-request` 跑的是同一個函式、只把讀檔換成替身，並在 `reads_auth_json` 回報一般呼叫會不會讀。
-- **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時重印到 stderr（stdout 仍只有 `DONE <path>`）。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（run 目錄在回報後就刪除），改成由 `--poll` 重印。
+  - 測試：`test/codex-call-auth.bats`，51 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。「不讀 `auth.json`」由其中一則證明：選憑證收在一個函式裡，`--_selftest-request` 跑的是同一個函式、只把讀檔換成替身，並在 `reads_auth_json` 回報一般呼叫會不會讀。
+- **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；回應有 `input_tokens_details.cache_write_tokens` 時行尾再加 ` cache_write=<n>`（維護者實測的一通，它幾乎等於全部輸入）；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時、`--force-reap` 清掉 run 目錄之前重印到 stderr（stdout 仍只有各自的 token）；沒有交付結果的 run 由花費行帶出（#52）。這一行只和 `worker.log` 一樣可信，契約 §6 第 (5) 項寫出改寫它的效果。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（run 目錄在回報後就刪除），改成由這些指令重印。
 - **`codex-call` 回報回應實際使用的 service tier（#111）**。帶 `--service-tier` 的呼叫在用量行之後多一行 `[codex-call] service_tier requested=<值> served=<值>`；`served` 取自結束事件的 `response.service_tier`，沒有這個欄位（或不是一個短的純文字代號）時是 `unknown`。與要求的不同時（`fast` 視為 `priority`）那一行以 `warning:` 開頭，exit code 不變。`--detach` 的 `meta.json` 除了要求的值，另記 `service_tier_served`，`--poll` 回報 `DONE` 時印同一行。不帶 `--service-tier` 時輸出不變。原本 `codex-call` 只送出要求的 tier，要求 `ultrafast` 而後端改用別的 tier 時，呼叫端只能從耗時猜。
   - **還沒有對真實後端核對**：ChatGPT 登入那條路的結束事件有沒有這個欄位未知；沒有的話永遠是 `served=unknown`（契約 §9）。
   - 測試：`test/codex-call-service-tier.bats`，12 個 case（`grep -c "^@test" test/codex-call-service-tier.bats`）。
