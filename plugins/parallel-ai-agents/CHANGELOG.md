@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時視為從頭開始，輪詢中則 `--abort` 後回報未完成。
   - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
   - `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"），Swift 的行為沒有變；檔案的位元組因此不同，以雜湊 vendoring 這個檔的下游會看到差異。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）。
+- **五個 ensemble skill 改以名字呼叫 engine，不再傳會被拒的 `scriptPath`（#154）**。`ensemble-code-review`、`ensemble-lecture-review`、`ensemble-academic-review`、`ensemble-compose`、`ensemble-eval` 原本把 plugin 目錄裡的 `workflows/ensemble-workflow.js` 當 `scriptPath` 傳，但 Workflow 只收它自己回傳過的路徑，或 session 本來就讀得到的檔（例如工作目錄裡的），所以在預設權限下被拒。現在和 `ensemble-minutes-review` 一樣傳 `name: "parallel-ai-agents:pai-ensemble"`：Claude Code 會把 plugin 的 `workflows/` 以 plugin 名稱註冊成具名 workflow，不需要讀檔權限，也不必在使用者的工作目錄放一份副本。
+- **六個 skill 拿到 Run ID 之後立刻核對載入的 script**：專案可以在 `.claude/workflows/` 用同一個名字放自己的 script，以全名呼叫時跑的是它。現在以 `cmp` 比對回傳的 `Script file` 與 plugin 裡的 engine，不同或讀不到就停掉那個 run、不採用結果並告訴使用者；沒有回傳 `Script file` 時，在 verdict 旁邊寫明沒有核對。
+- **開新的 run 被拒時，視為 workflow backend 不可用，不再停住**：code、lecture、academic、compose 改走 legacy 流程，並在報告裡寫出錯誤訊息；`ensemble-eval` 沒有 legacy 流程，停下來、不評分。被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒都不算不可用。各種情形的處置，以及沒有 `TeamCreate` 時怎麼派，寫在新的 `references/engine-dispatch.md`。
+- engine 對 `unknown ensemble profile` 與 `no active lenses after composition` 的說明改成「改好參數、開新的 run」，不再叫呼叫端改走 legacy：這兩種都是參數寫錯。
+- `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫，並補上別的 plugin 怎麼載入 engine。新增 `test/skill-dispatch.bats`。
 
 ### Changed
 
