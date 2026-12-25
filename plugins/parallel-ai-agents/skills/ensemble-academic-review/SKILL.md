@@ -690,7 +690,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > shell 的特殊字元都是八進位跳脫，由那條命令寫進交給 codex-call 的暫存檔（`file` 則是送進 `pai-codex-bundle`，#108）；
 > artifact 的內容仍然不進任何命令。
 >
-> **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
+> **為什麼不用 `codex exec`**：stdin 是沒有關的 pipe 時，它會等到 EOF 才開始，給了 prompt 引數也一樣（CLI 0.138.0 與 0.180.0 都重現過），agent 的 Bash 呼叫可能正好給它這種 stdin，然後就等到外層的 timeout。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
 >
 > **論文審閱用 max-time 900s**（15 分鐘），因為輸入長、reasoning 比 code review 重。Fast mode：傳 `--service-tier fast`，wrapper 內部翻譯成 `priority`（backend 拒絕字面 "fast"，但接受 codex CLI 內部翻譯後的 `priority`）。
 >

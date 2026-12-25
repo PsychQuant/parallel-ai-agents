@@ -69,13 +69,14 @@ printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 model 與 effort 照 codex-pro 的設定，呼叫卻是本 plugin 自己的 `bin/codex-call` 發出去的。有派 codex 席次的報告，在 lens 來源那一行（[`lens-layers.md`](lens-layers.md) §4）之後印一行，讓使用者不必讀原始碼就看得出來：
 
 ```
-Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <stats.codexServiceTier>，由本 plugin 的 <stats.codexVia> 呼叫（model 與 effort 照 codex-pro 的設定）
+Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <stats.codexServiceTier>，由本 plugin 的 <stats.codexVia> 呼叫（model 與 effort 照 codex-pro 的設定）；<只看得到送去的內容｜自己讀 repo>
 ```
 
-- 四個值都照抄 Workflow 回傳的 `stats`，不要自己填模型名。它們是交給 codex-call 的值，不是後端回報的。
+- 四個值都照抄 Workflow 回傳的 `stats`，不要自己填模型名。它們是交給 `stats.codexVia` 那支程式的值，不是後端回報的。
+- 最後一段看 `stats.codexMode`（#125）：`prompt` 寫「只看得到送去的內容」，`repo` 寫「自己讀 repo」（讀了哪個 commit 在 INFO `codex: read the repository itself`）。
 - 四個值是 `null`（沒開 codex，或沒有派任何席次就結束）時不印這一行。
 - codex 席次沒有完成（findings 有 `cross-model pass incomplete`、`cross-model pass skipped` 或 `cross-model agent did not complete`）時照印，行尾加「；這一席沒有完成」。
-- Backend B 沒有 `stats`：填實際傳給 codex-call 的 `--model`、`--effort`、`--service-tier`。
+- Backend B 沒有 `stats`：填實際傳給 codex-call 的 `--model`、`--effort`、`--service-tier`，最後一段寫「只看得到送去的內容」。
 
 ## 解析失敗時
 

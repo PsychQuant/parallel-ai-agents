@@ -19,6 +19,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 |------|------|
 | `pai-build-diff.bats` | `../bin/pai-build-diff`（ensemble-code-review 的 diff 模式建構器）|
 | `pai-codex-bundle.bats` | `../bin/pai-codex-bundle` ＋ `../bin/pai-codex-bundle-dir`（Codex leg 的 artifact 組裝器：檔案直通 `--prompt-file`、目錄組成有上限的 bundle；#45）|
+| `pai-codex-repo.bats` | `../bin/pai-codex-repo`（`codexMode: "repo"` 時有界地跑一次 `codex exec`；#125）。`codex` 是替身，驗的是參數、環境、時限、結局與拒絕條件；讀取限制在真的 CLI 上有沒有效不在這裡測，見 `../references/codex-repo-mode.md` |
 | `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，六個 ensemble skill 的底層）|
 | `skill-dispatch.bats` | `../skills/ensemble-*/SKILL.md` 與 `../references/engine-dispatch.md` 怎麼呼叫 engine（#154）：六個都以 `name: "<plugin 名稱>:<meta.name>"` 呼叫、不傳 `scriptPath`、啟動後核對 script、指到處置表；處置表每一列的情形與做法；backend 不可用時有 legacy 流程的四個改走 legacy、eval 不評分。只檢查文字，不啟動 Claude Code |
 | `pai-artifact-fingerprint.test.mjs` | `../bin/pai-artifact-fingerprint`（審閱對象的內容指紋）：在拋棄式 repo 上真的執行，斷言哪些變動讓指紋改變、哪些不會，失敗時 stdout 空且 exit 非零，以及不執行被審 repo 設定的程式 |
@@ -33,10 +34,8 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `codex-profile.bats` | repo root `.codex-pro/profile.yaml`（#48 專案層 codex-pro profile pin）—— 從 `references/codex-governance.md` 抽出解析命令實際執行，鎖住解析後字面、重複 key、git 追蹤；fixture 三層優先序（不依賴 codex-pro cache）；形狀驗證拒絕注入。與 governance 文件是連動點（codex-pro#18 / #19）|
 | `plugin-manifest.bats` | `../.claude-plugin/plugin.json` 與 repo 根目錄 `marketplace.json` 的 description（#86）：不含版本號（兩段與三段都算）、兩處相同、最多 400 字元；`version` 兩處相同（版本紀錄只放 CHANGELOG）|
 | `codex-call-image.bats` | `../bin/codex-call` 的圖片輸入（`--image`；#87）—— **macOS-only**（另需 `sips` 產生測試圖）。每一則都帶 `--_selftest-payload` 或在送出前就被拒絕：HOME 不隔離憑證，沒帶鉤子又通過驗證的呼叫會真的發 HTTPS |
-| `codex-governance.bats` | `../references/codex-governance.md` 的解析命令（#49）：從文件抽出來真的執行——codex-pro 缺席、或哪一層都沒給 model／effort 時非零結束並說怎麼辦；另查會開 Codex 的 skill 都傳兩個值、都寫明解析失敗就停，而且不寫模型的世代名稱 |
 | `codex-call-required.bats` | `../bin/codex-call` 的 `--model` 與 `--effort` 必填（#49）：少給、空值都在送出或建立 run 之前拒收（同步 exit 4，`--detach` exit 1）；worker 不替缺值的 run 補值 —— **macOS-only**。每一則都帶 selftest 鉤子 |
 | `codex-governance.bats` | `../references/codex-governance.md` 的解析命令（#49）：從文件抽出來真的執行——codex-pro 缺席、或哪一層都沒給 model／effort 時非零結束並說怎麼辦，值含非法字元時點名哪個檔的哪一行；另查會開 Codex 的 skill 都傳兩個值、都寫明解析失敗就停，而且不寫模型的世代名稱 |
-| `codex-call-required.bats` | `../bin/codex-call` 的 `--model` 與 `--effort` 必填（#49）：少給、空值、`--detach` 都在建立 run 之前 exit 1；worker 不替缺值的 run 補值 —— **macOS-only**。每一則都帶 selftest 鉤子 |
 | `codex-call-args.bats` | `../bin/codex-call` 的參數解析（#80）：不認得的旗標要報錯、不得當成 PROMPT；`--` 結束旗標；PROMPT 只能給一次 —— **macOS-only**。每一則都帶 `--_selftest-payload`（背景模式那則帶 `--_selftest-sleep`），解析錯放行時也不會發 HTTPS |
 | `codex-call-json-schema.bats` | `../bin/codex-call` 的結構化輸出（`--json-schema`；#92）—— **macOS-only**。請求端用 `--_selftest-payload`、回覆端用 `--_selftest-stream`（把 SSE 事件檔餵進與真實串流相同的收尾邏輯）、背景模式用 `--_selftest-sleep`；每一則都帶鉤子或在送出前就被拒絕，不會發 HTTPS |
 | `codex-call-stream-framing.bats` | `../bin/codex-call` 的 SSE 分幀（#28）：切在 UTF-8 字中間、切在事件中間、最後一個事件沒有結尾空行、壞位元組，以及已有錯誤時不處理殘留事件 —— **macOS-only**。每一則都帶 `--_selftest-stream`，用 `--_selftest-cuts` 依位元組位移切段重播（`all` 在同一個程序內窮舉每個切點）、用 `--_selftest-end timeout` 以逾時結束重播，另有一則把每個位元組都切開的逐位元組重播，不會發 HTTPS |
@@ -131,7 +130,7 @@ brew install bats-core shellcheck
 
 # 或分開
 shellcheck bin/pai-build-diff bin/pai-codex-bundle
-python3 -m py_compile bin/pai-codex-bundle-dir
+python3 -m py_compile bin/pai-codex-bundle-dir bin/pai-codex-repo
 bats test/
 ```
 
