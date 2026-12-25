@@ -120,8 +120,14 @@ make_caller_repo() {
   local f bad=""
   for f in "${BATS_TEST_DIRNAME}"/*.bats; do
     grep -q 'git init' "$f" || continue
-    # setup() 裡、第一個 git 命令之前
-    awk '/^setup\(\) *\{/ {s=1} s && /git rev-parse --local-env-vars/ {ok=1; exit} s && /^\}/ {exit} END {exit !ok}' "$f" || bad="$bad ${f##*/}"
+    # setup() 裡、第一個 git 命令之前；註解裡提到它不算
+    awk '/^[[:space:]]*#/ {next} /^setup\(\) *\{/ {s=1} s && /for v in \$\(git rev-parse --local-env-vars\)/ {ok=1; exit}
+         s && /(^|[^[:alnum:]_-])git / {exit} s && /^\}/ {exit} END {exit !ok}' "$f" || bad="$bad ${f##*/}"
+  done
+  for f in "${BATS_TEST_DIRNAME}"/*.test.mjs; do
+    grep -q "'init'" "$f" || continue
+    # 在第一次呼叫 git init 之前
+    awk '/^[[:space:]]*\/\// {next} /--local-env-vars/ && /delete process\.env/ {ok=1; exit} /\047init\047/ {exit} END {exit !ok}' "$f" || bad="$bad ${f##*/}"
   done
   [ -z "$bad" ] || { echo "缺少 git rev-parse --local-env-vars 的 unset：$bad"; false; }
 }

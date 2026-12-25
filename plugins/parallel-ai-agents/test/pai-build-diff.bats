@@ -303,6 +303,38 @@ assert_index_hook_not_run() {
   [ ! -e "$MARKER" ]
 }
 
+# 上一案靠 GIT_NO_LAZY_FETCH（git 2.45，與部分舊版的安全性更新才有）。不認得它的 git 照樣會去抓，而 repo 自己寫的
+# protocol.file.allow=always 蓋得過 -c protocol.allow=never：這時要靠 GIT_ALLOW_PROTOCOL（#45）。
+# 替身在 diff 之前照 lazy fetch 的做法跑一次 `git fetch origin`，環境變數與 -c 都沿用。
+@test "不認得 GIT_NO_LAZY_FETCH 的 git：lazy fetch 不執行 repo 設定的 uploadpack（protocol.file.allow=always 也一樣）" {
+  hostile_hook; dirty
+  git -C "$REPO" config remote.origin.url "${BATS_TEST_TMPDIR}/nowhere"
+  git -C "$REPO" config remote.origin.uploadpack "$HOOK"
+  git -C "$REPO" config protocol.file.allow always
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  cat > "$STUB/git" <<'PY'
+#!/usr/bin/env python3
+import os, subprocess, sys
+a, real = sys.argv[1:], os.environ['REAL_GIT']
+if 'diff' in a:
+    subprocess.run([real] + a[:a.index('diff')] + ['fetch', 'origin'], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os.execv(real, [real] + a)
+PY
+  chmod +x "$STUB/git"
+  export REAL_GIT; REAL_GIT="$(command -v git)"
+  # 正向對照：只有 -c protocol.allow=never 時，uploadpack 真的會被執行
+  "$STUB/git" -C "$REPO" -c protocol.allow=never diff HEAD >/dev/null 2>&1 </dev/null
+  [ -e "$MARKER" ]
+  rm -f "$MARKER"
+  for mode in "--diff" "--commits 1"; do
+    # shellcheck disable=SC2086  # mode 帶參數，要分詞
+    PATH="$STUB:$PATH" run "$BIN" -C "$REPO" $mode
+    [ "$status" -eq 0 ]
+    [ ! -e "$MARKER" ]
+  done
+}
+
 # ── 用法 / 未知 mode ────────────────────────────────────────
 
 @test "未知 mode --bogus → exit 1 且印『未知 MODE』（多位元組 regression）" {

@@ -11,6 +11,9 @@ import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+// #121: run from a hook or `git rebase --exec`, git's own variables point at the CALLER's repository, and the
+// `git init` / `config` / `commit` below would write into it
+for (const v of spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) delete process.env[v]
 const ROOT = join(__dirname, '..')
 const TOOL = join(ROOT, 'bin', 'pai-artifact-fingerprint')
 const HEX = /^[0-9a-f]{64}\n$/
@@ -39,11 +42,8 @@ const refuses = (args, opts = {}) => {
   assert.notEqual(r.stderr, '', `失敗時要說原因：${JSON.stringify(args)}`)
   return r
 }
-// 測試自己跑 git 時拿掉呼叫者的 repo-local 變數（GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 等，清單由 git 給），否則會寫進呼叫者的 repo（#33 verify R71）。
-const REPO_VARS = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean)
 const git = (cwd, ...args) => {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !REPO_VARS.includes(k)))
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env })
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`)
   return r.stdout
 }
@@ -180,6 +180,7 @@ test('失敗一律是 stdout 空、exit 非零、stderr 說原因，不輸出常
   const fifo = join(d, 'fifo'); assert.equal(spawnSync('mkfifo', [fifo]).status, 0)
   const missing = join(d, 'no-such-path')
   const dangling = join(d, 'dangling'); symlinkSync(join(d, 'gone'), dangling)
+  const loop = join(d, 'loop'); symlinkSync('loop', loop) // stat 回 ELOOP：不是「不存在」
   const cases = [
     [2, []],
     [2, ['--exclude']],
@@ -200,6 +201,8 @@ test('失敗一律是 stdout 空、exit 非零、stderr 說原因，不輸出常
     [3, [good, '']],
     [3, [fifo, missing]], // 先檢查完所有 INPUT 才雜湊：前面有無法雜湊的，不存在的仍回 3
     [3, [emptyDir, missing]],
+    [1, [loop]],
+    [3, [loop, missing]], // 前面的連 stat 都失敗，也不蓋過不存在的
   ]
   for (const [code, args] of cases) {
     const r = refuses(args)
@@ -446,29 +449,6 @@ test('不可信的目錄：工作目錄與被審目錄裡的 hashlib.py 不會�
     assert.equal(run([d], { env: { ...process.env, ...env } }).stdout.trim(), h, `環境 ${Object.keys(env)} 改變了指紋`)
   }
   for (const x of [d, other]) rmSync(x, { recursive: true, force: true })
-})
-
-// linked worktree 的 hook 與 rebase --exec 會匯出這些變數；沒拿掉的話，上面 git() 的 init／config／commit 都落在呼叫者的 repo 上（#33 verify R71）。
-test('呼叫者環境的 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 指向另一個 repo：那個 repo 一個位元組都不變', () => {
-  const caller = repo()
-  const snapshot = (root, rel = '') => readdirSync(join(root, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap(e => {
-    const p = join(rel, e.name)
-    return e.isDirectory() ? [[p, 'dir'], ...snapshot(root, p)] : [[p, readFileSync(join(root, p)).toString('hex')]]
-  })
-  const before = snapshot(caller)
-  const vars = { GIT_DIR: join(caller, '.git'), GIT_WORK_TREE: caller, GIT_INDEX_FILE: join(caller, '.git', 'index') }
-  const keep = Object.fromEntries(Object.keys(vars).map(k => [k, process.env[k]]))
-  let d
-  try {
-    Object.assign(process.env, vars)
-    d = repo()
-    assert.equal(git(d, 'rev-list', '--count', 'HEAD').trim(), '1')
-  } finally {
-    for (const [k, v] of Object.entries(keep)) v === undefined ? delete process.env[k] : (process.env[k] = v)
-  }
-  assert.ok(existsSync(join(d, '.git', 'HEAD')), '暫存 repo 沒有建在指定的目錄')
-  assert.deepEqual(snapshot(caller), before)
-  for (const x of [d, caller]) rmSync(x, { recursive: true, force: true })
 })
 
 test('路徑含空白、引號、換行、開頭的減號都能用；上層被換成 symlink 不會跟著走出目錄', () => {

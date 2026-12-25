@@ -1065,6 +1065,366 @@ PY
 
 # ── --context-stdin：context 與 artifact 併成一份 --prompt-file（#108＋#45）────────────
 
+# ── #45 verify round 4 ────────────────────────────────────────
+# 「round4 #<n>」= 第四輪 verify 報告的第 n 條。
+
+# 被審的 repo 是 partial clone，.gitignore 是 skip-worktree 而且 blob 不在：git 為了讀它會自己跑
+# `git fetch origin`，而 fetch 會執行 remote.origin.uploadpack。$MARK 出現就是那個命令跑了。
+lazy_fetch_repo() {
+  MARK="${BATS_TEST_TMPDIR}/uploadpack-ran"
+  git init -q "$D"
+  printf 'n.local\n' > "$D/.gitignore"
+  git -C "$D" add -A; gcommit "$D"
+  local blob; blob="$(git -C "$D" rev-parse HEAD:.gitignore)"
+  git -C "$D" update-index --skip-worktree .gitignore
+  rm -f "$D/.gitignore" "$D/.git/objects/${blob:0:2}/${blob:2}"
+  git -C "$D" config core.repositoryformatversion 1
+  git -C "$D" config extensions.partialClone origin
+  git -C "$D" config remote.origin.promisor true
+  git -C "$D" config remote.origin.url "${BATS_TEST_TMPDIR}/nowhere"
+  git -C "$D" config remote.origin.uploadpack "touch '$MARK'; false"
+  git -C "$D" config protocol.file.allow always      # repo 自己的設定，蓋得過 -c protocol.allow=never
+}
+
+@test "round4 #1 git 的 lazy fetch 不執行目標 repo 設定的 uploadpack" {
+  lazy_fetch_repo
+  # 前提：同一條命令不加防護時真的會執行。Claude Code 的 git 包裝自己就會擋下，那裡只能 skip；CI 上不准 skip。
+  git -C "$D" ls-files -o --exclude-standard >/dev/null 2>&1 </dev/null || true
+  if [ ! -e "$MARK" ]; then
+    [ -z "${CI:-}" ] || { echo "premise did not fire"; return 1; }
+    skip "這個環境的 git 不會在 ls-files 時執行 uploadpack"
+  fi
+  rm -f "$MARK"
+  run bundle "$D"
+  [ ! -e "$MARK" ]
+}
+
+@test "round4 #1 git 不認得 GIT_NO_LAZY_FETCH 時，GIT_ALLOW_PROTOCOL 仍擋住 fetch" {
+  lazy_fetch_repo
+  # 替身：ls-files -o 之前照 lazy fetch 的做法跑一次 `git fetch origin`，環境變數與 -c 都沿用（舊版 git 的行為）
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  cat > "$STUB/git" <<'PY'
+#!/usr/bin/env python3
+import os, subprocess, sys
+a, real = sys.argv[1:], os.environ['REAL_GIT']
+if '-o' in a:
+    with open(os.environ['STUB_LOG'], 'a') as log:
+        log.write('NO_LAZY_FETCH=%s\n' % os.environ.get('GIT_NO_LAZY_FETCH'))
+    subprocess.run([real] + a[:a.index('ls-files')] + ['fetch', 'origin'], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os.execv(real, [real] + a)
+PY
+  chmod +x "$STUB/git"
+  export REAL_GIT STUB_LOG="${BATS_TEST_TMPDIR}/stub.log"; REAL_GIT="$(command -v git)"
+  # 正向對照：替身在沒有防護的環境裡真的會執行 uploadpack
+  "$STUB/git" -C "$D" ls-files -o --exclude-standard >/dev/null 2>&1 </dev/null || true
+  [ -e "$MARK" ]
+  rm -f "$MARK" "$STUB_LOG"
+  PATH="$STUB:$PATH" run bundle "$D"
+  [ "$status" -eq 0 ]
+  [ ! -e "$MARK" ]
+  [ "$(sort -u "$STUB_LOG")" = "NO_LAZY_FETCH=1" ]
+}
+
+@test "round4 #2 樹裡的 bare repo 與分離的 gitdir 不進入（config 的 remote URL 可能帶 token）" {
+  add_gitdirs() {   # $1 = 目錄
+    git init -q --bare "$1/deep/mirror.git"
+    git -C "$1/deep/mirror.git" config remote.origin.url 'https://user:BARE_URL_TOKEN@example.invalid/x.git'
+    git init -q --separate-git-dir="$1/gitdata" "$1/work"
+    git -C "$1/work" config remote.origin.url 'https://user:SPLIT_URL_TOKEN@example.invalid/x.git'
+    printf 'WORKTREE_OF_SPLIT\n' > "$1/work/w.py"
+  }
+  # find 模式（外層不是 repo），再來是外層有 repo 但還沒 commit（git ls-files -o 模式）
+  add_gitdirs "$D"
+  for mode in 'find (not a git work tree' 'git ls-files -o'; do
+    run --separate-stderr bundle "$D"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"# file list: $mode"* ]]
+    [[ "$output" != *"_URL_TOKEN"* ]]
+    [[ "$output" != *"WORKTREE_OF_SPLIT"* ]]
+    [[ "$output" == *'-	"deep/mirror.git"	excluded: version-control metadata (not descended)'* ]]
+    [[ "$output" == *'-	"gitdata"	excluded: version-control metadata (not descended)'* ]]
+    [[ "$output" == *'-	"work"	excluded: nested git repository (not descended)'* ]]
+    [[ "$output" == *'print("b")'* ]]
+    git init -q "$D"
+  done
+  # 使用者設了 safe.bareRepository=explicit：git 對 bare repo 說「不是 repo」，仍然不送
+  git config --file "${BATS_TEST_TMPDIR}/user.cfg" safe.bareRepository explicit
+  rm -rf "$D/.git"
+  for root in "$D/deep/mirror.git" "$D/gitdata" "$D/gitdata/info"; do
+    GIT_CONFIG_GLOBAL="${BATS_TEST_TMPDIR}/user.cfg" run --separate-stderr bundle "$root" -- "$FAKE" --detach
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"ARG:"* ]]
+  done
+}
+
+# $1 檔裡的 pid 已經結束（2 秒內）。被殺掉而還沒被收走的 zombie 也算結束：容器的 init 不一定馬上收
+process_gone() {
+  local stat
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    stat="$(ps -o stat= -p "$(cat "$1")" || true)"
+    case "$stat" in ''|*Z*) return 0 ;; esac
+    sleep 0.2
+  done
+  return 1
+}
+
+@test "round4 #3 git 逾時連它啟動的程式一起殺；握著 stdout 的孫程序不會讓 bundler 等下去" {
+  git init -q "$D"
+  git -C "$D" add -A; gcommit "$D"
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  export REAL_GIT PIDFILE="${BATS_TEST_TMPDIR}/child.pid"; REAL_GIT="$(command -v git)"
+  # 替身：對 $SLOW_ON 指定的子命令，背景跑一個 sleep（繼承 stdout），自己等它。SETSID=1 時 sleep 在自己的 session
+  cat > "$STUB/git" <<'SH'
+#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "$SLOW_ON" ]; then
+    if [ "${OWN_SESSION:-}" = 1 ]; then
+      python3 -c 'import os; os.setsid(); os.execvp("sleep", ["sleep", "25"])' &
+    else
+      sleep 25 &
+    fi
+    echo $! > "$PIDFILE"; wait
+  fi
+done
+exec "$REAL_GIT" "$@"
+SH
+  chmod +x "$STUB/git"
+  # 未追蹤清單逾時：照常送被追蹤的檔
+  SECONDS=0
+  SLOW_ON=-o PATH="$STUB:$PATH" PAI_CODEX_BUNDLE_GIT_TIMEOUT=2 run --separate-stderr bundle_bounded 20 "$D"
+  [ "$status" -eq 0 ]
+  [ "$SECONDS" -lt 12 ]
+  [[ "$stderr" == *"scan-stopped=1"* ]]
+  process_gone "$PIDFILE"
+  # 短命令（rev-parse）逾時：整份失敗
+  SECONDS=0
+  SLOW_ON=rev-parse PATH="$STUB:$PATH" PAI_CODEX_BUNDLE_GIT_TIMEOUT=2 run --separate-stderr bundle_bounded 20 "$D"
+  [ "$status" -eq 1 ]
+  [ "$SECONDS" -lt 12 ]
+  [[ "$stderr" == *"git 在 2 秒內沒有回應"* ]]
+  process_gone "$PIDFILE"
+  # 孫程序離開了 process group：殺不到它，但讀取有期限，bundler 照樣返回
+  SECONDS=0
+  OWN_SESSION=1 SLOW_ON=-o PATH="$STUB:$PATH" PAI_CODEX_BUNDLE_GIT_TIMEOUT=2 \
+    run --separate-stderr bundle_bounded 20 "$D"
+  kill "$(cat "$PIDFILE")" 2>/dev/null || true
+  [ "$status" -eq 0 ]
+  [ "$SECONDS" -lt 12 ]
+  [[ "$stderr" == *"scan-stopped=1"* ]]
+}
+
+@test "round4 #3 bundler 收到 SIGTERM 時不留下還在跑的 git" {
+  git init -q "$D"
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 25\n' "${BATS_TEST_TMPDIR}/git.pid" > "$STUB/git"
+  chmod +x "$STUB/git"
+  PATH="$STUB:$PATH" python3 "${BATS_TEST_DIRNAME}/../bin/pai-codex-bundle-dir" \
+    --max-bytes 524288 --max-file-bytes 65536 --max-files 2000 --out - -- "$D" >/dev/null 2>&1 3>&- &
+  local helper=$!
+  for _ in $(seq 1 50); do [ -s "${BATS_TEST_TMPDIR}/git.pid" ] && break; sleep 0.1; done
+  kill -TERM "$helper"
+  run wait "$helper"
+  process_gone "${BATS_TEST_TMPDIR}/git.pid"
+}
+
+@test "round4 #4 被 ignore 的 root：stderr 印一行固定字樣（header 隨 bundle 一起刪掉，呼叫端看不到）" {
+  git init -q "$D"
+  printf 'gen/\n' > "$D/.gitignore"
+  git -C "$D" add -A; gcommit "$D"
+  mkdir -p "$D/gen"; printf 'x=1\n' > "$D/gen/x.py"
+  run --separate-stderr bundle "$D/gen" -- "$FAKE" --detach
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$stderr" | grep -c '^PAI-BUNDLE-IGNORED-ROOT: ')" -eq 1 ]
+  [[ "$stderr" == *"included=1"* ]]
+  [[ "$stderr" != *"PAI-BUNDLE-TRUNCATED"* ]]
+  # root 沒被 ignore 時不印
+  run --separate-stderr bundle "$D"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" != *"PAI-BUNDLE-IGNORED-ROOT"* ]]
+}
+
+@test "round4 #5 其他版控的 metadata（.hg .svn .bzr .jj）比照 .git：不進入，也不能當 root" {
+  for v in .hg .svn .bzr .jj; do
+    mkdir -p "$D/$v/store" "$D/src/$v"
+    printf 'default = https://u:VCS_URL_TOKEN@example.invalid/\n' | tee "$D/$v/hgrc" > "$D/src/$v/conf"
+  done
+  for mode in 'find (not a git work tree' 'git ls-files -o'; do
+    run --separate-stderr bundle "$D"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"# file list: $mode"* ]]
+    [[ "$output" != *"VCS_URL_TOKEN"* ]]
+    for v in .hg src/.svn .jj; do
+      [[ "$output" == *"\"$v\"	excluded: version-control metadata (not descended)"* ]] || { echo "not excluded: $v"; return 1; }
+    done
+    [[ "$output" == *'console.log("a")'* ]]
+    git init -q "$D"
+  done
+  rm -rf "$D/.git"
+  for root in "$D/.hg" "$D/src/.svn" "$D/.jj/store"; do
+    run --separate-stderr bundle "$root" -- "$FAKE" --detach
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"ARG:"* ]]
+    [[ "$stderr" == *"拒絕組 bundle"* ]]
+  done
+}
+
+@test "round4 #6 憑證檔的備份名、.env 開頭的目錄、其他常見憑證檔名都不送" {
+  mkdir -p "$D/.env.d" "$D/envs/.env" "$D/.envs/.production"
+  local secrets='server.key.bak server.pem~ .netrc~ .npmrc.bak credentials.json.bak terraform.tfstate.1700.backup
+    x.auto.tfvars.json id_rsa.old .env.d/prod envs/.env/prod .envs/.production/.django credentials.yml credentials.yaml
+    kubeconfig prod.kubeconfig .my.cnf .mylogin.cnf service-account.json service_account.json .s3cfg .boto rclone.conf'
+  for f in $secrets; do printf 'SECRETBODY_%s\n' "$f" > "$D/$f"; done
+  # 對照：看起來像、但不是憑證的檔照送
+  local plain='credentials.py old.py config.bak notes~ keys.py environment.yml env.py service_account.py'
+  for f in $plain; do printf 'PLAINBODY_%s\n' "$f" > "$D/$f"; done
+  run bundle "$D"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"SECRETBODY_"* ]]
+  for f in $secrets; do
+    [[ "$output" == *"\"$f\"	excluded: secret-like name"* ]] || { echo "not excluded: $f"; return 1; }
+  done
+  for f in $plain; do
+    [[ "$output" == *"PLAINBODY_$f"* ]] || { echo "withheld: $f"; return 1; }
+  done
+  # .env 開頭的目錄本身當 root 也不送
+  run --separate-stderr bundle "$D/.envs/.production"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"SECRETBODY_"* ]]
+}
+
+@test "round4 #7 還沒 commit 的 repo：子目錄的 .git 是壞掉的 gitfile，也不進入" {
+  git init -q "$D"
+  mkdir -p "$D/sub/inner"
+  printf 'gitdir: /nonexistent/x\n' > "$D/sub/.git"
+  printf 'BROKEN_NESTED\n' > "$D/sub/s.py"; printf 'BROKEN_NESTED\n' > "$D/sub/inner/t.py"
+  run --separate-stderr bundle "$D"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"# file list: git ls-files -o"* ]]
+  [[ "$output" != *"BROKEN_NESTED"* ]]
+  [ "$(printf '%s\n' "$output" | grep -c '	"sub"	excluded: nested git repository (not descended)$')" -eq 1 ]
+  [[ "$stderr" == *"nested-repos=1"* ]]
+}
+
+# 以模組載入 pai-codex-bundle-dir，執行 stdin 的 python（m 是那個模組）
+with_module() {
+  python3 -c '
+import importlib.machinery, importlib.util, os, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("bundledir", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("bundledir", loader))
+loader.exec_module(m)
+exec(sys.stdin.read())
+' "${BATS_TEST_DIRNAME}/../bin/pai-codex-bundle-dir" "$@"
+}
+
+@test "round4 #8 \$HOME 以同一個目錄（device＋inode）比對：bind mount 或大小寫不同的路徑一樣拒絕" {
+  H="${BATS_TEST_TMPDIR}/h/user"; mkdir -p "$H" "${BATS_TEST_TMPDIR}/mnt/proj"
+  printf 'x=1\n' > "$H/x.py"
+  # bind mount 要 root 才做得出來：讓 os.stat 對掛載點回家目錄的結果
+  HOME="$H" run with_module "$H" "${BATS_TEST_TMPDIR}/mnt" <<'PY'
+home, mnt = sys.argv[2:4]
+real = os.stat
+for target, want in ((home, True), (os.path.dirname(home), True), (os.path.join(home, 'x.py'), False)):
+    os.stat = lambda p, *a, **k: real(target if p == mnt else p, *a, **k)
+    print(bool(m.refused_root(mnt)) == want)
+os.stat = real
+print(m.refused_root(mnt) is None)
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf 'True\nTrue\nTrue\nTrue')" ]
+  # 不分大小寫的檔案系統（macOS 預設）：真的跑一次
+  if [ -d "${BATS_TEST_TMPDIR}/h/USER" ]; then
+    HOME="$H" run --separate-stderr bundle "${BATS_TEST_TMPDIR}/h/USER" -- "$FAKE" --detach
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"ARG:"* ]]
+  fi
+}
+
+@test "round4 #9 root 在憑證目錄裡（例如 ~/.codex/worktrees/x）→ 錯誤訊息說明原因" {
+  W="${BATS_TEST_TMPDIR}/.codex/worktrees/x"; mkdir -p "$W"; printf 'x=1\n' > "$W/x.py"
+  run --separate-stderr bundle "$W" -- "$FAKE" --detach
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"ARG:"* ]]
+  [[ "$stderr" == *"root 在憑證目錄"* ]]
+  # 一般的「沒有可送的檔」不帶這個說明
+  mkdir -p "${BATS_TEST_TMPDIR}/empty"
+  run --separate-stderr bundle "${BATS_TEST_TMPDIR}/empty"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" != *"root 在憑證目錄"* ]]
+}
+
+@test "round4 #10 find 模式：目錄在列出之後被換成指向外部的 symlink，外部的檔名不進 manifest" {
+  O="${BATS_TEST_TMPDIR}/outside"; mkdir -p "$O" "$D/sub"
+  printf 's\n' > "$O/OUTSIDE-NAME.csv"; printf 'i\n' > "$D/sub/i.py"
+  run with_module "$D" "$O" <<'PY'
+root, outside = sys.argv[2:4]
+real = m.has_git_marker
+def swap(path):                      # 父目錄已經列出 sub、還沒進去的那一刻
+    if os.path.basename(path) == b'sub' and not os.path.islink(path):
+        os.rename(path, path + b'.moved')
+        os.symlink(outside, path)
+    return real(path)
+m.has_git_marker = swap
+sys.exit(m.main(['--max-bytes', '524288', '--max-file-bytes', '65536', '--max-files', '2000', '--out', '-', '--', root]))
+PY
+  [ "$status" -eq 0 ]
+  [ -L "$D/sub" ]                    # 前提：真的換掉了
+  [[ "$output" != *"OUTSIDE-NAME"* ]]
+  [[ "$output" == *'"sub"	excluded: symlink'* ]]
+}
+
+@test "round4 #12 使用者用 GIT_CONFIG_GLOBAL 指定的 excludesFile 照樣生效；被審 repo 的 GIT_DIR 之類仍不帶入" {
+  git init -q "$D"
+  printf 'n.local\n' > "${BATS_TEST_TMPDIR}/ignore"
+  git config --file "${BATS_TEST_TMPDIR}/user.cfg" core.excludesFile "${BATS_TEST_TMPDIR}/ignore"
+  printf 'USER_IGNORED\n' > "$D/n.local"
+  for var in GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM; do
+    run env -u GIT_CONFIG_NOSYSTEM "$var=${BATS_TEST_TMPDIR}/user.cfg" \
+      ${PAI_TEST_BASH:+"$PAI_TEST_BASH"} "$BIN" "$D"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"# file list: git ls-files -o"* ]]
+    [[ "$output" != *"USER_IGNORED"* ]]
+  done
+}
+
+@test "round4 #13 每一次 git 呼叫都帶 core.fsmonitor=false 與 core.hooksPath=/dev/null" {
+  git init -q "$D"
+  printf 'gen/\n' > "$D/.gitignore"
+  git -C "$D" add -A; gcommit "$D"
+  mkdir -p "$D/gen" "$D/fresh"; printf 'x=1\n' | tee "$D/gen/x.py" > "$D/fresh/y.py"
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  export REAL_GIT STUB_LOG="${BATS_TEST_TMPDIR}/stub.log"; REAL_GIT="$(command -v git)"
+  printf '#!/bin/sh\necho "$*" >> "$STUB_LOG"\nexec "$REAL_GIT" "$@"\n' > "$STUB/git"; chmod +x "$STUB/git"
+  for root in "$D" "$D/gen" "$D/fresh"; do   # tracked、root 被 ignore、untracked：三條路的 git 子命令都走到
+    PATH="$STUB:$PATH" run bundle "$root"
+    [ "$status" -eq 0 ]
+  done
+  grep -q 'check-ignore' "$STUB_LOG"
+  grep -q 'ls-files -z -o' "$STUB_LOG"
+  [ "$(grep -vc -- '-c core.fsmonitor=false .*-c core.hooksPath=/dev/null ' "$STUB_LOG")" -eq 0 ]
+}
+
+@test "round4 #14 有 commit 但 index 不見 → 失敗退出，不當成「還沒 commit」把未追蹤的檔送出去" {
+  git init -q "$D"
+  mkdir -p "$D/sub"; printf 's=1\n' > "$D/sub/s.py"
+  git -C "$D" add -A; gcommit "$D"
+  printf 'UNTRACKED_DRAFT\n' | tee "$D/DRAFT.txt" > "$D/sub/DRAFT.txt"
+  rm -f "$D/.git/index"
+  for root in "$D" "$D/sub"; do
+    run --separate-stderr bundle "$root" -- "$FAKE" --detach
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"ARG:"* ]]
+    [[ "$stderr" == *"git 失敗"* ]]
+  done
+  # 對照：HEAD 裡沒有的新目錄仍送未追蹤的檔
+  git -C "$D" reset -q
+  mkdir -p "$D/newdir"; printf 'n=1\n' > "$D/newdir/n.py"
+  run bundle "$D/newdir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"n=1"* ]]
+}
+
 @test "context：單一檔案 → stdin 的前言＋檔案的原始位元組，一份 600 的暫存檔，返回後刪掉，exit code 照傳" {
   printf 'x\000y\n沒有結尾換行' > "$D/raw.bin"
   cat > "$FAKE" <<'SH'
