@@ -49,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **塞滿 `<<<PAI_ENSEMBLE_` 的 context 不再讓 engine 卡住（#117、#73）**。換掉偽造標記的比對沒有長度上限，沒有收尾的標記開頭重複很多次時，花的時間與長度的平方成正比：256 KB（數則 issue 留言就到）約 7 秒，卡在派發任何 agent 之前。標記名稱現在最多 64 字元（engine 自己的最長 13 個，`CONTEXT_FILE_`）。`bin/pai-bound-external` 載入同一段程式碼，一起生效。
 - **`args` 讀不懂時，錯誤說的是 `args`（#20）**。`args` 是壞掉的 JSON 字串時，以前報告寫 `unknown ensemble profile "undefined"`，叫人去改 profile；字串解出來是 `null` 時整個 run 丟 `TypeError`。現在兩者與「解出來不是物件」都回同一則 HIGH `unknown ensemble profile (args could not be read)`，body 說明是 `args` 的問題；照舊不派發任何 agent。
 - **`maxAgents` 裝不下的 lens 不再無聲消失（#29）**。`maxAgents` 給得小（下限 4），或自訂 lens 太多時，engine 從 lens 清單的尾端砍起，內建的 lens 也可能被砍；以前只寫進執行紀錄，報告是 `PASS`，`stats.lensProvenance` 還寫著 `added`。現在每個被砍的 lens 在 `stats.lensProvenance` 多一筆 `action: "dropped"`（同一個 key 以最後一筆為準），結果多一則 INFO `lenses dropped by the agent ceiling`，點名是哪幾個。verdict 不受影響：上限是呼叫端自己給的。
 - **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。

@@ -454,7 +454,7 @@ const DATA_GUARD =
 // Sentinel-wrap inline untrusted text. A ``` fence can be closed by ``` in the content; these
 // sentinels can't be — every known sentinel token (any label's BEGIN/END/STRIPPED) is neutralized
 // before wrapping, so content cannot forge this block's OR a sibling block's boundary.
-// Label class is [^>\n]*? (not [A-Z_]) so digit/space/lowercase sentinel-shaped look-alikes are ALSO
+// Label class is [^>\n] (not [A-Z_]) so digit/space/lowercase sentinel-shaped look-alikes are ALSO
 // neutralized — matching the stated intent "every known sentinel token is neutralized" (the narrow
 // [A-Z_] left forge-shaped variants surviving; caught by the harness's own security-lens self-review).
 // The label class excludes \n (#27 verify r2): a real sentinel is a single-line token, and a match
@@ -463,7 +463,9 @@ const DATA_GUARD =
 // caller — dataBlock (CONTEXT / PRIOR) as well as the #27 failure bodies: a single-line forged
 // sentinel is neutralised; a "sentinel" broken across lines is left as it is (its fragments are not
 // a sentinel token, so they cannot close a block).
-const SENTINEL_RE = /<<<PAI_ENSEMBLE_[^>\n]*?(?:BEGIN|END|STRIPPED)>>>/g
+// The label is at most 64 characters: without a bound, a text full of `<<<PAI_ENSEMBLE_` with no closing
+// part is scanned to the end of the line from every start (quadratic: seconds for 256 KB).
+const SENTINEL_RE = /<<<PAI_ENSEMBLE_[^>\n]{0,64}?(?:BEGIN|END|STRIPPED)>>>/g
 function dataBlock(label, text) {
   const BEGIN = `<<<PAI_ENSEMBLE_${label}_BEGIN>>>`
   const END = `<<<PAI_ENSEMBLE_${label}_END>>>`
