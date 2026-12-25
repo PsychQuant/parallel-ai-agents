@@ -47,8 +47,8 @@
 
 > ⚠️ **層 ②③ 只在 Backend A（`Workflow` harness）生效。** 沒有 `Workflow` tool 的舊版
 > Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），那條路的 reviewer 是
-> 固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告** —— 裝了 pack 與沒裝
-> 在輸出上一模一樣。報表的 provenance 行是唯一能分辨的地方。（#33 verify R6）
+> 固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告**。唯一看得出來的地方是
+> 報表的 provenance 行，走 Backend B 時照 §4 的固定寫法印。（#33 verify R6）
 
 > ⚠️ **`override` 預設不送，送就要舉證。** 它不是「我比較重要」，是「**把那一條刪掉、換成我的**」——
 > 一條調校過的 built-in lens 會從**所有人**的審閱裡消失，而報表只在 provenance 行留一筆
@@ -84,7 +84,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" <profile>
 
 把 `lenses` **原樣** append 進 `args.customLenses`（`override` 欄必須保留 —— 它就是取代語意的載體；
 `_layer` 留著無妨，harness 只讀 `key`/`focus`/`needsSrt`/`override`）。若 skill 另有自己的
-custom lens（`--lens` / `--lens-file`），那些排在**後面**（使用者當下打的指令優先序最高）。
+custom lens（`--lens` / `--lens-file`），那些排在**後面**：撞名時先到的勝，所以與層 ②③ 同 key 的那一條不會派出，
+要取代就用 `--lens-file` 並標 `override`（`--lens` 沒有這個寫法），或換一個 key。沒派出的條目照 §4 列出。
 
 ### 2. `profile` 維持原值 —— 不要改成 `"custom"`
 
@@ -115,7 +116,11 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 ```
 
 資料來自兩處：`pai-collect-lens-layers` 的 `layers`（哪幾層在、版本多少）與 harness 回傳的
-`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored`，`overrodeFrom` 指出被誰蓋）。
+`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored`；`overridden` 的 `overrodeFrom` 是**被取代的那一條**
+原本的來源：`builtin` / `include` / `custom`）。
+
+**走 Backend B 時**沒有 `stats.lensProvenance`，層 ②③ 也沒有載入。固定印這一行，不要拿 collector 的輸出填：
+`Lens 來源：built-in（Backend B，沒有 Workflow tool）· 層 ②③ 未載入`。
 
 pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 看不到 `_layer`，層 ②③ 的條目
 一律是 `origin: "custom"`（skill 自己的 `--lens` / `--lens-file` 也是）。harness 依 `customLenses` 的順序
@@ -141,6 +146,10 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 **同一條 built-in 被 pack 與 user 都 override** 時會有兩筆 `overridden`（第一筆 `overrodeFrom: "builtin"`、
 第二筆 `overrodeFrom: "custom"`）；實際在跑的是**該 key 最後一筆** `overridden` 的那一層，警告要點名它。
 
+**沒派出的 lens 要列出來。** `origin === "custom"` 且 `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
+在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出`。來源依上面的配對
+（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
+
 `ensemble-minutes-review` 的 Phase 3 有逐欄的來源表與上述各警告的文案。
 
 **沒裝 lens pack 時這行仍要印**（只會顯示 built-in），這樣「今天的報表跟昨天不同」永遠有據可查 ——
@@ -155,8 +164,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | `absent` | 沒裝 / 沒這個檔 | ❌ 靜默 |
 | `ok` | 正常 | ❌ |
 | `empty` | 檔案在、卻解析出 0 條（多半 header 打錯） | ✅ |
-| `corrupt` | 解析器非零退出 | ✅ |
-| `unversioned` | 裝了 `pai-lenses` 但無 semver 目錄（`plugin.json` 缺 `version`） | ✅ |
+| `corrupt` | 檔案在、卻讀不到（權限、懸空的 symlink、不是一般檔），或解析器非零退出（編碼壞、某一列的欄位數多於 header） | ✅ |
+| `unversioned` | 裝了 `pai-lenses` 但無可載入的 semver 目錄（`plugin.json` 缺 `version`，或目錄被略過） | ✅ |
 | `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
 **個人 lens 撞名的提示（#41）**也走 `warnings`，以「提示：」開頭，五個 skill 都照上面的規則原文逐條印。它與層的 `status`
@@ -219,6 +228,7 @@ collector 略過帶這個檔的目錄（以 lstat 探測，懸空的 symlink 也
 **略過但會警告的目錄**（#56 verify R2）：版本目錄本身是 symlink、解析後落在 cache 之外（例如 marketplace 目錄是指向別處的
 symlink）、或無法判斷是否為孤兒（目錄不可搜尋 → 探 `.orphaned_at` 得 EACCES）。這些目錄不參與選版，所以**可能改變選到的版本**
 （被略過的也許正是最高版）—— 每一個都印警告點名。若非孤兒的目錄全被略過，status 是 `unversioned`、警告說明「全部被略過」。
+marketplace 目錄本身看不進去時也一樣警告並略過（連裡面有沒有 pack 都不知道，所以只有它時 status 是 `absent`）。
 這些情況都不中斷：exit 0，層 ③ 照常蒐集。
 
 版本目錄以 semver 2.0.0 **整串**比對（`9.9.9.bak`、`01.0.0` 不是版本），排序依 §11（`0.3.0-rc.1` < `0.3.0`、

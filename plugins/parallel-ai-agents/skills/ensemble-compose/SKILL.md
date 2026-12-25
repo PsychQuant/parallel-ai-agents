@@ -97,7 +97,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-lens-csv" "$LENS_FILE"
 python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" "$BASE_PROFILE"
 ```
 
-輸出的 `lenses` 排在 `--lens` / `--lens-file` **之前**（使用者當下打的指令優先序最高），`layers` / `warnings` 進 Phase 3 的 provenance 行。不帶 `--base` → 跳過本步（沒有 profile 就沒有對應的 pack 檔）。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。
+輸出的 `lenses` 排在 `--lens` / `--lens-file` **之前**，`layers` / `warnings` 進 Phase 3 的 provenance 行。撞名時先到的勝：`--lens` 與層 ②③ 或基底 profile 的 lens 同 key 時不會派出，要取代就用 `--lens-file` 並標 `override`，或換一個 key；沒派出的在 Phase 3 列出。不帶 `--base` → 跳過本步（沒有 profile 就沒有對應的 pack 檔）。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。
 
 ## 執行流程
 
@@ -163,7 +163,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 ### Phase 3: 渲染比較表
 
-**先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41），格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
+**先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41）+ 撞名而沒派出的 lens 逐條，格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
 
 接著依 `lens` 分組 render（同其他 ensemble skill 的比較表：# / 嚴重性 / title—body / lens·file:line）。**不要**再 dedup。附 `stats`（實際 agent 數、被砍掉的 lens 若有）。
 

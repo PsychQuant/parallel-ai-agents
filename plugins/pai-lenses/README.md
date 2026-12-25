@@ -3,7 +3,7 @@
 [`parallel-ai-agents`](https://github.com/PsychQuant/parallel-ai-agents) 的 **lens pack** —— 用 CSV 提供可疊加的 reviewer lens。
 
 裝了這個 plugin 之後，`ensemble-code-review` / `ensemble-academic-review` / `ensemble-lecture-review` /
-`ensemble-compose` 的 lens 集合會自動疊上這裡的內容。
+`ensemble-minutes-review` / `ensemble-compose` 的 lens 集合會自動疊上這裡的內容。
 
 ## 為什麼有這個 plugin
 
@@ -60,7 +60,7 @@ security,"（取代內建的 security lens）……",,true
 |---|---|---|
 | `key` | ✅ | lens 識別名。與其他層同名時觸發撞名判定 |
 | `focus` | ✅ | 該 reviewer 的檢查清單。**含逗號要 quote** —— 這是長 prose，不是短標籤 |
-| `needsSrt` | — | truthy 時標記此 lens 需要逐字稿（`lecture` profile 用） |
+| `needsSrt` | — | truthy 時這條 lens 的 prompt 會帶上逐字稿路徑（`lecture`、`minutes` 用）。要對照逐字稿的 lens 漏標，就拿不到那個路徑 |
 | `override` | — | truthy 時**取代**同 key 的既有 lens |
 
 truthy 判準：`1` / `true` / `yes`（不分大小寫）。空白或省略 = false。
@@ -196,8 +196,8 @@ plugin 程式碼，信任邊界就在 PR 審查。`key` 與 `focus` 照舊逐字
 ## ⚠️ 層 ②③ 只在 Backend A 生效
 
 沒有 `Workflow` tool 的舊版 Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），
-那條路的 reviewer 是固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告** ——
-裝了這個 pack 與沒裝在輸出上一模一樣。報表的 provenance 行是唯一能分辨的地方。（#33 verify R6/R9）
+那條路的 reviewer 是固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告**。
+唯一看得出來的地方是報表的 provenance 行，它會寫「層 ②③ 未載入」。（#33 verify R6/R9）
 
 ## 硬性前提：`plugin.json` 必須有 `version`
 
