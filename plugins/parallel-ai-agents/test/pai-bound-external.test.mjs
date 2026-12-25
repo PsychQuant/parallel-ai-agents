@@ -42,7 +42,7 @@ async function harnessBody(text) {
   const agent = async (_p, o) => (o && o.label === 'codex'
     ? { findings: [{ severity: 'INFO', title: 'cross-model pass incomplete', file: null, body: text }] } : { findings: [] })
   const out = await rawRun({ agent, parallel: async (thunks) => Promise.all(thunks.map((f) => f())), pipeline: async () => [], phase: noop, log: noop,
-    args: { profile: 'code', file: '/x', codexEnabled: true, codexCallPath: '/bin/codex-call' } })
+    args: { profile: 'code', file: '/x', codexEnabled: true, codexModel: 'test-model', codexEffort: 'test-effort', codexCallPath: '/bin/codex-call' } })
   const f = out.findings.find((x) => x.lens === 'codex' && x.title === 'cross-model pass incomplete')
   assert.ok(f, 'harness 沒有產生 codex 的失敗 finding')
   return f.body
