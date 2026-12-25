@@ -617,6 +617,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
        測試一條＋靶四個（含上面這個 merge-base 語意靶——先前全清單沒有它）。
     本輪只對這 12 個新靶＋1 個改錨點的靶（`求值後相同就不要求 bump`，錨點隨判定改為 `new_text == old_text`）逐一
     套用：**13 殺 / 0 存活**，每一個都由靶名括號裡指名的測試翻紅。完整一輪仍未重跑。
+- **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
+  - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。
+  - **測試**：`test_validate.py` 加兩條。第一條在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，五種語系設定（`LANG`、`LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 各自指到 zh_TW）算出的指紋逐字相同，記下的是沒有翻譯的那一行；先確認假工具真的會換字。第二條記下 `tool_versions()` 起的每一個帶 `--version` 的行程拿到的環境（以絕對路徑探測的換不成假的）：`LC_ALL=C`、沒有 `LANGUAGE`、其餘變數原樣。沒有這個改動時兩條都紅。
+  - **合併後要重量的範圍**：`mutation_check.py` 自己是 `validate`、`neutralise`、`oracle-cookie` 三個守備單位的輸入（整個 repo），`test_validate.py` 也是；這三組共 116 靶的鍵在這個改動之後全部失效，要重跑。其餘五組（`lint` 313、`oracle` 24、`oracle-inverted` 162、`selfcheck-matcher` 40、`history-matcher` 82，共 621 靶）的輸入沒有動，在量測鏈的環境（`LANG=en_US.UTF-8`）下鍵預期照舊。**這一點沒有在 macOS 上實測**（這個改動在 Linux 容器裡做，容器裡的 bash 沒有翻譯檔）；合併後先在量測機上以兩種語系各算一次鍵（不跑突變），確認命中數相同、而且那 621 靶仍命中，再排全輪。`mutation-cache.json` 這個改動沒有動。
 
 ### Changed（#78 —— `bin/pai-collect-lens-layers`：最高版本打平且 `lenses/` 逐檔相同時挑一份，不再 `ambiguous`）
 
