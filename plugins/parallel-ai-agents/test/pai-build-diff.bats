@@ -9,6 +9,11 @@
 # --pr 的「N 驗證在 gh 之前」（injection / 非正整數被擋）這個會出 bug 的部分。
 
 setup() {
+  # 先拿掉呼叫者環境裡 git 的 repo-local 變數（GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 等，清單由
+  # git rev-parse --local-env-vars 給）。linked worktree 的 hook 與 rebase --exec 會匯出這些變數；
+  # 不拿掉，下面的 git 與被測的 bin 會寫進呼叫者的 repo，而不是 BATS_TEST_TMPDIR 底下的暫存 repo（#121）。
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   BIN="${BATS_TEST_DIRNAME}/../bin/pai-build-diff"
   REPO="${BATS_TEST_TMPDIR}/repo"
   git init -q "$REPO"
@@ -318,4 +323,47 @@ assert_index_hook_not_run() {
   run "$BIN" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"用法"* ]]
+}
+
+# ── 呼叫者的 git 環境不外洩（#121）────────────────────────────
+# linked worktree 的 hook 與 rebase --exec 會匯出 GIT_DIR 等變數。在那種環境裡重跑 setup 與被測命令，
+# 斷言環境指到的那個 repo 一個位元組都沒變（setup 沒拿掉這些變數時，c1、c2 與 user.* 設定都會寫進
+# 那個 repo；「不可信的 repo」那幾案還會把 core.fsmonitor、core.hooksPath 寫進它的 .git/config）。
+
+make_caller_repo() {
+  CALLER="${BATS_TEST_TMPDIR}/caller"
+  git init -q "$CALLER"
+  printf 'caller\n' > "$CALLER/c.txt"
+  git -C "$CALLER" add c.txt
+  git -C "$CALLER" -c user.name=c -c user.email=c@example.com -c commit.gpgsign=false commit -qm caller
+  cp -R "$CALLER" "${BATS_TEST_TMPDIR}/caller.before"
+  rm -rf "$REPO"
+}
+
+@test "呼叫者環境只有 GIT_DIR 指向另一個 repo → 那個 repo 不變，diff 來自暫存 repo（#121）" {
+  make_caller_repo
+  export GIT_DIR="$CALLER/.git"
+  setup
+  dirty
+  run "$BIN" -C "$REPO" --diff
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+wip"* ]]
+  [[ "$output" != *"caller"* ]]
+  diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
+}
+
+@test "呼叫者環境的 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 指向另一個 repo → 那個 repo 不變（#121）" {
+  make_caller_repo
+  export GIT_DIR="$CALLER/.git" GIT_WORK_TREE="$CALLER" GIT_INDEX_FILE="$CALLER/.git/index"
+  setup
+  dirty
+  run "$BIN" -C "$REPO" --diff
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+wip"* ]]
+  run "$BIN" -C "$REPO" --base HEAD~1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+v2"* ]]
+  run "$BIN" -C "$REPO" --commits 2
+  [ "$status" -eq 0 ]
+  diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
 }
