@@ -10,6 +10,10 @@
 bats_require_minimum_version 1.5.0   # `run --separate-stderr`
 
 setup() {
+  # 先拿掉呼叫者環境裡 git 的 repo-local 變數（清單由 git rev-parse --local-env-vars 給），與 pai-build-diff.bats、
+  # pai-iter-commit.bats 同一段：不拿掉，下面各案的 git init／commit 會寫進呼叫者的 repo（#33 verify R71）。
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   BIN="${BATS_TEST_DIRNAME}/../bin/pai-codex-bundle"
   D="${BATS_TEST_TMPDIR}/proj"
   mkdir -p "$D/src" "$D/node_modules/pkg" "$D/dist"
@@ -340,6 +344,26 @@ SH
   [ "$status" -eq 0 ]
   [[ "$output" == *'print("b")'* ]]
   [[ "$output" != *'"other.py"'* ]]
+}
+
+# linked worktree 的 hook 與 rebase --exec 會匯出這些變數。在那種環境裡重跑 setup 與測試用的 git，斷言被指到的那個 repo
+# 一個位元組都沒變（setup 沒拿掉它們時，本檔每一個 `git init`／commit 都落在呼叫者的 repo 上；#33 verify R71）。
+@test "呼叫者環境的 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 指向另一個 repo → 那個 repo 不變（#33）" {
+  CALLER="${BATS_TEST_TMPDIR}/caller"
+  git init -q "$CALLER"
+  printf 'caller\n' > "$CALLER/c.txt"
+  git -C "$CALLER" add -A; gcommit "$CALLER"
+  cp -R "$CALLER" "${BATS_TEST_TMPDIR}/caller.before"
+  export GIT_DIR="$CALLER/.git" GIT_WORK_TREE="$CALLER" GIT_INDEX_FILE="$CALLER/.git/index"
+  setup
+  git init -q "$D"
+  git -C "$D" add -A; gcommit "$D"
+  [ "$(git -C "$D" rev-list --count HEAD)" = 1 ]
+  [ -d "$D/.git" ]
+  run bundle "$D"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'print("b")'* ]]
+  diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
 }
 
 @test "R11 root 在 .gitignore 底下 → 當一般目錄處理並說明（不再是無說明的空結果）" {

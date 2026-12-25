@@ -39,8 +39,11 @@ const refuses = (args, opts = {}) => {
   assert.notEqual(r.stderr, '', `失敗時要說原因：${JSON.stringify(args)}`)
   return r
 }
+// 測試自己跑 git 時拿掉呼叫者的 repo-local 變數（GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 等，清單由 git 給），否則會寫進呼叫者的 repo（#33 verify R71）。
+const REPO_VARS = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean)
 const git = (cwd, ...args) => {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !REPO_VARS.includes(k)))
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env })
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`)
   return r.stdout
 }
@@ -443,6 +446,29 @@ test('不可信的目錄：工作目錄與被審目錄裡的 hashlib.py 不會�
     assert.equal(run([d], { env: { ...process.env, ...env } }).stdout.trim(), h, `環境 ${Object.keys(env)} 改變了指紋`)
   }
   for (const x of [d, other]) rmSync(x, { recursive: true, force: true })
+})
+
+// linked worktree 的 hook 與 rebase --exec 會匯出這些變數；沒拿掉的話，上面 git() 的 init／config／commit 都落在呼叫者的 repo 上（#33 verify R71）。
+test('呼叫者環境的 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 指向另一個 repo：那個 repo 一個位元組都不變', () => {
+  const caller = repo()
+  const snapshot = (root, rel = '') => readdirSync(join(root, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap(e => {
+    const p = join(rel, e.name)
+    return e.isDirectory() ? [[p, 'dir'], ...snapshot(root, p)] : [[p, readFileSync(join(root, p)).toString('hex')]]
+  })
+  const before = snapshot(caller)
+  const vars = { GIT_DIR: join(caller, '.git'), GIT_WORK_TREE: caller, GIT_INDEX_FILE: join(caller, '.git', 'index') }
+  const keep = Object.fromEntries(Object.keys(vars).map(k => [k, process.env[k]]))
+  let d
+  try {
+    Object.assign(process.env, vars)
+    d = repo()
+    assert.equal(git(d, 'rev-list', '--count', 'HEAD').trim(), '1')
+  } finally {
+    for (const [k, v] of Object.entries(keep)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+  }
+  assert.ok(existsSync(join(d, '.git', 'HEAD')), '暫存 repo 沒有建在指定的目錄')
+  assert.deepEqual(snapshot(caller), before)
+  for (const x of [d, caller]) rmSync(x, { recursive: true, force: true })
 })
 
 test('路徑含空白、引號、換行、開頭的減號都能用；上層被換成 symlink 不會跟著走出目錄', () => {

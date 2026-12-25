@@ -90,10 +90,15 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 PACK = HERE.parent                      # plugins/pai-lenses
 REPO = PACK.parent.parent               # monorepo root
+# git 的環境用神諭那一份（拿掉 repo-local 的 `GIT_*`），名單不在這裡再寫一次。附加在 sys.path 的最後，不遮住別的模組。
+sys.path.append(str(REPO / "plugins" / "parallel-ai-agents" / "test"))
+from oracle_history import git_env  # noqa: E402
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    """在 `cwd` 跑 git。環境用 `git_env()`：呼叫者（linked worktree 的 hook、`rebase --exec`）匯出的 `GIT_DIR` 不能把這裡的
+    `init`／`config`／`commit` 導到他的 repo 上（#33 verify R71 第 1 列）。"""
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=git_env())
 
 
 class Fixture:
@@ -148,7 +153,7 @@ class Fixture:
         r = subprocess.run(
             [sys.executable, str(self.repo / script), *args],
             cwd=self.repo, capture_output=True, text=True,
-            env={**os.environ, "GITHUB_ACTIONS": "true" if ci else "", **(env or {})})
+            env={**git_env(), "GITHUB_ACTIONS": "true" if ci else "", **(env or {})})
         out = r.stdout + r.stderr
         if not allow_internal and self.INTERNAL in out:
             raise AssertionError(
@@ -868,6 +873,38 @@ class ValidateTest(unittest.TestCase):
         """本機執行不該被擋 —— 但那是**因為它是本機**，不是因為沒人在看。"""
         out = self.assertGreen(msg="本機無 base", ci=False)
         self.assertIn("本機執行", out)
+
+    def test_fixture_ignores_the_callers_git_environment(self):
+        """#33 verify R71 第 1 列：git 在 linked worktree 的 hook 與 `rebase --exec` 裡會匯出 `GIT_DIR`；`git()` 與 `Fixture.run` 先前沿用
+        呼叫者的環境，於是 `git init`／`config`／`commit` 全落在呼叫者的 repo 上（`core.bare` 變 true、多出 `[user]` 與 commit），測試本身全綠。
+        在那種環境裡跑一次 `Fixture`、commit 與 validate.py：被指到的 repo 一個位元組都不能變，而且 commit 真的落在 fixture 自己的 repo——
+        沒有後一半，「什麼都沒做」也會讓前一半成立。`Fixture.run` 那一半：validate.py 要在 fixture 的 repo 裡找得到 base，環境漏過去時它會去問別人的 repo。"""
+        import unittest.mock
+        with tempfile.TemporaryDirectory(prefix="pai-validate-caller-") as td:
+            caller = pathlib.Path(td)
+            git(caller, "init", "-q", ".")
+            (caller / "c.txt").write_text("caller\n", encoding="utf-8")
+            git(caller, "add", "c.txt")
+            git(caller, "-c", "user.name=c", "-c", "user.email=c@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "caller")
+
+            def snapshot():
+                return {str(p.relative_to(caller)): p.read_bytes() if p.is_file() else None for p in caller.rglob("*")}
+            before = snapshot()
+            self.assertIn(".git/HEAD", before)
+            with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller),
+                                                       "GIT_INDEX_FILE": str(caller / ".git" / "index")}):
+                fx = Fixture()
+                self.addCleanup(fx.cleanup)
+                base = fx.commit("base")
+                (fx.repo / "README.md").write_text("第二個 commit\n", encoding="utf-8")
+                fx.commit("second")
+                rc, out = fx.run("--base", base, "--event", "push")
+            after = snapshot()
+            self.assertEqual(sorted(k for k in before.keys() | after.keys() if before.get(k, "") != after.get(k, "")), [],
+                             "GIT_DIR 指到的 repo 被改動了")
+        self.assertRegex(base, r"\A[0-9a-f]{40}\Z", "fixture 自己的 repo 沒有 commit")
+        self.assertEqual(git(fx.repo, "rev-list", "--count", "HEAD").stdout.strip(), "2", "commit 沒有落在 fixture 自己的 repo")
+        self.assertEqual(rc, 0, f"validate.py 要在 fixture 的 repo 裡找得到 base：\n{out}")
 
     # ---- 層 ① 的 bump 閘門（#42）：改 PROFILES 不 bump 主 plugin，先前 CI 全綠 ----
     HARNESS = "plugins/parallel-ai-agents/workflows/ensemble-workflow.js"

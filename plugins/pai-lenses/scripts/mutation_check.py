@@ -132,10 +132,12 @@ SUITES = {
     # R58 F3（#33 verify R57 regression LOW）：`oracle.py` 第 2 行的 coding cookie 在 Python 3.9 上是承重的（R55 的 `SyntaxError`）；守住它的是 `test_validate` 的 `test_non_ascii_test_scripts_declare_utf8`，
     # 這個 suite 讓『拿掉 cookie』變成一個會被殺的靶（被突變的檔是 `oracle.py`，驗證指令只跑那一條測試）。
     "oracle-cookie": (ORACLE, lambda: [sys.executable, str(TESTS), "-k", "test_non_ascii_test_scripts_declare_utf8"], PACK),
+    # R71 第 1 列：`test_validate.py` 自己跑 git 的環境（被突變的檔是測試檔本身，驗證指令只跑釘住它的那一條測試）。
+    "pack-tests": (TESTS, lambda: [sys.executable, str(TESTS), "-k", "test_fixture_ignores_the_callers_git_environment"], PACK),
 }
 
 # ── 結果快取（R39，使用者提議：沒改變就沿用 JSON 記錄）──────────────────────────────────
-# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這十組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 同 `validate`，整個 repo）：
+# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這十一組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 與 `pack-tests` 同 `validate`，整個 repo）：
 #   · `lint`：selftest 只讀 fixture。
 #   · `oracle`／`oracle-inverted`：神諭讀 fixture、反向探針與假 lint，並執行 lint 本身（lint 以原文計入，見 `source_for_key`）。
 #   · `shellcheck-all`（#30）：selftest 除了自建的 fixture，還對**這個 checkout** 做一次列舉（讀每個 tracked 檔的開頭兩行），所以輸入是整個 repo，CHANGELOG 也計入。
@@ -162,7 +164,7 @@ SUITE_INPUTS = {
 SUITE_INPUTS["oracle-inverted"] = SUITE_INPUTS["oracle"]
 SUITE_INPUTS["selfcheck-matcher"] = [(REPO_ROOT, [str(_PAI_TEST / "oracle_selfcheck.py"), str(_PAI_TEST / "oracle_history.py")])]
 SUITE_INPUTS["history-matcher"] = SUITE_INPUTS["selfcheck-matcher"]
-SUITE_INPUTS["oracle-cookie"] = SUITE_INPUTS["validate"]
+SUITE_INPUTS["oracle-cookie"] = SUITE_INPUTS["pack-tests"] = SUITE_INPUTS["validate"]
 
 
 def source_for_key(path, text):
@@ -989,6 +991,14 @@ MUTATIONS += [
     ("pull_request 的比較基準是 merge-base 不是 base 本身（→ …_without_main_bump… 的分岔 pull_request subTest、"
      "test_event_semantics_differ_between_push_and_default）",
      "        cmp_base = mb.stdout.strip()\n", "        cmp_base = base\n"),
+]
+
+# ── #33 verify R71 第 1 列：pack 的測試不寫進呼叫者的 repo（兩個都 → test_fixture_ignores_the_callers_git_environment）──
+MUTATIONS += [
+    ("pack-tests: `git()` 沿用呼叫者的環境（GIT_DIR 把 init／config／commit 導到呼叫者的 repo）",
+     "capture_output=True, text=True, env=git_env())", "capture_output=True, text=True)", "pack-tests"),
+    ("pack-tests: `Fixture.run` 把呼叫者的環境交給 validate.py（GIT_DIR 讓它去問別人的 repo，找不到 base）",
+     'env={**git_env(), "GITHUB_ACTIONS"', 'env={**os.environ, "GITHUB_ACTIONS"', "pack-tests"),
 ]
 
 # ── R37（#33 verify R36 → R37）：lint 的新靶 ──────────────────────────────────────────────
