@@ -1063,9 +1063,9 @@ assert [l["status"] for l in d["layers"]]==["absent","ok"], d["layers"]
   # security：pack 標了 override，在跑的是 pack 的；correctness：pack 沒標，在跑的是內建的；
   # architecture：兩邊內容相同，在跑的是內建的
   mkcsv "${PACK}/lenses/code.csv" '[
-    ("security", "pack 的版本", "", "true"), ("correctness", "pack 的版本"), ("architecture", B("code", "architecture"))]'
+    ("security", "pack 的 S", "", "true"), ("correctness", "pack 的 C"), ("architecture", B("code", "architecture"))]'
   mkcsv "${USERDIR}/code.csv" '[
-    ("security", "pack 的版本"), ("correctness", "pack 的版本"), ("architecture", B("code", "architecture"))]'
+    ("security", "pack 的 S"), ("correctness", "pack 的 C"), ("architecture", B("code", "architecture"))]'
   run "$BIN" code
   expect_hints 已收錄 security "pai-lenses 1.0.0" 沒生效 correctness 內建 已收錄 architecture 內建
   mkcsv "${USERDIR}/code.csv" '[("security", B("code", "security")), ("correctness", B("code", "correctness"))]'
@@ -1094,6 +1094,41 @@ assert [l["status"] for l in d["layers"]]==["absent","ok"], d["layers"]
   mkcsv "${USERDIR}/code.csv" '[
     ("a", "pack 的版本"), ("b", B("code", "correctness")), ("correctness", "我的版本", "", "true"),
     ("c", B("code", "security")), ("c", "Z", "", "true")]'
+  run "$BIN" code
+  expect_hints
+}
+
+@test "#41 和公共層撞名、但內容已用別的名字收錄 → 「已收錄」，不是沒生效；標了 override 時寫出刪掉後哪一條會恢復" {
+  mkpack psychquant 1.2.0
+  mkcsv "${PACK}/lenses/code.csv" '[("security-extra", "甲"), ("docs", "乙"), ("docs-vs-code", "丙")]'
+  local o
+  for o in "" true; do
+    mkcsv "${USERDIR}/code.csv" "[
+      ('security', '甲', '', '$o'), ('docs', '丙', '', '$o'), ('architecture', B('code', 'correctness'), '', '$o')]"
+    run "$BIN" code
+    expect_hints 已收錄 security "已安裝的公共包（pai-lenses 1.2.0）已有內容相同、名字不同的 lens「security-extra」" \
+      已收錄 docs "名字不同的 lens「docs-vs-code」" 已收錄 architecture "內建清單（層 ①）已有內容相同、名字不同的 lens「correctness」"
+    [[ "$output" != *"要取代請標 override"* ]]
+    python3 - "$output" "$o" <<'PY'
+import json, sys
+security, docs, _ = json.loads(sys.argv[1])["warnings"]
+for w, where in ((security, "內建清單（層 ①）"), (docs, "已安裝的公共包（pai-lenses 1.2.0）")):
+    want = f"本機這一條取代了{where}的同名 lens，刪掉後那一條恢復" if sys.argv[2] else f"{where}的同名 lens 擋下、沒有跑，刪掉後跑的 lens 不變"
+    assert want in w, (want, w)
+PY
+  done
+}
+
+@test "#41 撞名、內容相同的那一條沒在跑 → 照撞名的規則：沒標 override 是沒生效，標了不提示" {
+  mkpack psychquant 1.0.0
+  # security-extra 被同一個個人檔取代；correctness：pack 的被內建擋下 → 公共層的那兩份都沒在跑
+  mkcsv "${PACK}/lenses/code.csv" '[("security-extra", "甲"), ("correctness", "乙")]'
+  mkcsv "${USERDIR}/code.csv" '[
+    ("security", "甲"), ("security-extra", "我的版本", "", "true"), ("architecture", "乙", "", "true")]'
+  run "$BIN" code
+  expect_hints 沒生效 security 內建
+  # 撞名且標了 override 的這一條，自己又被同檔後一條取代 → 沒在跑，不提示
+  mkcsv "${USERDIR}/code.csv" '[("architecture", "甲", "", "true"), ("architecture", "Z", "", "true")]'
   run "$BIN" code
   expect_hints
 }

@@ -3183,25 +3183,31 @@ test('#41 collector 的撞名提示與 harness 實際的疊加結果一致', asy
           const running = without.lines.find((l) => l.includes(`**${key}**`))
           const sameFocus = (l) => l.endsWith(`through your lens: ${focus}`)
           const action = withUser.provenance[withUser.provenance.length - 1].action
-          // 名字不同、內容相同：harness 把它當新 lens 加進去，同一份清單派了兩次
-          const twin = action === 'added' && without.lines.find(sameFocus)
+          // 內容在別的名字底下跑：沒撞名就派了兩次（added），撞名就是沒跑（ignored）或擠掉同名的那條（overridden）
+          const twin = !(running && sameFocus(running)) && without.lines.find(sameFocus)
           const want =
             (running && sameFocus(running)) || twin ? '已收錄，本機可刪'
             : action === 'ignored' ? '沒生效，要取代請標 override'
             : ''
           assert.equal(warnings.length, want ? 1 : 0, label)
           if (want) assert.ok(warnings[0].startsWith(`提示：個人 lens「${key}」${want}`), label)
-          if (twin) {
-            assert.ok(warnings[0].includes(`名字不同的 lens「${twin.match(/\*\*(.+?)\*\*/)[1]}」`), label)
-            assert.deepEqual(withUser.lines.slice(0, -1), without.lines, label) // 刪掉之後只少這個重複的
+          if (twin) assert.ok(warnings[0].includes(`名字不同的 lens「${twin.match(/\*\*(.+?)\*\*/)[1]}」`), label)
+          assert.equal(warnings.some((w) => w.includes('刪掉後那一條恢復')), !!twin && action === 'overridden', label)
+          // 照「可刪」刪掉之後，跑的 lens 是 without.lines：
+          if (twin && action === 'added') {
+            assert.deepEqual(withUser.lines.slice(0, -1), without.lines, label) // 只少這個重複的
             assert.ok(sameFocus(withUser.lines[withUser.lines.length - 1]), label)
+          } else if (twin && action === 'overridden') {
+            const slot = without.lines.indexOf(running)
+            assert.ok(sameFocus(withUser.lines[slot]) && withUser.lines.includes(twin), label) // 同一份清單派了兩次
+            assert.deepEqual(withUser.lines.map((l, i) => (i === slot ? running : l)), without.lines, label) // 只有同名的那條恢復
           } else if (want) assert.deepEqual(withUser.lines, without.lines, label) // 刪掉或留著，跑的 lens 都一樣
           else assert.ok(withUser.lines.some(sameFocus), label)
-          kinds.add(want + (twin ? '（名字不同）' : ''))
+          kinds.add(want + (twin ? `（名字不同，${action}）` : ''))
         }
       }
     }
-    assert.equal(kinds.size, 4, '四種結果都要走到')
+    assert.equal(kinds.size, 6, `六種結果都要走到：${[...kinds].join('／')}`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
