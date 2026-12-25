@@ -2212,9 +2212,30 @@ test('#76 prompt：不再說輪詢不會無限進行；路徑不符、到上限�
     assert.ok(blocks.every((b) => !b.includes('<path>')), '仍有命令區塊含 <path>')
     assert.ok(!/'<path>'/.test(p), "prompt 仍有 '<path>' 這種要 agent 填進命令的寫法")
   }
-  // 接回（step 0）也走同一條輪詢命令：路徑不符不重新 detach，沒有答案才重新開始
+  // 接回（step 0）也走同一條輪詢命令：路徑不符不重新 detach；沒有答案時舊 worker 可能還在跑，先 --abort 一次再重新開始
   const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
-  assert.match(p, /`DONE <path>` or `PAI_CODEX_OUTPUT_MISMATCH` → go to step 3; FAILED, TIMEOUT or `PAI_CODEX_NO_ANSWER` \(for example an unknown run id\) → start fresh at step 1/)
+  assert.match(p, /`DONE <path>` or `PAI_CODEX_OUTPUT_MISMATCH` → go to step 3; FAILED or TIMEOUT → start fresh at step 1; `PAI_CODEX_NO_ANSWER` \(for example an unknown run id\) → [^\n]*run the --abort command of step 4 once with that id, whatever it answers, then start fresh at step 1/)
+})
+
+test('#76／#27 step 3 的「不要另起 run」只管這一輪在 step 2 輪詢的 run，不與 step 0 接回的規則矛盾', async () => {
+  const on = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
+  assert.match(on, /do NOT poll again and do NOT start another run \(that is about the run you poll in step 2; the one poll of an interrupted run in step 0 follows step 0: --abort once, then start fresh\)/)
+  const off = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', checkpoint: false })
+  assert.match(off, /do NOT poll again and do NOT start another run;/)
+  assert.ok(!/step 0/.test(off), 'checkpoint 關閉時沒有 step 0，不該提到它')
+})
+
+test('#76／#27 到輪詢上限時寫出 --abort 實際印的字與它自己的 exit code，不寫死 (exit code 0)；兩份 SKILL.md 相同', async () => {
+  const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
+  assert.match(p, /`codex-call still answered RUNNING after 24 polls, the caller-side cap for --max-time 600; --abort printed: <its stdout, or nothing> \(exit code N\)` after `PAI_CODEX_POLL_CAP`, N being that --abort call's own exit status/)
+  assert.ok(!/--abort was run/.test(p), '仍寫死 abort 的結果')
+  assert.match(p, /after `PAI_CODEX_POLL_CAP`, what it printed and its exit code belong in the one failure finding of step 3/, 'step 4 叫 agent 不要記，與 step 3 矛盾')
+  for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
+    const md = readFileSync(join(__dirname, '..', 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.ok(!/`codex-call still answered RUNNING at the poll cap`、N 用 0/.test(md), `${skill}/SKILL.md 仍把 N 寫死成 0`)
+    assert.ok(md.includes('codex-call still answered RUNNING at the poll cap; --abort printed: <--abort 的 stdout，空的寫 nothing>'), `${skill}/SKILL.md 沒有寫出 --abort 實際印的字`)
+    assert.match(md, /N 用那次 `--abort` 自己的 exit code/)
+  }
 })
 
 test('#76 文件：兩份 SKILL.md 的 Backend B 輪詢與刪除命令與 engine 產生的相同；prompt、codex-call 的註解、SKILL.md 都不再保證不會無限輪詢', async () => {
