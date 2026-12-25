@@ -4,6 +4,8 @@
 # **每一則都帶 `--_selftest-payload` 或 `--_selftest-sleep`**：HOME 不隔離憑證（見 codex-call-args.bats 檔頭），
 # 檢查若錯放行，沒有鉤子的呼叫會真的發 HTTPS。HOME 指向空目錄，隔離 run base。
 
+bats_require_minimum_version 1.5.0   # `run --separate-stderr`
+
 setup() {
   BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
@@ -80,11 +82,10 @@ os.replace(p+".new",p)' "$T/emptyhome/.cache/codex-call/runs"
   id=$(cat "$T/id.txt")
   [[ "$id" =~ ^[A-Za-z0-9]{32}$ ]]
   for _ in $(seq 1 80); do
-    run raw --poll "$id"
+    run --separate-stderr raw --poll "$id"
     [ "$output" = "RUNNING" ] || break
     sleep 0.25
   done
   [ "$status" -eq 2 ]
-  # `run` merges stderr into $output, and a failed poll prints the worker.log tail there first
-  [[ "$output" == *"FAILED 1 meta.json has no model or no effort"* ]]
+  [[ "$output" == "FAILED 1 meta.json has no model or no effort"* ]]
 }

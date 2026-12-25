@@ -54,7 +54,7 @@ Swift script wrapper，取代原本的 `codex exec --full-auto`。設計目的�
 | Hard timeout | 不可靠 | ✓ URLSession + DispatchSemaphore wait timeout |
 | OAuth refresh | CLI 自動 | 自帶 refresh + flock 防 race |
 | 計費 | ChatGPT 訂閱 | ChatGPT 訂閱（同一條 OAuth）；**`--auth api-key`**（#112）改送 `api.openai.com/v1/responses`，key 只從 `CODEX_API_KEY`／`OPENAI_API_KEY` 讀，費用記在那把 key 的 API 帳上；環境裡有 key 不算選了這條路，兩條路之間沒有自動退路 |
-| service_tier=fast | CLI 接受（內部翻譯成 priority）| **接受 `fast`/`priority`/`flex`**，內部翻譯與 codex CLI 一致 |
+| service_tier=fast | CLI 接受（內部翻譯成 priority）| **接受 `fast`/`priority`/`flex`**，內部翻譯與 codex CLI 一致；回應實際使用的 tier 印在 stderr，與要求的不同時以 `warning:` 開頭（#111）|
 | Cold start | ~50ms (subprocess) | ~1.5s（swift compile + cache）|
 | 依賴 | `codex` CLI 安裝 | macOS 內建 swift（Xcode CLT）|
 | 背景執行 | 無 | **`--detach` / `--poll <id> [--wait N]` / `--abort <id>`**（#37）：worker 是單一程序，生存靠 `fcntl` record lock、身分靠 `F_GETLK` 持鎖者 pid、只收 CSPRNG run id 不收路徑。終態「恰好回報一次」= 三個機制：`<id>/claim` 的 fcntl 鎖（**由 detach 與 run 一起建立**，caller 永不建立）、印出前 `reported` 落地、沒有 claim 不刪不印（契約 §2；發訊號不在其內——止血由 worker 鎖單獨回答）。**`--force-reap <id>`**（round 10）是人下達的逃生命令：lock 被 `rm`／置換／換成 FIFO 之後 poll／abort 都不保證（契約 §9 S9-1／S9-2），它不信任 lock、以 argv 找 worker、繞過 claim 直接清——engine 的 prompt 不得自動用它。契約：`references/codex-call-contract.md` |

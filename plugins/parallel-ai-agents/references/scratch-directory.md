@@ -48,6 +48,6 @@ base 目錄（`pai-ensemble-scratch-<uid>`）必須是這個使用者自己的�
 - **席次與 `scratch-cleanup` 看到的 `TMPDIR` 不同**：清理步驟找不到那個目錄。
 - **建立命令回 `UNAVAILABLE`**：席次改用 `mktemp -d`，目錄名是隨機的，只有席次自己能刪；`stats.scratch.cleaned` 是 `false`，並有一則 INFO。
 - **呼叫端自己指定的暫存目錄**：`scratch-cleanup` 不知道它在哪裡，由席次自己刪子目錄、呼叫端刪整個目錄。`stats.scratch.cleaned` 是 `true` 不代表它也清了。
-- **codex 席次的暫存 prompt 檔**：被 SIGKILL 時留下（見〈位置〉），結尾那一次清理不涵蓋它。
+- **codex 席次的暫存 prompt 檔**（`pai-codex-bundle.*`、`pai-codex-prompt.*`）：被 SIGKILL 時留下（見〈位置〉），結尾那一次清理與 codex-call 自己的 24 h GC 都不涵蓋它，要手動刪。
 - **Backend B（TeamCreate）**：沒有引擎，模板只帶 CLEANUP 段落（席次用 `mktemp -d` 並自己刪），沒有指定位置，也沒有結尾的清理步驟。
 - 這些都是寫給 agent 的指示。席次是否照做沒有機制保證，結尾那一次清理就是為此而設。
