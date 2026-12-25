@@ -100,14 +100,15 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
 @test "live worker: a run started with --auth api-key is sent to the API with the key, one without it to ChatGPT" {
   serve ok
   local a=LoopbackWorkerApiKey000000000001 c=LoopbackWorkerChatGPT00000000001
-  unsent_run "$a" --auth api-key
+  unsent_run "$a" --auth api-key --instructions "the instructions"
   unsent_run "$c"
   CODEX_API_KEY="$FAKE_KEY" worker "$a"
   worker "$c"
   [ "$(req 'r[0]["path"], r[1]["path"]')" = "('/v1/responses', '/backend-api/codex/responses')" ]
   [ "$(req 'r[0]["headers"]["authorization"], r[1]["headers"]["authorization"]')" = "('Bearer $FAKE_KEY', 'Bearer selftest-token')" ]
   [ "$(req '"summary" in b["reasoning"], "summary" in json.loads(r[1]["body"])["reasoning"]')" = "(False, True)" ]
-  [ "$(req 'b["input"][0]["content"][0]["text"]')" = "the prompt" ]
+  # 其餘每一欄都從 meta.json 與 prompt.txt 來，worker 少傳一個就是默默換掉呼叫端給的值
+  [ "$(req 'b["input"][0]["content"][0]["text"], b["model"], b["reasoning"]["effort"], b["instructions"]')" = "('the prompt', 'm', 'e', 'the instructions')" ]
   run --separate-stderr "$BIN" --poll "$a"
   [ "$status" -eq 0 ]
   [ "$output" = "DONE $BASE/$a.out.md" ]
@@ -136,6 +137,14 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   [[ "$stderr" == *"[codex-call] warning: service_tier requested=fast served=default"* ]]
 }
 
+@test "live call: --image and --instructions reach the request (#87)" {
+  base64 -D <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' >"$T/dot.png"
+  serve ok
+  run --separate-stderr call --image "$T/dot.png" --instructions "the instructions" "hi"
+  [ "$status" -eq 0 ]
+  [ "$(req '[c["type"] for c in b["input"][0]["content"]], b["instructions"]')" = "(['input_text', 'input_image'], 'the instructions')" ]
+}
+
 @test "live call: --json-schema reaches the request and the reply check (#92)" {
   printf '{"type":"object","properties":{"b":{},"a":{}}}' >"$T/s.json"
   serve ok
@@ -147,7 +156,22 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   [ "$(req 'list(b["text"]["format"]["schema"]["properties"])')" = "['b', 'a']" ]
 }
 
+@test "live call: a failed reply that carries its usage reports it before the error (#52)" {
+  http failed 200 'Content-Type: text/event-stream' "$(events "$DELTA" '{"type":"response.failed","response":{"status":"failed","service_tier":"default","error":{"code":"server_error","message":"boom"},"usage":{"input_tokens":7,"output_tokens":3}}}')"
+  serve failed
+  rm -f "$T/out.md"
+  run --separate-stderr call --service-tier fast "hi"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"[codex-call] usage input=7 cached_input=0 output=3 reasoning=0"*"service_tier requested=fast served=default"*"error: "*"boom"* ]]
+  [ ! -e "$T/out.md" ]
+}
+
 # ── 有沒有送出（#89）──────────────────────────────────────────────────────────
+
+@test "exit status: the body counts as sent from the moment the request starts" {
+  # `max-time + 5 s` 的兜底逾時在這裡造不出來（URLSession 自己先逾時）；它回 1 而不是 4，靠的是這兩行的順序
+  [ "$(grep -B1 '^    session.dataTask(with: req).resume()$' "$BIN" | head -1)" = "    requestBodyMayBeSent = true" ]
+}
 
 @test "exit status: a refused connection is 4 — nothing was sent" {
   URL="http://127.0.0.1:$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
