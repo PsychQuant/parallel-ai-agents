@@ -9,11 +9,11 @@
 # `plugins/pai-lenses/scripts/validate.py` 的 `collector_wiring` 只在「該 profile 有 pack CSV」時
 # 才看、只印 warning，且自承是啟發式；這裡是主 plugin 這一側的閘門：以目錄 glob 列舉，新增第五支
 # `ensemble-*-review` 時自動涵蓋，漏接就紅。**`ensemble-compose` 不在這裡**（它的 collector 只在
-# `--base` 時跑，形狀不同），它的接線目前沒有機器閘門。
+# `--base` 時跑，形狀不同），它的接線目前沒有機器閘門 —— 只有 `warnings` 那一條判準也對它跑（#41）。
 #
 # 判準是 SKILL.md 的**結構**，不是「某個字出現在檔案某處」（#65 verify R1：先前的版本只 grep 字，
 # 把呼叫改成「⚠️ **不要**呼叫 …」、刪掉模板的 customLenses、刪掉報表段的 provenance 仍 5/5 綠）。
-# 下面的 `wiring` 以 markdown 的 fenced block 與 `Phase N` 標題切段，四條判準：
+# 下面的 `wiring` 以 markdown 的 fenced block 與 `Phase N` 標題切段，五條判準：
 #
 #   派發模板     ```json / jsonc / javascript / js fenced block，**位於某個 `Phase N` 段內**，有 `profile` 鍵，
 #                且另有至少一個派發標記鍵（`agentModel` / `contextBlock` / `codexEnabled` / `replicas` /
@@ -33,6 +33,9 @@
 #                別印／免印／`不` 緊接 `印`（不印、不再印…）／don't／never／skip…）裡的任何一個。
 #                這是**同句共現 ＋ 固定否定詞表**的啟發式，不是語意判讀：表外的否定寫法（例如「provenance
 #                行可以拿掉」）它看不出來。
+#   warnings     派發段之後的 `Phase N` 段裡，有一句同時含 `warnings` 與「印」／print 與「逐條」，且沒有否定詞
+#                （同一個啟發式、同樣的限制）。collector 的警告與個人 lens 撞名的提示（#41）只走 `warnings`，
+#                報表不逐條印就沒有人看得到。
 #
 # 寫作約束（判準的前提，改 SKILL.md 時要守）：
 #   - 反例／錯誤示範的 json/js block 若同時帶 `profile` 與派發標記鍵，而且寫在某個 `Phase N` 段內，
@@ -62,7 +65,7 @@ review_skills() {
 
 profile_of() { local n="${1#ensemble-}"; printf '%s\n' "${n%-review}"; }
 
-# wiring check <SKILL.md> <profile> <collector|customLenses|profile|provenance|all>
+# wiring check <SKILL.md> <profile> <collector|customLenses|profile|provenance|warnings|all>
 #   → 每個失敗印一行 `FAIL <判準>: …`，有任何失敗 exit 1
 # wiring mutate <SKILL.md> <profile> <mutation>...
 #   → 就地改寫；任一 mutation 找不到錨點 exit 3
@@ -84,6 +87,7 @@ PROFILE_VAL = re.compile(r'^\s*"?profile"?\s*:\s*["\']([^"\']*)["\']')
 CUSTOM_KEY = re.compile(r'^\s*"?customLenses"?\s*:')
 PROV = re.compile(r'(?<![A-Za-z])provenance', re.I)
 PRINT = re.compile(r'印|print', re.I)
+WARN = re.compile(r'`warnings`.*逐條')
 NEG = re.compile(r"不要|不必|不用|不需|無需|無須|勿|禁止|跳過|省略|別印|免印|不(?:再|會)?印"
                  r"|don't|do not|never|skip", re.I)
 # 派發模板除了 `profile` 之外至少要有其中一個：只帶 `profile` 的反例 block 不算派發模板（#65 verify R2-7）
@@ -162,9 +166,9 @@ def paragraphs(lines, infence, pred):
     return paras
 
 
-def prov_sentence_ok(joined):
+def print_sentence_ok(joined, what):
     for s in re.split(r'[。！？；]', joined):
-        if PROV.search(s) and PRINT.search(s) and not NEG.search(s):
+        if what.search(s) and PRINT.search(s) and not NEG.search(s):
             return True
     return False
 
@@ -205,12 +209,11 @@ def check(lines, want):
                         fails.append(("profile", f"第 {i + 1} 行 profile={v!r}，應為 {prof!r}"
                                                  + ("（改成 custom 會換掉 profile.title）" if v == "custom" else "")))
 
-    if want in ("all", "provenance"):
-        later = lambda i: phase_of[i] is not None and phase_of[i][0] > dphase[0]
-        if not any(prov_sentence_ok("".join(lines[i].strip() for i in p))
-                   for p in paragraphs(lines, infence, later)):
-            fails.append(("provenance", f"派發段（Phase {dphase[0]}）之後的 Phase 段沒有一句（未否定的）"
-                                        "「印 provenance 行」指令"))
+    later = lambda i: phase_of[i] is not None and phase_of[i][0] > dphase[0]
+    for name, what, order in (("provenance", PROV, "印 provenance 行"), ("warnings", WARN, "逐條印 `warnings`")):
+        if want in ("all", name) and not any(print_sentence_ok("".join(lines[i].strip() for i in p), what)
+                                             for p in paragraphs(lines, infence, later)):
+            fails.append((name, f"派發段（Phase {dphase[0]}）之後的 Phase 段沒有一句（未否定的）「{order}」指令"))
     return fails
 
 
@@ -275,6 +278,13 @@ def mutate(lines, name):
         for b in disp:
             drop.update(range(b["start"], b["end"] + 1))
         return [l for i, l in enumerate(lines) if i not in drop]
+    if name == "drop-render-warnings":
+        # 只拿掉報表段的 `warnings` 字樣，provenance 指令原封不動
+        if not disp:
+            return None
+        dn = phase_of[disp[0]["start"]][0]
+        return [l.replace("`warnings`", "警告") if phase_of[i] is not None and phase_of[i][0] > dn else l
+                for i, l in enumerate(lines)]
     if name in ("drop-render-provenance", "negate-render-provenance", "negate-render-provenance-buyin"):
         if not disp or phase_of[disp[0]["start"]] is None:
             return None
@@ -385,7 +395,7 @@ expect_red_everywhere() {
   [ "$output" = "ensemble-a-review" ]
 }
 
-# ── 對真實 skill 的四條判準 ──
+# ── 對真實 skill 的五條判準 ──
 
 @test "collector：每一支 review skill 在派發段的 fenced shell block 以自己的 profile 呼叫 pai-collect-lens-layers，且在派發之前" {
   check_all collector
@@ -401,6 +411,13 @@ expect_red_everywhere() {
 
 @test "provenance：每一支 review skill 在派發之後的 Phase 段指示印 provenance 行" {
   check_all provenance
+}
+
+@test "warnings：每一支 review skill 與 ensemble-compose 在派發之後的 Phase 段指示逐條印 warnings（#41）" {
+  check_all warnings
+  run wiring check "$SKILLS/ensemble-compose/SKILL.md" custom warnings
+  echo "$output"
+  [ "$status" -eq 0 ]
 }
 
 # ── mutation：每條判準都要看得到它變紅（#65 verify R1）──
@@ -456,6 +473,17 @@ expect_red_everywhere() {
 
 @test "mutation（verify R2-2）：報表段的 provenance 指令改成「provenance 行一律不印。」→ provenance 紅" {
   expect_red_everywhere provenance negate-render-provenance-buyin
+}
+
+@test "mutation：報表段不提 warnings → warnings 紅（含 ensemble-compose），provenance 不受影響（#41）" {
+  expect_red_everywhere warnings drop-render-warnings
+  local f="$BATS_TEST_TMPDIR/compose.md"
+  cp "$SKILLS/ensemble-compose/SKILL.md" "$f"
+  wiring mutate "$f" custom drop-render-warnings
+  run wiring check "$f" custom warnings
+  [ "$status" -eq 1 ]
+  [[ "$output" == "FAIL warnings:"* ]]
+  wiring check "$f" custom provenance
 }
 
 @test "mutation（verify R2-7）：Phase 段外與派發段內各插一個 profile=custom 的反例 block → 仍全綠" {

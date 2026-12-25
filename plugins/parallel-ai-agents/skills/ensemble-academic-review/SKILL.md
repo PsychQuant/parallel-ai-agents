@@ -718,7 +718,7 @@ Codex prompt 應包含：
 
 產出本輪比較表：
 
-0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。
+0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條，含個人 lens 撞名的「提示：」，#41）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。
 1. **去重**：相同問題 → 合併，標註來源
 2. **severity 以最高為準**
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity

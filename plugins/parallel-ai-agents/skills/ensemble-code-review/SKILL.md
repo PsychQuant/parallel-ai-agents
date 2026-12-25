@@ -553,7 +553,7 @@ Codex 正常完成（輪詢命令印出 `DONE <path>`）時，照 2b 第 3 步�
 
 產出比較表：
 
-0. **Provenance 行**（#29）：findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。**沒裝 lens pack 時也要印** —— 換了刻度不說，是 eval 數字不可比的根源。
+0. **Provenance 行**（#29）：findings 表之前先印 lens 來源一行（+ `warnings` 逐條，含個人 lens 撞名的「提示：」，#41）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。**沒裝 lens pack 時也要印** —— 換了刻度不說，是 eval 數字不可比的根源。
 1. **去重**：相同檔案 + 相似描述 → 合併，標註來源 `[team:architecture+codex]`
 2. **severity 以最高為準**：如果 correctness 說 MEDIUM 但 codex 說 HIGH → HIGH
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity

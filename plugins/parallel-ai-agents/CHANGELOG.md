@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > 一個量級**，且回流工具連三輪不收斂（每輪的修法都讓 HIGH 變多）。拆開之後：使用者現在
 > 裝得到層 ②，回流工具在自己的 issue 裡從頭想。三輪換來的 29 條缺陷清單已逐條寫進 #39 當規格。
 > #33 的另外兩項待決需求（user 層單檔 vs 一檔一 profile、公共層更新後的 reverse 提示）
-> **不在 #39 範圍內**，已另開 **#41**；層 ① 的 lens 沒有 bump 閘門則是 **#42**。
+> **不在 #39 範圍內**，由 **#41** 處理（見下方 Added）；層 ① 的 lens 沒有 bump 閘門則是 **#42**。
 
 ### Security
 
@@ -71,6 +71,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **個人 lens 和內建或已安裝的 `pai-lenses` 撞名時，報表會提示（#41）**。`~/.claude/pai-lenses/<profile>.csv` 裡的一條 lens
+  被公共層收錄之後，本機那條會安靜地被忽略，看起來還在生效。`bin/pai-collect-lens-layers` 現在多產生兩種提示，放在原本的
+  `warnings`，五個 skill 都逐條照印：
+  - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）；
+  - 內容不同、沒標 `override`：「沒生效，要取代請標 override」。
+  - 只提示，不刪、不改任何檔案，`lenses`／`layers` 的輸出不變。「內容相同」比 `focus` 與 `needsSrt`，比的是 CSV 解析後的值
+    （引號、欄位順序、BOM、CRLF、頭尾空白不算差異），其餘逐字比；比的對象是沒有這條個人 lens 時實際在跑的那一條。
+    完整規則見 `references/lens-layers.md` §5。
+  - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。
+  - 測試：bats 11 條；node 1 條，逐一放一條個人 lens，拿 collector 的提示對 harness 實際的疊加結果。
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
@@ -112,9 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     整份複製 catalog 造成的欄位錯位，全部改為 error
 - CI 帶 `--base` 並改 `fetch-depth: 0` —— 預設 shallow clone 會讓 `git diff base...HEAD` 失敗，
   bump 檢查會安靜地不存在。
-- `test/skill-lens-wiring.bats`（#40）：22 個 case（`grep -c "^@test" test/skill-lens-wiring.bats`）。以
+- `test/skill-lens-wiring.bats`（#40）：24 個 case（`grep -c "^@test" test/skill-lens-wiring.bats`）。以
   `skills/ensemble-*-review/` glob 列舉每一支專屬 review skill，依 markdown 的 fenced block 與 `Phase N` 標題
-  切段做**結構**檢查，四條判準：派發段的 shell fenced block 有一行**命令形狀**的
+  切段做**結構**檢查，五條判準（第五條「逐條印 `warnings`」是 #41 加的，也對 `ensemble-compose` 跑）：派發段的 shell fenced block 有一行**命令形狀**的
   `python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" <自己的 profile>`（行首即 `python3`，
   因此行尾註解 `true # python3 …`、`echo '…'`、`true || python3 …` 都不算；#65 verify R2-1）且在派發模板之前；
   每個派發模板（`Phase N` 段內、含 `profile` 鍵**與**另一個派發標記鍵的 json / javascript block —— 只帶
@@ -1052,7 +1062,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 45 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）。
+  本檔現為 56 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 11 個是 #41 加的）。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

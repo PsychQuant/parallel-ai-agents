@@ -19,6 +19,9 @@ harness 讀不到」的那兩層，結果由 skill 併進 `args.customLenses`。
 
 CSV 解析一律委派 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats 覆蓋的單一真相源）。
 
+`warnings` 除了各層損壞的警告，還有個人 lens（層 ③）與公共層（內建清單、已安裝的 pack）撞名時的提示
+（#41，見 `public_layer_hints`）：以「提示：」開頭，只供報表照印；`lenses`／`layers` 不因此改變，也不動任何檔案。
+
 status 語意（對應 spec D5「缺席與損壞分開處理」）：
   absent       沒裝 → 靜默，不產生 warning
   ok           正常
@@ -52,6 +55,7 @@ version 是被選中的**實際目錄名**（含 prerelease／build 後綴），
 
 退出碼：0（含全部缺席）；2 用法錯。
 """
+import csv
 import hashlib
 import json
 import os
@@ -63,6 +67,9 @@ from pathlib import Path
 
 PACK_PLUGIN = "pai-lenses"
 PARSER = Path(__file__).resolve().parent / "pai-parse-lens-csv"
+# 內建 lens（層 ①）的唯讀投影，由 `references/regen-builtin-lenses.sh` 從 harness 的 PROFILES 產生、CI 擋漂移。
+# 只用來比對撞名（#41），內建 lens 照舊由 harness 自己供給。
+BUILTIN_CATALOG = Path(__file__).resolve().parent.parent / "references" / "builtin-lenses.csv"
 
 # ── semver：與 `plugins/pai-lenses/scripts/validate.py` 的 `SEMVER` + `version_tuple` **逐字同義**（#56）──
 # 先前這裡是 `^(\d+)\.(\d+)\.(\d+)` + `match()`（prefix match）、key 只取 core（丟掉 prerelease）：
@@ -325,6 +332,55 @@ def parse_csv(path):
     return lenses, "ok", None
 
 
+def builtin_lenses(profile):
+    """內建清單裡這個 profile 的 lens，形狀同 `pai-parse-lens-csv` 的輸出。
+
+    不委派給它：這份清單多一個 `profile` 欄、一檔裝所有 profile，而它不輸出 profile。"""
+    with open(BUILTIN_CATALOG, newline="", encoding="utf-8") as f:
+        return [dict({"key": r["key"].strip(), "focus": r["focus"].strip()},
+                     **({"needsSrt": True} if r["needsSrt"] == "true" else {}))
+                for r in csv.DictReader(f) if r["profile"] == profile]
+
+
+def lens_content(lens):
+    """兩條同 key 的 lens「內容相同」比的是什麼（#41）：`key`、`override`、`_layer` 以外的每一個欄位，
+    也就是現在的 `focus` 與 `needsSrt`。寫成排除法，日後 parser 多出欄位時自動納入，不會誤說「可刪」。
+    `override` 不算內容：它決定要不要取代，不決定 reviewer 收到什麼。
+
+    `focus` 是 CSV 解析後的文字（引號、欄位順序、BOM 都已經不在），頭尾空白由解析器去掉；這裡只再把
+    CRLF／CR 換成 LF（Windows 存檔會改欄內換行）。其餘逐字比，不猜哪些差異「不重要」。"""
+    content = {k: v for k, v in lens.items() if k not in ("key", "override", "_layer")}
+    content["focus"] = content["focus"].replace("\r\n", "\n").replace("\r", "\n")
+    return content
+
+
+def public_layer_hints(builtin, lenses, pack_version, user_csv):
+    """個人 lens 與公共層撞名時的提示（#41）。只產生文字，不改 `lenses`。
+
+    比對的對象是**沒有這條個人 lens 時實際在跑的那一條**，所以照 harness 的規則疊一遍（先到的勝，
+    標 `override` 的取代；`workflows/ensemble-workflow.js` 的 lensProvenance 迴圈，node 測試對兩邊的結果）：
+      - 內容相同 → 刪掉本機這條，跑的 lens 不變（標了 `override` 也一樣）；
+      - 內容不同、沒標 `override` → 它被忽略，一個 agent 都不會派。
+    佔著這個 key 的是同一個檔案前面的個人 lens 時不提示：那不是公共層收錄了它。"""
+    where = {"builtin": "內建清單（層 ①）", "pack": f"已安裝的公共包（{PACK_PLUGIN} {pack_version}）"}
+    hints, running = [], {}
+    for lens in [dict(l, _layer="builtin") for l in builtin] + lenses:
+        key, content = lens["key"], lens_content(lens)
+        if key in running:
+            layer, current = running[key]
+            if lens["_layer"] == "user" and layer != "user":
+                if content == current:
+                    hints.append(f"提示：個人 lens「{key}」已收錄，本機可刪 —— {where[layer]}已有同名、內容相同的 lens，"
+                                 f"刪掉後跑的 lens 不變（{user_csv}）。")
+                elif not lens.get("override"):
+                    hints.append(f"提示：個人 lens「{key}」沒生效，要取代請標 override —— {where[layer]}已有同名、"
+                                 f"內容不同的 lens，本機這一條被忽略；想兩條都跑就換一個 key（{user_csv}）。")
+            if not lens.get("override"):
+                continue
+        running[key] = (lens["_layer"], content)
+    return hints
+
+
 def main():
     if len(sys.argv) != 2:
         print("用法：pai-collect-lens-layers <profile>", file=sys.stderr)
@@ -395,6 +451,16 @@ def main():
         "version": None,
         "status": user_status,
     })
+
+    # ── 個人 lens 與公共層撞名的提示（#41）──
+    if user_status == "ok":
+        try:
+            builtin = builtin_lenses(profile)
+        except (OSError, UnicodeDecodeError, csv.Error, KeyError, AttributeError) as e:
+            builtin = []
+            warnings.append(f"讀不到內建 lens 清單（{BUILTIN_CATALOG}）：{e!r} —— 個人 lens 沒有和內建的比對，"
+                            "載入不受影響。")
+        warnings += public_layer_hints(builtin, lenses, pack_version, user_csv)
 
     json.dump({"lenses": lenses, "layers": layers, "warnings": warnings},
               sys.stdout, ensure_ascii=False)
