@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING：engine 與 `codex-call` 不再有內建的 model／effort 預設（#49）**。以前沒傳時用 release 當下寫死的一組值，換代之後會過時，然後默默跑在沒人選的模型上。現在少給任一個就停下，不派發、不送出請求。
   - **`codex-call`**：新的呼叫（同步或 `--detach`）必須同時給 `--model` 與 `--effort`。少給、空字串或只有空白 → exit 1，在讀 prompt、讀 auth、建立 run 之前，訊息點名缺的旗標。`--poll`／`--abort`／`--force-reap` 不需要。
-  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
+  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）；值不是 `[A-Za-z0-9._-]` 的 1 到 64 字元時也一樣，和 `references/codex-governance.md` 的檢查相同。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
   - **呼叫端要做的事**：兩個值都已經明確傳的不用改；其餘的兩個都傳（可照 `references/codex-governance.md` 從 codex-pro 解析），或在 engine 傳 `codexEnabled: false`。釘選 `codex-call` 快照的下游在更新快照前，先確認每一個呼叫都傳兩個值，額度探測這類小呼叫也算。遷移說明在 `references/codex-call-contract.md` §8。
   - **skill**：`references/codex-governance.md` 新增「解析失敗時」：codex-pro 缺席、或哪一層都沒有給值時，整個審閱停在清楚的訊息，不派發任何 agent，也不自己改成不跑 Codex。那段命令成功時把兩個值印在 stdout。舊路徑（Backend B）以前沒寫要先解析，命令又讀另一次 Bash 呼叫設的變數（到那裡已經是空的）；現在派發前先解析、把字面值填進命令。`ensemble-eval --codex` 以前沒寫要傳這兩個值，已補上。
   - 測試：新增 `test/codex-call-required.bats`，7 個 case（`grep -c "^@test" test/codex-call-required.bats`），與 `test/codex-governance.bats`，7 個 case（`grep -c "^@test" test/codex-governance.bats`）——後者把文件裡的解析命令抽出來執行；`ensemble-workflow.test.mjs` 新增 3 則。既有測試的每個呼叫都改成明確傳兩個值。

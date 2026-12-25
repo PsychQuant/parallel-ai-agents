@@ -64,8 +64,8 @@
  *                                                     that copied codex-call elsewhere must copy both, or pass codexBundlePath.
  *   codexModel   : string                            — model for the cross-model codex leg. REQUIRED when that leg is on
  *                                                     (codexEnabled: true, or a profile that turns it on by default: code,
- *                                                     academic). There is no built-in default (#49): absent, null, blank or a
- *                                                     non-string THROWS before any dispatch. Skills resolve it with
+ *                                                     academic). There is no built-in default (#49): absent, null, or anything
+ *                                                     but 1-64 characters of [A-Za-z0-9._-] THROWS before any dispatch. Skills resolve it with
  *                                                     references/codex-governance.md (#23). Not read when the leg is off.
  *   codexEffort  : string                            — reasoning effort for the codex leg; same rule as codexModel
  *   codexServiceTier: string | null                  — codex-call --service-tier for the codex leg (#122). Absent / null / '' →
@@ -164,7 +164,7 @@
  * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
  * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), an invalid
  * codexServiceTier (#122), a text arg given as an object or an array (#117), and a codex leg that is on without
- * codexModel or codexEffort (#49), which THROW before any dispatch (arg-contract violations — callers wanting a soft failure must validate before
+ * a well-formed codexModel and codexEffort (#49), which THROW before any dispatch (arg-contract violations — callers wanting a soft failure must validate before
  * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent agentEffort mean
  * "send no effort"; null/''/absent checkpointDir mean the default location; null/''/absent
  * codexServiceTier mean 'fast'.
@@ -1882,7 +1882,7 @@ function codexPrompt(profile, A, ck) {
   }
   const codexCall = [
     shQuote(wrapper), '--detach',
-    '--model', shQuote(A.codexModel), // #22 / #49: from the caller only; presence checked before dispatch
+    '--model', shQuote(A.codexModel), // #22 / #49: from the caller only; shape checked before dispatch
     '--effort', shQuote(A.codexEffort),
     '--service-tier', shQuote(A.codexServiceTier || 'fast'), // #122; shape checked before dispatch
     '--max-time', shQuote(String(maxTime)),
@@ -2041,7 +2041,8 @@ if (A.checkpointRun != null && A.checkpointRun !== '' && typeof A.checkpointRun 
 // codexServiceTier (#122): checked even when the codex leg is off, so a typo fails the same way in
 // every run. Only the shape is checked — codex-call passes names it does not translate through to
 // the backend unchanged, and the backend's tier list changes without a release here.
-if (A.codexServiceTier != null && A.codexServiceTier !== '' && (typeof A.codexServiceTier !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(A.codexServiceTier))) {
+const CODEX_ARG_RE = /^[A-Za-z0-9._-]{1,64}$/ // the characters references/codex-governance.md accepts
+if (A.codexServiceTier != null && A.codexServiceTier !== '' && (typeof A.codexServiceTier !== 'string' || !CODEX_ARG_RE.test(A.codexServiceTier))) {
   throw new Error(`invalid codexServiceTier ${JSON.stringify(A.codexServiceTier)} — must be a tier name of 1-64 characters from [A-Za-z0-9._-] (for example fast, flex, ultrafast; unset/null/'' = fast)`)
 }
 // Text args (#117): an object or an array would reach a prompt as "[object Object]" (or its members joined by
@@ -2170,11 +2171,13 @@ if (assembled.length === 0) {
 // replicas=1), then clamp replicas against the remaining budget.
 const codexOn = A.codexEnabled != null ? !!A.codexEnabled : !!profile.codexDefault
 // #49: no built-in model or effort. A fixed value goes stale and then runs a model nobody chose, so a
-// codex leg without both is an arg-contract violation, like an invalid agentModel.
-const missingCodexArgs = ['codexModel', 'codexEffort'].filter((k) => typeof A[k] !== 'string' || !A[k].trim())
-if (codexOn && missingCodexArgs.length) {
+// codex leg without both is an arg-contract violation, like an invalid agentModel. Same shape as the tier:
+// codexModel also stands in the first sentence of the codex seat's prompt, where a line break would let the
+// rest of the value read as an instruction of the engine's.
+const badCodexArgs = ['codexModel', 'codexEffort'].filter((k) => typeof A[k] !== 'string' || !CODEX_ARG_RE.test(A[k]))
+if (codexOn && badCodexArgs.length) {
   throw new Error(
-    `the codex leg is on but ${missingCodexArgs.map((k) => `${k} (got ${JSON.stringify(A[k]) ?? 'nothing'})`).join(' and ')} must be a non-empty string — the engine has no built-in model or effort. Resolve both with references/codex-governance.md and pass them as args, or pass codexEnabled: false for a run without Codex.`
+    `the codex leg is on but ${badCodexArgs.map((k) => `${k} (got ${JSON.stringify(A[k]) ?? 'nothing'})`).join(' and ')} must be a name of 1-64 characters from [A-Za-z0-9._-] — the engine has no built-in model or effort. Resolve both with references/codex-governance.md and pass them as args, or pass codexEnabled: false for a run without Codex.`
   )
 }
 const maxAgents = Math.min(30, Math.max(4, Math.floor(Number(A.maxAgents) || MAX_AGENTS)))
