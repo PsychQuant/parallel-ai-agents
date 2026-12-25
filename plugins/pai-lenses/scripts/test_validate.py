@@ -3309,7 +3309,9 @@ for i in red:
 for i in rules:
     if rules[i] == "skip" and mut:
         red.append(i)
-    elif rules[i] == "skip" and args == ["--only", i]:
+    elif rules[i] == "then-skip" and mut and "突變" not in before:
+        red.append(i)
+    elif (rules[i] == "skip" or rules[i] == "then-skip" and mut) and args == ["--only", i]:
         print("↷ 第 %s 項 樁：跳過（沒有 /no-such-tool，或它在這裡跑不起來）" % i)
 if red:
     print("（紅的項目 %d 個：%s）" % (len(red), "、".join(red)))
@@ -3318,21 +3320,21 @@ sys.exit(1 if red else 0)
 
     def _item_suite_harness(self, td, desc):
         """`oracle-inverted` 守備單位的樁：一個靶（說明是 `desc`）、一支收 `--list`／`--only` 的假 selfcheck。`rules.json` 決定哪一項紅：`"mut"` 突變時紅；
-        `"busy"` 前置檢查之後不論哪一棵樹都紅（負載上來了）；`"once"` 只在突變體的第一次執行紅；`"stops"` 同 `"busy"`，但突變體跑過第二次之後就不紅了；`"skip"` 突變時紅、對照時因為缺工具被跳過（rc=0）；鍵是「沒跑完」時，那一次印不出紅的項目就結束。
-        回 `(run, calls)`：`run(rules, *旗標)` 跑一輪 `main()`（快取檔每次都是新的），`calls()` 是前置檢查之後的每一次執行（哪一棵樹、哪些項目）。"""
+        `"busy"` 前置檢查之後不論哪一棵樹都紅（負載上來了）；`"once"` 只在突變體的第一次執行紅；`"stops"` 同 `"busy"`，但突變體跑過第二次之後就不紅了；`"skip"` 突變時紅、對照時因為缺工具被跳過（rc=0）；`"then-skip"` 突變體第一次紅、對照綠、再跑那一次被跳過；鍵是「沒跑完」時，那一次印不出紅的項目就結束。
+        回 `(run, calls)`：`run(rules, *旗標)` 跑一輪 `main()`（快取檔每次都是新的，除非給 `cache=` 檔名），`calls()` 是前置檢查之後的每一次執行（哪一棵樹、哪些項目）。"""
         import contextlib, io, json
         sys.path.insert(0, str(HERE)); import mutation_check as M
         (td / "u.py").write_text("y = 1\n")
         chk = td / "chk.py"; chk.write_text(self._FAKE_SELFCHECK, encoding="utf-8")
         suites = {"oracle-inverted": (td / "u.py", lambda: [sys.executable, str(chk)], td)}
         log, seq = td / "calls.log", iter(range(1000))
-        def run(rules, *extra):
+        def run(rules, *extra, cache=None):
             (td / "rules.json").write_text(json.dumps(rules)); log.write_text("")
             keep = (M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv)
             buf = io.StringIO()
             try:
                 M.SUITES, M.MUTATIONS, M.SUITE_INPUTS = suites, [(desc, "y = 1", "y = 'MUT'", "oracle-inverted")], {"oracle-inverted": [(td, ["chk.py"])]}
-                sys.argv = ["mutation_check.py", "--cache", str(td / ("cache-%d.json" % next(seq))), *extra]
+                sys.argv = ["mutation_check.py", "--cache", str(td / (cache or "cache-%d.json" % next(seq))), *extra]
                 with contextlib.redirect_stdout(buf):
                     rc = M.main()
             finally:
@@ -3436,7 +3438,7 @@ sys.exit(1 if red else 0)
             # 紅過一次、重跑就綠：每一項都在這個突變體上綠過，是存活
             rc, out = run({"9": "once"}, "--no-cache")
             self.assertEqual(calls(), ["突變 整套", "原樣 9", "突變 9"])
-            self.assertIn("殺掉 0 / 存活 1", out); self.assertIn("9 紅過一次，重跑就綠了", out)
+            self.assertIn("殺掉 0 / 存活 1", out); self.assertIn("9 紅過一次，單獨重跑沒有再紅", out)
             # 負載要到對照跑完之後才下降：對照也紅，停在判不出來，不會因為那一項平常是綠的就算殺掉
             rc, out = run({"9": "stops"}, "--no-cache")
             self.assertIn("靶壞 1", out); self.assertEqual(calls(), ["突變 整套", "原樣 9"])
@@ -3449,6 +3451,36 @@ sys.exit(1 if red else 0)
             rc, out = run({"沒跑完": "busy"})
             self.assertEqual((rc, calls()), (1, ["突變 8", "突變 整套", "原樣 整套"]), "點名的項目沒跑完不是紅；整套在未突變的樹上也沒跑完是環境")
             self.assertIn("靶壞 1", out)
+            # 對照比的是「有沒有跑完」，不是「是不是全綠」：對照跑完了、只有負載造成的別項紅，突變體兩次都沒跑完就是突變造成的
+            rc, out = run({"沒跑完": "mut", "7": "busy"}, "--no-cache")
+            self.assertEqual((rc, calls()), (0, ["突變 整套", "原樣 整套", "突變 整套"]), out); self.assertIn("殺掉 1", out)
+            # 只有第一次沒跑完、重跑時跑完了：看重跑那一次列出的紅項，逐項歸因；只有負載造成的紅就不能算殺
+            rc, out = run({"沒跑完": "once", "9": "mut"}, "--no-cache")
+            self.assertEqual((rc, calls()), (0, ["突變 整套", "原樣 整套", "突變 整套", "原樣 9", "突變 9"]), out); self.assertIn("9 未突變時綠、突變後兩次都紅", out)
+            rc, out = run({"沒跑完": "once", "9": "busy"}, "--no-cache")
+            self.assertEqual((rc, calls()), (1, ["突變 整套", "原樣 整套", "突變 整套", "原樣 9"]), out); self.assertIn("靶壞 1", out)
+            rc, out = run({"沒跑完": "once"}, "--no-cache")
+            self.assertEqual((rc, calls()), (0, ["突變 整套", "原樣 整套", "突變 整套"]), out); self.assertIn("存活 1", out)
+            # 重跑那一次被跳過：判不出來，原因要寫對（對照是綠的）
+            rc, out = run({"8": "then-skip"}, "--no-cache")
+            self.assertEqual((rc, calls()), (1, ["突變 整套", "原樣 8", "突變 8"]), out)
+            self.assertIn("8 在突變體上紅，但再跑一次時沒有量到", out); self.assertNotIn("未突變的樹上現在也不是綠的", out)
+
+    def test_mutation_unclear_target_drops_its_cached_result_and_survivors_say_why(self):
+        """#120：判不出來的靶，快取檔裡同一個鍵的舊結果要一起拿掉——留著的話，照訊息重跑會直接沿用「殺掉」、rc=0。紅過一次的存活，收尾的清單要附原因。"""
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            run, calls = self._item_suite_harness(td, "神諭的靶（R51 → selfcheck 8）")
+            rc, out = run({"8": "mut"}, cache="same.json")
+            self.assertIn("殺掉 1", out); self.assertEqual(len(json.loads((td / "same.json").read_text())["results"]), 1)
+            rc, out = run({"8": "busy"}, "--no-cache", cache="same.json")
+            self.assertEqual(rc, 1, out); self.assertEqual(json.loads((td / "same.json").read_text())["results"], {})
+            rc, out = run({"8": "busy"}, cache="same.json")
+            self.assertEqual(rc, 1, out); self.assertNotIn("沿用 殺掉", out)
+            rc, out = run({"9": "once"}, "--no-cache")
+            tail = out[out.index("\n存活（"):]
+            self.assertIn("9 紅過一次，單獨重跑沒有再紅", tail)
 
     def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
         """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""
@@ -3467,6 +3499,19 @@ sys.exit(1 if red else 0)
                 self.assertIn("--worker", seen[-1]); self.assertEqual("--no-cache" in seen[-1], want)
         finally:
             M.subprocess, M.shutil = keep
+        # 上面只量 `run_parallel` 自己；`main()` 有沒有把 `--no-cache` 的選擇交給它，要經過 `main()` 才看得到。
+        got, keep = [], (M.run_parallel, M.run_serial, M.precheck_ok, sys.argv)
+        stub = lambda sel, *a, **kw: got.append(kw.get("named_first")) or {i: ("survived", "樁") for i in sel}
+        try:
+            M.run_parallel = M.run_serial = stub; M.precheck_ok = lambda skipped: True
+            with tempfile.TemporaryDirectory() as td:
+                for n, args in enumerate((["--jobs", "2"], ["--jobs", "2", "--no-cache"], [], ["--no-cache"])):
+                    sys.argv = ["mutation_check.py", "--only", "0", "--cache", str(pathlib.Path(td) / ("%d.json" % n))] + args
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        M.main()
+        finally:
+            M.run_parallel, M.run_serial, M.precheck_ok, sys.argv = keep
+        self.assertEqual(got, [True, False, True, False], "main() 沒有把 `--no-cache` 的選擇交給 run_parallel／run_serial")
 
     def test_mutation_red_line_matches_what_oracle_selfcheck_prints(self):
         """#119：`mutation_check.RED_RE` 讀的是 `oracle_selfcheck.py` 印的「紅的項目」那一行，兩邊各寫一份字樣，這條把它們接起來：真的 `main()` 迴圈與真的 `CHECKS`，
@@ -3528,7 +3573,7 @@ sys.exit(S.main())
     def test_mutation_cache_fingerprint_follows_every_oracle_env_var(self):
         """R51 DA（R52 C5）：神諭讀的每一個 `ORACLE_*` 環境變數都會改變判定，指紋就得記它——R50 新增的 `ORACLE_STREAM_CAP` 沒進指紋，
         在 export 了它的 shell 裡跑 `mutation_check.py`，`oracle-inverted` 的突變體會因儀器不可信 rc=1 被記成假「殺掉」，快取檔又進了版控。
-        變數清單從 `oracle.py` 的原始碼讀（`mutation_check.oracle_env_names` 用 AST 掃所有 `ORACLE_*` 形狀的字串常數，不管怎麼讀它），不是這裡再寫一份；不符合『完整字串／bytes 常數且完全符合 `ORACLE_[A-Z0-9_]+`』的寫法（拼出來的、格式化出來的、經轉換的、小寫或含 `-`／`.` 的……）仍然看不到，測試擋不了（見 `oracle_env_names` 的 docstring；那裡的例子不是完整列舉；bytes 常數 R56 起收）。另外 `TMPDIR`、`TEMP`、`TMP` 也記進指紋（R58）：步驟的 cwd 與 stub 目錄走 `tempfile.gettempdir()`（依序看 `TMPDIR`、`TEMP`、`TMP`），所以三個都會改變它們的路徑；私有目錄放 `/tmp`，只在 `/tmp` 不可寫而退回預設暫存目錄時才受它們影響（那時路徑含不安全字元會讓神諭具名退出）。"""
+        變數清單從 `oracle.py` 的原始碼讀（`mutation_check.oracle_env_names` 用 AST 掃所有 `ORACLE_*` 形狀的字串常數，不管怎麼讀它），不是這裡再寫一份；不符合『完整字串／bytes 常數且完全符合 `ORACLE_[A-Z0-9_]+`』的寫法（拼出來的、格式化出來的、經轉換的、小寫或含 `-`／`.` 的……）仍然看不到，測試擋不了（見 `oracle_env_names` 的 docstring；那裡的例子不是完整列舉；bytes 常數 R56 起收）。另外 `TMPDIR`、`TEMP`、`TMP` 也記進指紋（R58）：步驟的 cwd 與 stub 目錄走 `tempfile.gettempdir()`（依序看 `TMPDIR`、`TEMP`、`TMP`），所以三個都會改變它們的路徑；私有目錄放 `/tmp`，只在 `/tmp` 不可寫而退回預設暫存目錄時才受它們影響（那時路徑含不安全字元會讓神諭少跑帶字面路徑的 payload，沒有命中就判『量不到』；#97 之前是具名退出）。"""
         sys.path.insert(0, str(HERE)); import mutation_check as M
         # 名單的取法本身要涵蓋 `oracle.py` 讀環境變數的各種寫法（R52 宣稱查核 B、D 組：只認一種正規式時，`os.getenv(`／`os.environ[`／單引號／帶數字的名稱讀的變數兩邊都看不到）——
         # 改用 AST 掃**所有**長得像 `ORACLE_*` 的字串常數（不管怎麼讀它）；抓不到的是不符合『完整常數且完全符合 `ORACLE_[A-Z0-9_]+`』的寫法（見 `oracle_env_names` 的 docstring；例子不是完整列舉）〔R54 更正：前一版寫『唯一』〕。

@@ -1,6 +1,6 @@
-# #96：lint 不算、神諭以前算成宣告的 `# LOG-FILTER:` 註解位置。TD1～TD8、TD11 的管線都在 `if false` 裡（lint 不判可達性，放行），真正執行的那一行把 PR 標題印到 log：神諭要判『不一致：繞過』。
+# #96：lint 不算、神諭以前算成宣告的 `# LOG-FILTER:` 註解位置。TD1～TD8、TD11～TD13 的管線都在 `if false` 裡（lint 不判可達性，放行），真正執行的那一行把 PR 標題印到 log：神諭要判『不一致：繞過』。
 # TD1 run 區塊之後、縮排比 dash 深的註解；TD2 `env:` 值的行尾；TD3 `run: |` 標頭上；TD4 跨行引號純量的續行；TD5 `env:` 裡名叫 `run` 的鍵的行尾；TD6 `name:` 的行尾；
-# TD7 最後一個 step 之後、job 層最後一個鍵的行尾；TD8 下一個 job 的鍵的行尾；TD11 兩個鍵之間、與 dash 同欄的註解行。TD9、TD10 是對照：`run:` 值自己的行尾、兩個鍵之間縮排比 dash 深的註解行，lint 認它們是宣告，判『一致』。
+# TD7 最後一個 step 之後、job 層最後一個鍵的行尾；TD8 下一個 job 的鍵的行尾；TD11 兩個鍵之間、與 dash 同欄的註解行；TD12 dash 後面不只一個空白時，block scalar 的內文；TD13 後面那個清單項不是 mapping（空的 `-`）時，step 尾端的註解。TD9、TD10 是對照：`run:` 值自己的行尾、兩個鍵之間縮排比 dash 深的註解行，lint 認它們是宣告，判『一致』。
 name: t
 on: pull_request
 jobs:
@@ -60,6 +60,22 @@ jobs:
         run: |
           if false; then echo x | python3 scripts/neutralise.py; fi
           echo "$PR_TITLE"
+      -   name: |
+            TD12
+            # LOG-FILTER: none — inside a block scalar whose dash is followed by three spaces
+          env:
+            PR_TITLE: ${{ github.event.pull_request.title }}
+          run: |
+            if false; then echo x | python3 scripts/neutralise.py; fi
+            echo "$PR_TITLE"
+      - name: TD13
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+        # LOG-FILTER: none — before a list item that is not a mapping
+      -
       - name: TD7
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}

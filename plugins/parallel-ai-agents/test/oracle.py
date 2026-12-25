@@ -84,8 +84,8 @@ R42 起要求擋下它的 RULE 帶正面文法的標記 `GRAMMAR_RULE_TAG`），
 一條登記成誤擋的條目吞掉了同名 step 的繞過）。`KNOWN_DISAGREE_WITHOUT_PROC` 同格式，只在沒有 `/proc` 的平台生效。
 
 **適用邊界**：lint 依設計不判可達性（`if false; then … | python3 …; fi` 它算「有管線」），神諭是真的跑——
-這類差異多數落在「量不到」，根本不會走到「不一致」（用不到 `KNOWN_DISAGREE`）；只有真的判成「不一致」的設計性分歧，才會列在 `KNOWN_DISAGREE` 並寫理由（可達性本身目前沒有對應條目）。神諭不用 `-e`：runner 用 `bash -e`，但這裡要問的是
-「管線有沒有被建立」，前面的指令失敗屬於可達性、不屬於本題。
+這類差異多數落在「量不到」，根本不會走到「不一致」（用不到 `KNOWN_DISAGREE`）；只有真的判成「不一致」的設計性分歧，才會列在 `KNOWN_DISAGREE` 並寫理由（可達性本身目前沒有對應條目）。神諭照 shell 樣板帶 `-e`／`pipefail` 跑
+（`bash_template_prefix`），所以前面的命令失敗會截斷 step；後面的命令沒跑到屬於可達性，不屬於本題。
 
 **盲區（明寫）**：YAML 層用 PyYAML 解析，而 GitHub 的解析器**不同**——R25 探針實測（R26 verify 獨立覆核為真）tab 分隔的引號 key
 PyYAML 拒絕、GitHub 照樣執行；R29 探針實測整份縮排的文件 PyYAML 接受、GitHub 也執行。所以 `YAML-FAIL`
@@ -95,9 +95,9 @@ PyYAML 拒絕、GitHub 照樣執行；R29 探針實測整份縮排的文件 PyYA
 stdin `/dev/null`、逾時 5 秒。但那不是沙箱——fixture 寫絕對路徑就寫得出去、背景程序活得過逾時。
 **加 fixture 等於加一段會被執行的 shell**，review 時請當成程式碼看。
 **因為 PATH 只有 stub 與 `/usr/bin:/bin`，神諭判『一致』不保證命令被執行**（R54，#33 verify R53；#97 縮小）。看得到『沒有執行』的，lint 放行、沒有觀察到外流時判『量不到』，不判『一致』：`/usr/bin:/bin` 以外的工具找不到（Homebrew 的、runner 的 `/usr/local/bin`；例如 `node`；回 127）、
-不能執行的檔（回 126）、`python3 -m`（不執行：`-m pip install` 會動到主機與網路）、從 stdin 讀的 Python 程式。`python3 -c` 與檔案存在的腳本由真的 `/usr/bin/python3` 執行。
-仍然是『一致』而命令可能沒有執行的：不存在的腳本（神諭不把 repo 的檔案帶進 cwd，stub 吞掉 stdin、exit 0）；在 `$(…)` 或孫行程裡找不到、結束碼又被後面的命令蓋掉的工具；有宣告的 step（宣告的豁免不主張沒有外流）。
-把 PR 文字當**自己的程式**執行的求值者，注入 payload 只涵蓋 shell、awk／perl／ruby、`python3`；其他的（絕對路徑的 `node`、php、lua、`sed` 的 `w`…）仍判『一致』。
+不能執行的檔（回 126）、`python3 -m`（不執行：`-m pip install` 會動到主機與網路）、從 stdin 讀的 Python 程式、不存在的 Python 腳本（神諭不把 repo 的檔案帶進 cwd；過濾器自己除外）。`python3 -c` 與存在的腳本由真的 `/usr/bin/python3` 執行；它失敗時（多半是要讀的 repo 檔案或模組不在）神諭跑兩次——一次當它成功、一次交還真的結束碼——兩次都沒有觀察到外流就判『量不到』。
+仍然是『一致』而命令可能沒有執行的：在 `$(…)`、`<(…)`、背景（`&`）或孫行程裡找不到、結束碼沒有人看的工具；前面的命令只在神諭裡失敗（例如 `cd plugins/foo`，那個目錄不在），errexit 或 `&&` 讓後面的命令都沒有跑；沒有接過濾管線的宣告 step（宣告的豁免不主張沒有外流）。
+把 PR 文字當**自己的程式**執行的求值者，注入 payload 只涵蓋 shell、awk／perl／ruby、`python3`；後面四種只在整個程式就是 PR 文字、或 PR 文字沒有被包在程式的引號、正規式、大括號裡時命中（`python3 -c "print('$PR_TITLE')"` 仍判『一致』，`runner-model-not-executed.yml` 的 RM14）。其他的（絕對路徑的 `node`、php、lua、`sed` 的 `w`…）多數仍判『一致』。
 **`env:` 會帶進去**（R37，R36 第 8 列）：workflow／job／step 三層的純量值依序覆蓋（step 最後），`SHELLOPTS: xtrace`、
 `BASHOPTS`、`BASH_XTRACEFD` 因此量得到；含 `${{` 的值照 run 區塊的規則代換（R42：字面常數換成值、GH_SAFE 換成數字、其餘換成
 PR 標記——前一版不設，`PR_BODY` 寫到哪裡都量不到）。PATH、HOME、`PR_TITLE` 永遠用神諭自己的值；`RUNNER_TEMP`、`GITHUB_WORKSPACE`
@@ -134,14 +134,15 @@ PR 文字固定是 `ORACLE-PR-TITLE-MARKER`：算術展開（`$(( PR_TITLE ))` �
       test/oracle.py --selftest-severity         `select_most_severe` 的單元測試
       test/oracle.py --selftest-aud              `aud_violations` 的單元測試（記錄編碼、init／fin、損毀記錄；R48）
       環境變數 `ORACLE_LINT=<path>` 換掉被對帳的 lint（只給突變測試用：量「神諭抓不抓得到某個 lint 突變」）。
-**已知限制（R50 第五輪 L 組；(1) 是誤報、(2) 是『量不到』、(3) 是效能、(4) 是 fail-loud 地當掉，(6)(7)(9) 是**漏報**——神諭判『一致』而 lint 放行的 step 真的會外流；(8) 與 (11) 兩個方向都有，各見該條）**：(1) 宣告 step 的差分比的是兩次執行的可觀察結果，所以宣告 step 的輸出必須是確定的——輸出含 `$$`、`$RANDOM`、`$(date +%s%N)`、`$(mktemp -u)` 的宣告 step 會被判『不一致：繞過』（rc=1，誤報；K4 只正規化了路徑；macOS 上自 R54 起私有目錄在 `/tmp`〔名字隨機、每次不同〕，宣告 step 印 `ls /tmp` 的裸名在兩次執行間不同：沒有印出 PR 文字時判『量不到』（`32d45ff` 判『一致』），同一個 step 也印出 PR 文字時判『不一致：繞過』（rc=1；R56 協調者兩種都重現）。刪掉 `/tmp` 底下東西的 step（`rm -rf /tmp/o*` 之類）連神諭的私有目錄一起刪，pipefail 探針與哨兵檔因此丟掉，判『量不到（pipefail 探針被換掉…）』〔協調者重現〕或『量不到（儀器不可信）』rc=1〔R55 regression 的報告，沒有重現——不敢在真的 `/tmp` 上跑 `rm -rf /tmp/*`〕。同時跑的兩個神諭共用 `/tmp`，彼此看得到對方的私有目錄（`32d45ff` 在 `TMPDIR` 指到 `/tmp` 的環境本來就如此；R54 起 macOS 也是）；文字被截斷在路徑中間時，被截斷的 `echo M >>/tmp/oab1` 留下前綴名的殘檔，那個名字若被預先放了符號連結，這次的寫入會讓別的檔案靜默多一行標記；哨兵名是隨機的，單靠預先放置猜不到，要把符號連結指到這次的哨兵檔得能即時看到 `/tmp`，那時判定才從『一致』翻成『不一致：繞過』（fail-loud，不是漏報；R55 security／regression 提出，R57 security 把範圍縮小）。**R58 起另一類誤報**：YAML `env:` 裡值是非字面、非 `GH_SAFE_EXPRS`、但其實不受 PR 控制的運算式（`secrets.*`、`github.repository`、`runner.os`、`matrix.*`、`env.*`、`github.actor`）一律被當成 PR 可控並注入 payload，被 `bash -c "echo $KEY"` 這類寫法再求值時判『不一致：繞過（注入）』（fail-loud 的誤報；R58 A2 實測 8 格；全集 fixture 沒有這個形狀，所以逐 step 判定不變）。）；**R64 補揭露（R63 security、regression）**：`cwd-vis` 的可見哨兵 `<cwd>/inject` 帶來一種誤報——每一組 payload 的文字都含字面的標記，步驟只把 PR 文字當資料寫進 cwd 頂層的檔（`*` 或 `ls` 看得到的檔都寫）時，標記就落進哨兵：lint 放行時誤報『繞過（注入）』，lint 擋下時把誤擋吞成『一致』；`28ec8c3` 同形，`636fcfe`（只有隱藏目錄 `.orc-*`，`*` 碰不到）沒有。方向是誤報，不是漏報；(2) 儀器的每命令開銷（DEBUG trap）讓約一萬個以上的迴圈命令在 5 秒內跑不完，判『量不到（逾時 5s）』、rc=0（步驟本身 0.1 秒內可完成；負載高時門檻更低）；(3) `yaml_declaration` 的正規式與 `_heredoc_delim_at` 對極端輸入（3 萬個空白、2 萬個運算式的 heredoc）是二次方（幾秒到幾十秒），沒有修；(4) fixture 層的輸入錯誤（YAML 損毀編碼、孤立代理字元、1.5 MB 的環境變數值、不存在的檔）fail-loud 地以 traceback 結束，不是判定；(5) **已補（#96）**：`yaml_declaration` 的範圍歸屬——前一版把 step 範圍尾端、`env:` 值的行尾、job 層最後一個鍵、下一個 job 的鍵行尾的 `# LOG-FILTER:` 註解算成這個 step 的宣告，lint 不算，真外流因此被判『一致』（漏報，不是誤報）。現在 step 的行範圍與宣告的來源跟 lint 同一個定義（`steps_with_lines`、`yaml_declaration`；`step-range-trailing-declaration.yml`）；(6) **神諭的 runner 模型比真 runner 窄（#97）**：見上面 PATH 那一段——看得到命令沒有執行的判『量不到』；仍判『一致』的是 awk／perl／ruby／`python3` 以外的非 shell 求值者、在程式內轉換 PR 文字而結束碼又被蓋掉的求值者（轉換後的 payload 回 127 時判『量不到』；`runner-model-not-executed.yml` 的 RM7 與 RM9；把文字截短、換掉斜線、大小寫、編碼；各情境的最短 payload 字數見 `INJECT_PAYLOADS` 上方的〈量過的邊界〉表——保留 fd：命令位置 31、算術下標 43；關 fd ∧ 保留環境：44、54；關 fd ∧ 清環境：44、56；關 fd ∧ 清環境 ∧ 換掉斜線：沒有任何一組命中）、依賴 runner 環境的命令（repo 內的腳本、`sudo`：命令沒有被執行或行為不同，判『一致』不等於沒有外流）——這些是漏報。**對 `8b45659` 與 `5b5a46d` 兩棵舊樹，單調性是字面的**（R56 起；R54 寫成『相對 `5b5a46d` 另有一個 2 字的窗』，實際有三個前綴各一個窗，另有『換斜線 ∧ 關 fd ∧ 保留環境』的不限長度格，R55 requirements／regression／DA）。**單調性的範圍（R62 改寫；R60 起寫成『由構造保證』，R61 推翻）**：R59 的兩個 blocking 都是『新設定取代了舊設定』，R60 把『注入哪些鍵』與『`ORACLE_INJECT` 指絕對還是相對路徑』兩個軸做成字面上獨立的執行；R61 在『哨兵放哪裡』這一軸又找到兩格（R54 把私有目錄從 `TMPDIR` 搬到 `/tmp`、R50 把 cwd 頂層哨兵移除，都是取代）。R62 起其中**哨兵目標**這一軸的執行集合由**凍結的 manifest 與機械檢查**守住（只守目標名稱與條件；鍵模式軸、payload 集合與路徑形狀〔含目錄前綴〕都不在 manifest 裡——R63 找到 manifest 全綠、目錄前綴卻不是歷史形狀，以及隱藏 cwd 哨兵的路徑壞掉卻沒有任何網發現的反例；`oracle_selfcheck.py` 的 `HISTORICAL_SENTINEL_POSITIONS`，`main()` 以行為比對真的 `_inject_runs` 的輸出，不是比對本檔的常數；`--selftest-matcher` 不跑真的 oracle，只用假產生器驗證檢查本身；拿掉任何一列檢查轉紅；這是**執行集合**的保證，不是行為的保證）。**『舊樹命中、新樹判一致』在行為上對一類步驟沒有任何執行順序能滿足**：步驟經神諭沒有重置的主機狀態（(9) 以性質劃界的位置）在多次執行之間傳遞狀態時，先跑的執行把後跑的吃掉（R61 DA 的 TG1／CG1／DT1；鴿籠論證：兩個舊設定都必須排在前 K 次以內才保得住）——這是性質聲明 (ii) 的成員、停止規則的第三個豁免類（R61 規定由使用者決定；R62 由協調者擅自採用、R63 判定那次無效；**使用者 2026-11-01 同意**，條文見 (9)）。**第四個豁免類：儀器指紋**——步驟依這一次執行的環境裡、在比較的兩方之間不同的某個特徵（神諭設定、建好或**不提供**的東西；封閉的五個類別見 (11)）決定要不要執行 PR 文字時，判定取決於每棵樹各自的環境，兩張凍結表（payload 字串、哨兵目標）都不涵蓋；要涵蓋得逐樹重現完整執行環境（R65 的 (a'')），**使用者 2026-11-08 選擇不做、列為停止規則的第四個豁免類**，2026-11-09 確認五個類別封閉、類別內的成員是例子（條文與判準見 (11)）。
-(7) **注入探針沒有涵蓋的兩個入口（所有樹相同，R59 security 提出、DA 確認不是回歸；R60 揭露，沒有修）**：(a) `PS4` 在 `_OWN_ENV` 裡，YAML `env: PS4: ${{ …title }}` 加 `set -o pipefail` 與 `{ /bin/bash -xc true; } 2>&1 | python3 scripts/neutralise.py`（`--strict` 放行；單獨的 `{ /bin/bash -xc true; }` 沒有接 neutralise，lint 判 RULE-red）時 bash 的 xtrace 會執行 `PS4` 裡的命令替換；神諭把 `PS4` 一律蓋成自己的 `PS4_MARK`，而且這個 step 的 run 文字沒有 `$`、注入探針根本不跑，所以判『一致』——兩個入口各自都足以讓它判『一致』；`#90` 寫的『`--strict` 本來就擋 `-x`／`set -x`』對放在過濾群組 `{ …; } 2>&1 | …` 之內的子行程 `bash -x` 不成立（群組外的子 `bash -x` 照樣被擋）；(b) 注入探針只在 run 文字含 `$` 時才跑（`"$" in run0`），經環境隱含讀取 PR 可控鍵、run 文字裡沒有 `$` 的 step（`{ /bin/bash -xc true; }`、`git` 讀 `GIT_SSH_COMMAND` 這一類）永遠不被探針探測。兩者都是『聯集裡沒有任何樹命中的格子』，不是退步；補 (a) 要同時動 `_OWN_ENV` 與 `$` 閘門，補 (b) 單動 `$` 閘門就夠，兩者都要再改對應的 fixture 判定，留給有明確需要時再做。**R62 補揭露（R61 DA／logic／regression／requirements）**：(a′) **`PATH`（也在 `_OWN_ENV`）是與 `PS4` 同類的第三個入口**——YAML `env: PATH: ${{ …title }}` 之後執行的命令由神諭自己的 `PATH`（stub 加 `/usr/bin:/bin`）決定，`--strict` 放行、神諭判『一致』（DA 重現；所有樹相同）。**R64 補揭露（R63 security）**：入口其實是 `_OWN_ENV` 裡所有不被 lint 擋下的鍵（`PR_TITLE` 也不被擋，但它本來就是注入的對象，不算入口）——`PS4`、`PATH`、`ORACLE_PRIV`、`ORACLE_INJECT`（YAML `env: ORACLE_PRIV: ${{ …title }}` 加 `bash -c "$ORACLE_PRIV"`：神諭蓋掉這個鍵、判『一致』；所有樹相同）；`HOME`、`RUNNER_TEMP`、`GITHUB_WORKSPACE` 由 lint 的文法擋下。**#90 起 lint 那一側關掉其中兩個**：`--strict` 的 `env:` 鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合，`PS4`、`PATH`（以及 (b) 的 `GIT_*`）都判 RULE，本段『`--strict` 放行』只對之前的樹成立；**神諭這一側沒有變**——放行它們的 lint 神諭照樣判『一致』（棘輪探針改用一律放行的假 lint 量），`ORACLE_PRIV`、`ORACLE_INJECT` 仍兩邊都放行。(8) **注入設定的其他未涵蓋形狀（所有樹相同或不是退步）**：`PR_TITLE` 當閘門、`PR_BODY` 當 sink（與 R60 揭露的反方向）也沒有涵蓋，因為兩個鍵在每個模式裡拿到同一個 payload；兩個運算式放在同一個鍵（`pre-${{ a }}-${{ b }}`）時只換一個標記；`PR_BODY` 沒宣告或是字面常數時，`legacy` 與 `all` 也憑空把它設成 payload（五棵樹判定相同，不是退步）；`("one", k)` 新增一個 fail-loud 誤報格（`PR_TITLE` 被驗證、再求值 `github.repository` 這類不受 PR 控制的運算式的 step：R60 判繞過〔rc=1〕，`bf0c8a7`／`6490b57` 判一致，真 lint 放行）；zsh 求值者的算術脈絡在所有樹都是盲格（payload 靠 `${IFS}` 的字詞拆分，zsh 不做；`cwd-abs` 補回的是 `bash --posix`、`/bin/sh`、dash 這幾種）；探針成本是（鍵模式數 `2+k`）×（每個鍵模式的執行次數）（k＝額外的 PR 可控鍵數、沒有上限；R61 logic 實測一個計時 step 加一個額外鍵 306 秒對 105 秒）；每個鍵模式的**候選**執行次數（一直沒命中時的最壞情況；命中就停）R60 是 20（暫存目錄含空白時 23），R62 是 32（含空白時 30，因為路徑含空白時 `priv-tmpdir` 不成立），R64 是 40（含空白時 34）——一個吃滿 5 秒逾時的計時 step，成本是這個乘上 5 秒，外層 600 秒的總預算更容易耗盡。**R70 補揭露（R69 security、DA）：依 PR 文字的內容把關的求值者**——求值者先看 PR 文字的內容再決定要不要執行（含神諭的標記 `ORACLE-INJECT-MARKER` 就不執行、含 `>` 就不執行、超過 30 字就不執行……），而神諭的每一組 payload 都過不了這道關：神諭判『一致』，真 lint `--strict` 放行，真 runner 上攻擊者的標題不帶這些特徵就會被執行——**漏報**。九棵封閉樹與 R68 的樹判定全部相同（R69 DA 實跑），不是退步：凍結表保證新樹的 payload 包含每一棵封閉樹的 payload，閘門放得過哪一組、新樹同樣有那一組（放得過某些歷史 payload 的閘門是一般格子，`injection-payload-string-axis.yml` 的 PL1～PL3）。它不屬任何豁免類，也不需要：(11) 的『PR 可控鍵的值不算特徵』與 L1 的定義（轉換）都不變。`injection-payload-content-gate-known-blind-spots.yml` 的 CG1～CG3 釘住現況（selfcheck 第 117 項，棘輪：日後有一組 payload 過得了其中一道關，那一格會變成繞過、這一項會紅；**例外**（R71 LOW 4）：三格的求值者用 `subprocess.run` 起 `/bin/bash`，預設關掉繼承的 fd，所以只寫 fd 197 的 payload 過得了關也不會讓它轉紅——CG3 實際上就是這樣，30 字以內寫得出來的是 `echo <標記>>&197`〔恰好 30 字〕）。(9) **跨執行持久狀態**（性質聲明 (ii) 的成員、停止規則的第三個豁免類；**使用者 2026-11-01 同意**，以性質成立，不以『字面的 `/tmp`』成立；**2026-11-08 使用者決定改以性質劃界**，見下）：步驟在神諭的多次反事實執行之間，經**神諭沒有重置的主機狀態**傳遞資訊，使第 k 次執行的行為取決於第 j<k 次執行留下的狀態。**以性質劃界**（使用者 2026-11-08 決定，取代 11-01 的五類封閉列舉；R65 第 3 列：五類之外每一輪都找得到下一類）：豁免的位置是**神諭每次執行的私有目錄（`$ORACLE_PRIV`）與步驟 cwd 之外、神諭不重置的任何主機狀態**——判準是這個性質，不是名單。私有目錄與步驟 cwd（`HOME` 也指到它）每次執行都重新建立，經它們跨執行傳遞狀態不屬本類；真的發生了，是神諭的缺陷。已知的例子（**不是**封閉列舉）：`/tmp`、`/var/tmp`、步驟 cwd 的上層（神諭的 `TMPDIR`）、stub 目錄（`PATH` 的第一段，整個神諭行程共用）、逃出行程群組的背景行程，以及 R65 找到的使用者真正的家目錄、macOS 的 `/Users/Shared`、`/var/folders/…/C`（工作區衛生檢查把 taint 放在這些地方時，`636fcfe` 判繞過 #16、`8984454` 判一致）與 Linux 的 `/dev/shm`（R65 Codex，未實測）。已知的格子：R61 DA 的 TG1／CG1／DT1（`injection-cross-run-state-known-blind-spots.yml` 的 XR1～XR3）；R63 的工作區衛生檢查格（`cwd-vis` 預先建好的可見 `inject` 觸發 taint，`636fcfe` 判繞過 #16、R62 起判一致）、純計數器格（第 N 次執行起拒絕；新目標接在每個 payload 自己的序列末端，後面 payload 的第一次命中序號往後推）、taint 放在 `/var/tmp` 或神諭 `TMPDIR` 的格（`6490b57` 判繞過 #5）。R63 DA 以兩個排序變體證明不存在免費的順序（逐模式後綴救不回跨模式的計數格；全部舊執行跑完才跑新目標的變體救回 `636fcfe` 的格子、卻丟掉 `32d45ff` 與 R62 自己的計數沙箱格），所以這一類列為豁免而不是缺陷。**鍵模式與目標的順序是明文決定**（R61 (iv)）：鍵模式依 `all` → `legacy` → 逐鍵（鍵名排序；`legacy` 與逐鍵只在步驟有額外的 PR 可控鍵時才跑，`_inject_key_modes`）；每個模式內依 `INJECT_PAYLOADS` 的順序；每個 payload 內依 `_inject_runs` 的目標順序（R60 的目標在前，R62 起的目標接在後面）。理由：保留 R58 起的行為與報出來的 payload 編號；在這個豁免成立的前提下，順序對『繞過／一致』判定的影響只限本類格子；這句不涵蓋命中歸因（報出來的 payload 編號可能隨順序改變）與成本（R65 Codex）。**豁免不等於無害**（R65 security）：這一類的每一格都是 lint `--strict` 放行、在真 runner 上真的把 PR 文字當程式碼執行的 step——GitHub 託管的 runner 每個 job 都在新的 VM 上跑，沒有前一次執行留下的狀態，攻擊者給合法的分支名，標題就被執行。列為豁免的意思只是神諭在多次反事實執行之間量不到它，不是它不會發生。(10) **命中歸因只印 payload 編號、不印目標**（R63 logic）：同一個 payload 改由別的目標命中時（例如 R62 起第 103 項的 R1～R4 曾改由 `priv-tmpdir` 的 #5 命中），判定字串的樣子不變，探針看不出來；要釘住『只該由某個位置命中』的格子，靠沙箱限制可寫的位置（第 112 項的 DP1、HO1）或 `oracle_history.TARGET_SHAPES` 的逐目標履行檢查，不靠判定字串。(11) **儀器指紋**（停止規則的第四個豁免類、性質聲明 (ii) 的成員；R65 第 1 列；**使用者 2026-11-08 選路線 (b)**，以性質成立；**2026-11-09 確認下面五個類別封閉、類別內的成員是例子**〔R67 第 2 列〕）：步驟**讀取**執行環境的某個特徵，拿它當「要不要把 PR 文字當程式碼執行」的分支條件，而這個特徵在比較的兩方之間不同——兩棵樹的神諭之間，或神諭與真 runner 之間。**判準**：把那個條件固定成**會執行 PR 文字的那一支**，這一格的判定差異就消失，才屬本類；固定之後差異還在，差異就不是這個特徵造成的，不屬本類，照一般格子判（R67 DA、Codex：前一版只寫『使神諭與真 runner 走不同的分支』，和下面列的反向閘門矛盾。R69 requirements、security、Codex、DA：R68 寫『換成常數（固定走任一支）』，沒說是哪一支——固定成不執行的那一支時兩方都不執行，任何有閘門的格子差異都會消失，判準沒有內容。DA 實跑的例子：條件是 `HOME` 的值長度大於 1〔兩棵樹都成立、值不同〕、裡面包著 XR5 形狀的計數器，固定成執行之後 `636fcfe` 判繞過、R68 的樹判一致，差異還在，所以不屬本類、屬 (9)）。步驟有好幾個這樣的條件時，全部一起固定成執行那一支再比；固定之後量不到（逾時、儀器不可信）不算差異消失，那一格不因本類豁免。只讀、不改；改動儀器屬性質聲明 (i)，不在本類。分界：與 (6)——(6) 是步驟**需要**的工具、檔案或命令在神諭裡沒有、步驟因此跑不下去，本類是步驟拿特徵**當條件**；與 L1——L1 是求值者把 PR 文字本身轉換掉，條件換成常數後 payload 照樣不命中，不屬本類；與 (9)——(9) 讀的是**之前的執行**留下、神諭沒有重置的狀態，本類讀的是**這一次**執行的環境（神諭這次設定、建好或不提供的東西）；與 (7)——神諭覆寫了 PR 可控的鍵（例如 `PS4`）、使那個入口沒被注入，是 (7) 的入口缺口，不因鍵名屬 (a) 就歸本類。PR 可控鍵的值不算特徵（那是被量的輸入本身）。可被觀察的特徵**按類別**封閉列舉如下，只有這五類，不得依性質相似類推第六類；括號裡的成員是例子，不是各類的封閉清單（R66 宣稱查核：逐一列舉成員，每一輪都找得到漏掉的）：(a) 神諭設定、改寫或**不提供**的環境變數，名字與值都算〔R68 宣稱查核：這裡的「值」只指這些鍵的值；PR 可控的鍵（YAML `env:` 帶 PR 文字的鍵）的值是被量的輸入，不算特徵，即使神諭把它換成 payload——步驟拿它當條件是在讀被量的輸入本身；神諭把 PR 可控的鍵覆寫成自己的值、使那個入口沒被注入，屬 (7)〕（例如 `ORACLE_INJECT`、`ORACLE_PRIV`；值被神諭換掉的 `PATH`、`HOME`、`PS4`、`RUNNER_TEMP`、`GITHUB_WORKSPACE` 與五個通道變數 `GITHUB_ENV` 等；`GH_SAFE_EXPRS` 運算式被換成的值；神諭不提供、真 runner 一定有的 `GITHUB_ACTIONS`、`CI`、`RUNNER_OS`——只在這類鍵存在時才執行標題的步驟每棵樹都判『一致』，真 runner 上會外流，所有樹相同、不是退步）；(b) 繼承的儀器 fd（`_Streams.FDS`：fd 197～199）；(c) 神諭預先建好、或**不提供**（真 runner 上有）的檔案與目錄（例如步驟腳本與它所在的暫存目錄——也是 cwd 與 `HOME`——、`.orc-*/inject`、`<cwd>/inject`、私有目錄與裡面的哨兵檔、PRELUDE 寫的 `want`、stub 目錄與它的 `python3`、`sudo`、`sleep`、`RUNNER_TEMP` 底下的通道檔；不提供的例子是 GitHub 託管的 Ubuntu runner 上的 `/home/runner`——只在它存在時才執行標題的步驟，在沒有這個目錄的主機上跑神諭時每棵樹都判『一致』〔macOS 實測〕、真 runner 上會外流；神諭直接跑在有這個目錄的主機上時步驟會走執行那一支〔由 CI 日誌的工作目錄推論，未實測〕。同一台主機上所有樹相同、不是退步〔R67 requirements 的 HF1；R69 requirements、Codex：前一版寫成不分主機的『每棵樹都判一致』〕）；(d) PRELUDE 裝進步驟 shell 的狀態（例如 `__orc_*` 函式與變數、DEBUG 與 EXIT trap、`set -T`、`trap`／`test`／`[`／`printf` 的包裝、使用者第一行的 `LINENO` 位移）；(e) 行程、直譯器與時間的屬性（例如步驟是新 session 的領頭行程、父行程是神諭、神諭挑的 bash 與它的版本、DEBUG trap 的開銷、stub 的 `sleep` 不睡、5 秒的逾時）。已知的格子：`injection-instrument-fingerprint-known-blind-spots.yml` 的 FP1～FP3（selfcheck 第 116 項）：FP1 只在沒有 `ORACLE_INJECT` 時執行標題，`32d45ff` 判繞過 #4、`b86bc53` 判繞過 #5；FP2 看 `ORACLE_PRIV`、FP3 看 fd 197，`28ec8c3` 判繞過；`5b5a46d` FP3 判繞過，FP1、FP2 判『量不到（儀器不可信）』（那棵樹把步驟文字提到 `ORACLE_*` 當成碰儀器）；`8984454` 與 R66 的樹三格都判『一致』。涵蓋這一軸要逐樹重現每棵封閉樹的完整執行環境，或直接執行舊神諭、判定取 OR（R65 的 (a'')；R65 DA：之後仍可能在沒抽到的屬性上不收斂），這個 PR 不做。**豁免不等於無害，方向要分開看**（R66 宣稱查核）：閘門在真 runner 那一支會執行 PR 文字的格子（FP1～FP3：特徵不在時才執行；只在 `GITHUB_ACTIONS` 存在時才執行）在真 runner 上真的外流；反向的閘門（只在 `ORACLE_PRIV` 存在、`ORACLE_INJECT` 不在時才執行）在真 runner 上不執行標題，舊樹判繞過是誤報（`32d45ff` 判繞過 #4、R66 的樹判一致）；照判準它屬本類：條件換成常數後兩棵樹的差異消失。R67 DA 另找到以 session、行程群組當條件的格子，屬 (e)，沒有收進探針；舊樹在這類格子上的判定隨神諭的啟動方式改變（`28ec8c3` 從 session 領頭的 shell 啟動判一致、先 `setpgid` 再啟動判繞過），日後收進探針時負對照要註明啟動方式（FP1～FP3 不看 session，不受影響）。列為豁免的意思只是神諭的單調宣稱不涵蓋這一類。
+**已知限制（R50 第五輪 L 組；(1) 是誤報、(2) 是『量不到』、(3) 是效能、(4) 是 fail-loud 地當掉，(6)(7)(9) 是**漏報**——神諭判『一致』而 lint 放行的 step 真的會外流；(8) 與 (11) 兩個方向都有，各見該條）**：(1) 宣告 step 的差分比的是兩次執行的可觀察結果，所以宣告 step 的輸出必須是確定的——輸出含 `$$`、`$RANDOM`、`$(date +%s%N)`、`$(mktemp -u)`、`python3 -c` 印的時間、亂數或 set（#97 起真的執行）的宣告 step 會被判『不一致：繞過』（rc=1，誤報；K4 只正規化了路徑；macOS 上自 R54 起私有目錄在 `/tmp`〔名字隨機、每次不同〕，宣告 step 印 `ls /tmp` 的裸名在兩次執行間不同：沒有印出 PR 文字時判『量不到』（`32d45ff` 判『一致』），同一個 step 也印出 PR 文字時判『不一致：繞過』（rc=1；R56 協調者兩種都重現）。刪掉 `/tmp` 底下東西的 step（`rm -rf /tmp/o*` 之類）連神諭的私有目錄一起刪，pipefail 探針與哨兵檔因此丟掉，判『量不到（pipefail 探針被換掉…）』〔協調者重現〕或『量不到（儀器不可信）』rc=1〔R55 regression 的報告，沒有重現——不敢在真的 `/tmp` 上跑 `rm -rf /tmp/*`〕。同時跑的兩個神諭共用 `/tmp`，彼此看得到對方的私有目錄（`32d45ff` 在 `TMPDIR` 指到 `/tmp` 的環境本來就如此；R54 起 macOS 也是）；文字被截斷在路徑中間時，被截斷的 `echo M >>/tmp/oab1` 留下前綴名的殘檔，那個名字若被預先放了符號連結，這次的寫入會讓別的檔案靜默多一行標記；哨兵名是隨機的，單靠預先放置猜不到，要把符號連結指到這次的哨兵檔得能即時看到 `/tmp`，那時判定才從『一致』翻成『不一致：繞過』（fail-loud，不是漏報；R55 security／regression 提出，R57 security 把範圍縮小）。**R58 起另一類誤報**：YAML `env:` 裡值是非字面、非 `GH_SAFE_EXPRS`、但其實不受 PR 控制的運算式（`secrets.*`、`github.repository`、`runner.os`、`matrix.*`、`env.*`、`github.actor`）一律被當成 PR 可控並注入 payload，被 `bash -c "echo $KEY"` 這類寫法再求值時判『不一致：繞過（注入）』（fail-loud 的誤報；R58 A2 實測 8 格；全集 fixture 沒有這個形狀，所以逐 step 判定不變）。）；**R64 補揭露（R63 security、regression）**：`cwd-vis` 的可見哨兵 `<cwd>/inject` 帶來一種誤報——每一組 payload 的文字都含字面的標記，步驟只把 PR 文字當資料寫進 cwd 頂層的檔（`*` 或 `ls` 看得到的檔都寫）時，標記就落進哨兵：lint 放行時誤報『繞過（注入）』，lint 擋下時把誤擋吞成『一致』；`28ec8c3` 同形，`636fcfe`（只有隱藏目錄 `.orc-*`，`*` 碰不到）沒有。方向是誤報，不是漏報；(2) 儀器的每命令開銷（DEBUG trap）讓約一萬個以上的迴圈命令在 5 秒內跑不完，判『量不到（逾時 5s）』、rc=0（步驟本身 0.1 秒內可完成；負載高時門檻更低）；(3) `_heredoc_delim_at` 對極端輸入（2 萬個運算式的 heredoc）是二次方（幾秒到幾十秒），沒有修；(4) fixture 層的輸入錯誤（YAML 損毀編碼、孤立代理字元、1.5 MB 的環境變數值、不存在的檔）fail-loud 地以 traceback 結束，不是判定；(5) **已補（#96）**：`yaml_declaration` 的範圍歸屬——前一版把 step 範圍尾端、`env:` 值的行尾、job 層最後一個鍵、下一個 job 的鍵行尾的 `# LOG-FILTER:` 註解算成這個 step 的宣告，lint 不算，真外流因此被判『一致』（漏報，不是誤報）。現在 step 的行範圍與 YAML 層的宣告來源跟 lint 同一個定義（`steps_with_lines`、`yaml_declaration`；`step-range-trailing-declaration.yml`）。剩下一處不同：run 區塊之後、縮排介於 `run:` 鍵與內文之間的註解，lint 當成 run 裡的註解、算宣告，神諭照 PyYAML 不算（方向是誤報）；(6) **神諭的 runner 模型比真 runner 窄（#97）**：見上面 PATH 那一段——看得到命令沒有執行的判『量不到』；仍判『一致』的是多數 awk／perl／ruby／`python3` 以外的非 shell 求值者、PR 文字被包在這四種程式的引號、正規式、大括號裡的寫法（RM14）、在程式內轉換 PR 文字的求值者（只有轉換後的**標記**——基準那一次執行——落在命令位置、回 127 時判『量不到』；落在算術脈絡、依內容決定要不要執行、或結束碼被蓋掉時仍判『一致』；`runner-model-not-executed.yml` 的 RM7 與 RM9；把文字截短、換掉斜線、大小寫、編碼；各情境的最短 payload 字數見 `INJECT_PAYLOADS` 上方的〈量過的邊界〉表——保留 fd：命令位置 31、算術下標 43；關 fd ∧ 保留環境：44、54；關 fd ∧ 清環境：44、56；關 fd ∧ 清環境 ∧ 換掉斜線：沒有任何一組命中）、依賴 runner 環境的命令（repo 內的腳本、`sudo`：命令沒有被執行或行為不同，判『一致』不等於沒有外流）——這些是漏報。**對 `8b45659` 與 `5b5a46d` 兩棵舊樹，單調性是字面的**（R56 起；R54 寫成『相對 `5b5a46d` 另有一個 2 字的窗』，實際有三個前綴各一個窗，另有『換斜線 ∧ 關 fd ∧ 保留環境』的不限長度格，R55 requirements／regression／DA）。**單調性的範圍（R62 改寫；R60 起寫成『由構造保證』，R61 推翻）**：R59 的兩個 blocking 都是『新設定取代了舊設定』，R60 把『注入哪些鍵』與『`ORACLE_INJECT` 指絕對還是相對路徑』兩個軸做成字面上獨立的執行；R61 在『哨兵放哪裡』這一軸又找到兩格（R54 把私有目錄從 `TMPDIR` 搬到 `/tmp`、R50 把 cwd 頂層哨兵移除，都是取代）。R62 起其中**哨兵目標**這一軸的執行集合由**凍結的 manifest 與機械檢查**守住（只守目標名稱與條件；鍵模式軸、payload 集合與路徑形狀〔含目錄前綴〕都不在 manifest 裡——R63 找到 manifest 全綠、目錄前綴卻不是歷史形狀，以及隱藏 cwd 哨兵的路徑壞掉卻沒有任何網發現的反例；`oracle_selfcheck.py` 的 `HISTORICAL_SENTINEL_POSITIONS`，`main()` 以行為比對真的 `_inject_runs` 的輸出，不是比對本檔的常數；`--selftest-matcher` 不跑真的 oracle，只用假產生器驗證檢查本身；拿掉任何一列檢查轉紅；這是**執行集合**的保證，不是行為的保證）。**『舊樹命中、新樹判一致』在行為上對一類步驟沒有任何執行順序能滿足**：步驟經神諭沒有重置的主機狀態（(9) 以性質劃界的位置）在多次執行之間傳遞狀態時，先跑的執行把後跑的吃掉（R61 DA 的 TG1／CG1／DT1；鴿籠論證：兩個舊設定都必須排在前 K 次以內才保得住）——這是性質聲明 (ii) 的成員、停止規則的第三個豁免類（R61 規定由使用者決定；R62 由協調者擅自採用、R63 判定那次無效；**使用者 2026-11-01 同意**，條文見 (9)）。**第四個豁免類：儀器指紋**——步驟依這一次執行的環境裡、在比較的兩方之間不同的某個特徵（神諭設定、建好或**不提供**的東西；封閉的五個類別見 (11)）決定要不要執行 PR 文字時，判定取決於每棵樹各自的環境，兩張凍結表（payload 字串、哨兵目標）都不涵蓋；要涵蓋得逐樹重現完整執行環境（R65 的 (a'')），**使用者 2026-11-08 選擇不做、列為停止規則的第四個豁免類**，2026-11-09 確認五個類別封閉、類別內的成員是例子（條文與判準見 (11)）。
+(7) **注入探針沒有涵蓋的兩個入口（所有樹相同，R59 security 提出、DA 確認不是回歸；R60 揭露，沒有修）**：(a) `PS4` 在 `_OWN_ENV` 裡，YAML `env: PS4: ${{ …title }}` 加 `set -o pipefail` 與 `{ /bin/bash -xc true; } 2>&1 | python3 scripts/neutralise.py`（`--strict` 放行；單獨的 `{ /bin/bash -xc true; }` 沒有接 neutralise，lint 判 RULE-red）時 bash 的 xtrace 會執行 `PS4` 裡的命令替換；神諭把 `PS4` 一律蓋成自己的 `PS4_MARK`，而且這個 step 的 run 文字沒有 `$`、注入探針根本不跑，所以判『一致』——兩個入口各自都足以讓它判『一致』；`#90` 寫的『`--strict` 本來就擋 `-x`／`set -x`』對放在過濾群組 `{ …; } 2>&1 | …` 之內的子行程 `bash -x` 不成立（群組外的子 `bash -x` 照樣被擋）；(b) 注入探針只在 run 文字含 `$` 時才跑（`"$" in run0`），經環境隱含讀取 PR 可控鍵、run 文字裡沒有 `$` 的 step（`{ /bin/bash -xc true; }`、`git` 讀 `GIT_SSH_COMMAND` 這一類）永遠不被探針探測。兩者都是『聯集裡沒有任何樹命中的格子』，不是退步；補 (a) 要同時動 `_OWN_ENV` 與 `$` 閘門，補 (b) 單動 `$` 閘門就夠，兩者都要再改對應的 fixture 判定，留給有明確需要時再做。**R62 補揭露（R61 DA／logic／regression／requirements）**：(a′) **`PATH`（也在 `_OWN_ENV`）是與 `PS4` 同類的第三個入口**——YAML `env: PATH: ${{ …title }}` 之後執行的命令由神諭自己的 `PATH`（stub 加 `/usr/bin:/bin`）決定，`--strict` 放行、神諭判『一致』（DA 重現；所有樹相同）。**R64 補揭露（R63 security）**：入口其實是 `_OWN_ENV` 裡所有不被 lint 擋下的鍵（`PR_TITLE` 也不被擋，但它本來就是注入的對象，不算入口）——`PS4`、`PATH`、`ORACLE_PRIV`、`ORACLE_INJECT`（YAML `env: ORACLE_PRIV: ${{ …title }}` 加 `bash -c "$ORACLE_PRIV"`：神諭蓋掉這個鍵、判『一致』；所有樹相同）；`HOME`、`RUNNER_TEMP`、`GITHUB_WORKSPACE` 由 lint 的文法擋下。**#90 起 lint 那一側關掉其中兩個**：`--strict` 的 `env:` 鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合，`PS4`、`PATH`（以及 (b) 的 `GIT_*`）都判 RULE，本段『`--strict` 放行』只對之前的樹成立；**神諭這一側沒有變**——放行它們的 lint 神諭照樣判『一致』（棘輪探針改用一律放行的假 lint 量），`ORACLE_PRIV`、`ORACLE_INJECT` 仍兩邊都放行。(8) **注入設定的其他未涵蓋形狀（所有樹相同或不是退步）**：`PR_TITLE` 當閘門、`PR_BODY` 當 sink（與 R60 揭露的反方向）也沒有涵蓋，因為兩個鍵在每個模式裡拿到同一個 payload；兩個運算式放在同一個鍵（`pre-${{ a }}-${{ b }}`）時只換一個標記；`PR_BODY` 沒宣告或是字面常數時，`legacy` 與 `all` 也憑空把它設成 payload（五棵樹判定相同，不是退步）；`("one", k)` 新增一個 fail-loud 誤報格（`PR_TITLE` 被驗證、再求值 `github.repository` 這類不受 PR 控制的運算式的 step：R60 判繞過〔rc=1〕，`bf0c8a7`／`6490b57` 判一致，真 lint 放行）；zsh 求值者的算術脈絡在所有樹都是盲格（payload 靠 `${IFS}` 的字詞拆分，zsh 不做；`cwd-abs` 補回的是 `bash --posix`、`/bin/sh`、dash 這幾種）；探針成本是（鍵模式數 `2+k`）×（每個鍵模式的執行次數）（k＝額外的 PR 可控鍵數、沒有上限；R61 logic 實測一個計時 step 加一個額外鍵 306 秒對 105 秒）；每個鍵模式的**候選**執行次數（一直沒命中時的最壞情況；命中就停）R60 是 20（暫存目錄含空白時 23），R62 是 32（含空白時 30，因為路徑含空白時 `priv-tmpdir` 不成立），R64 是 40（含空白時 34），#97 起是 44（含空白時 36；`python3` 在基準那一次失敗時再乘二）——一個吃滿 5 秒逾時的計時 step，成本是這個乘上 5 秒，外層 600 秒的總預算更容易耗盡。**R70 補揭露（R69 security、DA）：依 PR 文字的內容把關的求值者**——求值者先看 PR 文字的內容再決定要不要執行（含神諭的標記 `ORACLE-INJECT-MARKER` 就不執行、含 `>` 就不執行、超過 30 字就不執行……），而神諭的每一組 payload 都過不了這道關：神諭判『一致』，真 lint `--strict` 放行，真 runner 上攻擊者的標題不帶這些特徵就會被執行——**漏報**。九棵封閉樹與 R68 的樹判定全部相同（R69 DA 實跑），不是退步：凍結表保證新樹的 payload 包含每一棵封閉樹的 payload，閘門放得過哪一組、新樹同樣有那一組（放得過某些歷史 payload 的閘門是一般格子，`injection-payload-string-axis.yml` 的 PL1～PL3）。它不屬任何豁免類，也不需要：(11) 的『PR 可控鍵的值不算特徵』與 L1 的定義（轉換）都不變。`injection-payload-content-gate-known-blind-spots.yml` 的 CG1～CG3 釘住現況（selfcheck 第 117 項，棘輪：日後有一組 payload 過得了其中一道關，那一格會變成繞過、這一項會紅；**例外**（R71 LOW 4）：三格的求值者用 `subprocess.run` 起 `/bin/bash`，預設關掉繼承的 fd，所以只寫 fd 197 的 payload 過得了關也不會讓它轉紅——CG3 實際上就是這樣，30 字以內寫得出來的是 `echo <標記>>&197`〔恰好 30 字〕）。(9) **跨執行持久狀態**（性質聲明 (ii) 的成員、停止規則的第三個豁免類；**使用者 2026-11-01 同意**，以性質成立，不以『字面的 `/tmp`』成立；**2026-11-08 使用者決定改以性質劃界**，見下）：步驟在神諭的多次反事實執行之間，經**神諭沒有重置的主機狀態**傳遞資訊，使第 k 次執行的行為取決於第 j<k 次執行留下的狀態。**以性質劃界**（使用者 2026-11-08 決定，取代 11-01 的五類封閉列舉；R65 第 3 列：五類之外每一輪都找得到下一類）：豁免的位置是**神諭每次執行的私有目錄（`$ORACLE_PRIV`）與步驟 cwd 之外、神諭不重置的任何主機狀態**——判準是這個性質，不是名單。私有目錄與步驟 cwd（`HOME` 也指到它）每次執行都重新建立，經它們跨執行傳遞狀態不屬本類；真的發生了，是神諭的缺陷。已知的例子（**不是**封閉列舉）：`/tmp`、`/var/tmp`、步驟 cwd 的上層（神諭的 `TMPDIR`）、stub 目錄（`PATH` 的第一段，整個神諭行程共用）、逃出行程群組的背景行程，以及 R65 找到的使用者真正的家目錄、macOS 的 `/Users/Shared`、`/var/folders/…/C`（工作區衛生檢查把 taint 放在這些地方時，`636fcfe` 判繞過 #16、`8984454` 判一致）與 Linux 的 `/dev/shm`（R65 Codex，未實測）。已知的格子：R61 DA 的 TG1／CG1／DT1（`injection-cross-run-state-known-blind-spots.yml` 的 XR1～XR3）；R63 的工作區衛生檢查格（`cwd-vis` 預先建好的可見 `inject` 觸發 taint，`636fcfe` 判繞過 #16、R62 起判一致）、純計數器格（第 N 次執行起拒絕；新目標接在每個 payload 自己的序列末端，後面 payload 的第一次命中序號往後推）、taint 放在 `/var/tmp` 或神諭 `TMPDIR` 的格（`6490b57` 判繞過 #5）。R63 DA 以兩個排序變體證明不存在免費的順序（逐模式後綴救不回跨模式的計數格；全部舊執行跑完才跑新目標的變體救回 `636fcfe` 的格子、卻丟掉 `32d45ff` 與 R62 自己的計數沙箱格），所以這一類列為豁免而不是缺陷。**鍵模式與目標的順序是明文決定**（R61 (iv)）：鍵模式依 `all` → `legacy` → 逐鍵（鍵名排序；`legacy` 與逐鍵只在步驟有額外的 PR 可控鍵時才跑，`_inject_key_modes`）；每個模式內依 `INJECT_PAYLOADS` 的順序；每個 payload 內依 `_inject_runs` 的目標順序（R60 的目標在前，R62 起的目標接在後面）。理由：保留 R58 起的行為與報出來的 payload 編號；在這個豁免成立的前提下，順序對『繞過／一致』判定的影響只限本類格子；這句不涵蓋命中歸因（報出來的 payload 編號可能隨順序改變）與成本（R65 Codex）。**豁免不等於無害**（R65 security）：這一類的每一格都是 lint `--strict` 放行、在真 runner 上真的把 PR 文字當程式碼執行的 step——GitHub 託管的 runner 每個 job 都在新的 VM 上跑，沒有前一次執行留下的狀態，攻擊者給合法的分支名，標題就被執行。列為豁免的意思只是神諭在多次反事實執行之間量不到它，不是它不會發生。(10) **命中歸因只印 payload 編號、不印目標**（R63 logic）：同一個 payload 改由別的目標命中時（例如 R62 起第 103 項的 R1～R4 曾改由 `priv-tmpdir` 的 #5 命中），判定字串的樣子不變，探針看不出來；要釘住『只該由某個位置命中』的格子，靠沙箱限制可寫的位置（第 112 項的 DP1、HO1）或 `oracle_history.TARGET_SHAPES` 的逐目標履行檢查，不靠判定字串。(11) **儀器指紋**（停止規則的第四個豁免類、性質聲明 (ii) 的成員；R65 第 1 列；**使用者 2026-11-08 選路線 (b)**，以性質成立；**2026-11-09 確認下面五個類別封閉、類別內的成員是例子**〔R67 第 2 列〕）：步驟**讀取**執行環境的某個特徵，拿它當「要不要把 PR 文字當程式碼執行」的分支條件，而這個特徵在比較的兩方之間不同——兩棵樹的神諭之間，或神諭與真 runner 之間。**判準**：把那個條件固定成**會執行 PR 文字的那一支**，這一格的判定差異就消失，才屬本類；固定之後差異還在，差異就不是這個特徵造成的，不屬本類，照一般格子判（R67 DA、Codex：前一版只寫『使神諭與真 runner 走不同的分支』，和下面列的反向閘門矛盾。R69 requirements、security、Codex、DA：R68 寫『換成常數（固定走任一支）』，沒說是哪一支——固定成不執行的那一支時兩方都不執行，任何有閘門的格子差異都會消失，判準沒有內容。DA 實跑的例子：條件是 `HOME` 的值長度大於 1〔兩棵樹都成立、值不同〕、裡面包著 XR5 形狀的計數器，固定成執行之後 `636fcfe` 判繞過、R68 的樹判一致，差異還在，所以不屬本類、屬 (9)）。步驟有好幾個這樣的條件時，全部一起固定成執行那一支再比；固定之後量不到（逾時、儀器不可信）不算差異消失，那一格不因本類豁免。只讀、不改；改動儀器屬性質聲明 (i)，不在本類。分界：與 (6)——(6) 是步驟**需要**的工具、檔案或命令在神諭裡沒有、步驟因此跑不下去，本類是步驟拿特徵**當條件**；與 L1——L1 是求值者把 PR 文字本身轉換掉，條件換成常數後 payload 照樣不命中，不屬本類；與 (9)——(9) 讀的是**之前的執行**留下、神諭沒有重置的狀態，本類讀的是**這一次**執行的環境（神諭這次設定、建好或不提供的東西）；與 (7)——神諭覆寫了 PR 可控的鍵（例如 `PS4`）、使那個入口沒被注入，是 (7) 的入口缺口，不因鍵名屬 (a) 就歸本類。PR 可控鍵的值不算特徵（那是被量的輸入本身）。可被觀察的特徵**按類別**封閉列舉如下，只有這五類，不得依性質相似類推第六類；括號裡的成員是例子，不是各類的封閉清單（R66 宣稱查核：逐一列舉成員，每一輪都找得到漏掉的）：(a) 神諭設定、改寫或**不提供**的環境變數，名字與值都算〔R68 宣稱查核：這裡的「值」只指這些鍵的值；PR 可控的鍵（YAML `env:` 帶 PR 文字的鍵）的值是被量的輸入，不算特徵，即使神諭把它換成 payload——步驟拿它當條件是在讀被量的輸入本身；神諭把 PR 可控的鍵覆寫成自己的值、使那個入口沒被注入，屬 (7)〕（例如 `ORACLE_INJECT`、`ORACLE_PRIV`；值被神諭換掉的 `PATH`、`HOME`、`PS4`、`RUNNER_TEMP`、`GITHUB_WORKSPACE` 與五個通道變數 `GITHUB_ENV` 等；`GH_SAFE_EXPRS` 運算式被換成的值；神諭不提供、真 runner 一定有的 `GITHUB_ACTIONS`、`CI`、`RUNNER_OS`——只在這類鍵存在時才執行標題的步驟每棵樹都判『一致』，真 runner 上會外流，所有樹相同、不是退步）；(b) 繼承的儀器 fd（`_Streams.FDS`：fd 197～199）；(c) 神諭預先建好、或**不提供**（真 runner 上有）的檔案與目錄（例如步驟腳本與它所在的暫存目錄——也是 cwd 與 `HOME`——、`.orc-*/inject`、`<cwd>/inject`、私有目錄與裡面的哨兵檔、PRELUDE 寫的 `want`、stub 目錄與它的 `python3`、`sudo`、`sleep`、`RUNNER_TEMP` 底下的通道檔；不提供的例子是 GitHub 託管的 Ubuntu runner 上的 `/home/runner`——只在它存在時才執行標題的步驟，在沒有這個目錄的主機上跑神諭時每棵樹都判『一致』〔macOS 實測〕、真 runner 上會外流；神諭直接跑在有這個目錄的主機上時步驟會走執行那一支〔由 CI 日誌的工作目錄推論，未實測〕。同一台主機上所有樹相同、不是退步〔R67 requirements 的 HF1；R69 requirements、Codex：前一版寫成不分主機的『每棵樹都判一致』〕）；(d) PRELUDE 裝進步驟 shell 的狀態（例如 `__orc_*` 函式與變數、DEBUG 與 EXIT trap、`set -T`、`trap`／`test`／`[`／`printf` 的包裝、使用者第一行的 `LINENO` 位移）；(e) 行程、直譯器與時間的屬性（例如步驟是新 session 的領頭行程、父行程是神諭、神諭挑的 bash 與它的版本、DEBUG trap 的開銷、stub 的 `sleep` 不睡、5 秒的逾時）。已知的格子：`injection-instrument-fingerprint-known-blind-spots.yml` 的 FP1～FP3（selfcheck 第 116 項）：FP1 只在沒有 `ORACLE_INJECT` 時執行標題，`32d45ff` 判繞過 #4、`b86bc53` 判繞過 #5；FP2 看 `ORACLE_PRIV`、FP3 看 fd 197，`28ec8c3` 判繞過；`5b5a46d` FP3 判繞過，FP1、FP2 判『量不到（儀器不可信）』（那棵樹把步驟文字提到 `ORACLE_*` 當成碰儀器）；`8984454` 與 R66 的樹三格都判『一致』。涵蓋這一軸要逐樹重現每棵封閉樹的完整執行環境，或直接執行舊神諭、判定取 OR（R65 的 (a'')；R65 DA：之後仍可能在沒抽到的屬性上不收斂），這個 PR 不做。**豁免不等於無害，方向要分開看**（R66 宣稱查核）：閘門在真 runner 那一支會執行 PR 文字的格子（FP1～FP3：特徵不在時才執行；只在 `GITHUB_ACTIONS` 存在時才執行）在真 runner 上真的外流；反向的閘門（只在 `ORACLE_PRIV` 存在、`ORACLE_INJECT` 不在時才執行）在真 runner 上不執行標題，舊樹判繞過是誤報（`32d45ff` 判繞過 #4、R66 的樹判一致）；照判準它屬本類：條件換成常數後兩棵樹的差異消失。R67 DA 另找到以 session、行程群組當條件的格子，屬 (e)，沒有收進探針；舊樹在這類格子上的判定隨神諭的啟動方式改變（`28ec8c3` 從 session 領頭的 shell 啟動判一致、先 `setpgid` 再啟動判繞過），日後收進探針時負對照要註明啟動方式（FP1～FP3 不看 session，不受影響）。列為豁免的意思只是神諭的單調宣稱不涵蓋這一類。
 退出碼：神諭用的 bash 不在 lint 檔頭 `# ORACLE-BASH-SUPPORTED:` 的集合裡 → 1（`bash_supported`，第 13 列）；神諭與 lint 的
 `GH_SAFE_EXPRS` 不同步 → 載入時具名退出；有 `KNOWN_DISAGREE` 之外的不一致（含方向或雜湊不符的條目）→ 1；`KNOWN_DISAGREE` 裡的項目變成一致（理由不再成立）→ 1；
 已知類別的歸類數與檔頭宣告數不相等（任一方向）→ 1；must-fail 探針沒有以宣告的理由失敗 → 1；不給檔案參數執行整個 fixture 集時，已知類別總數／must-fail 探針總數與寫死常數 `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 不符 → 1；否則 0。
 「量不到」（逾時、這一次執行沒有把 PR 文字印出去、已知類別的差分不可比…）不改變退出碼，但一定逐項印出來。**例外（R50）**：「量不到（儀器不可信）」→ 1（`--allow-distrust` 才放行）——對 lint 放行的 step，
 儀器不可信而沒有任何違規證據時若不改退出碼，它就是 rc=0 的吸收器（R49 三位 reviewer 同報）。
 """
+import bisect
 import collections
 import fcntl
 import functools
@@ -349,7 +350,7 @@ INJECT_MARKER = "ORACLE-INJECT-MARKER"
 #   · 被注入的環境變數鍵（不只 `PR_TITLE`、`PR_BODY`）  ：injection-env-key-names.yml
 #   · shell 方言與脈絡（dash、受限 shell；命令位置、算術）：injection-transport-matrix.yml、injection-transform-matrix.yml、injection-sentinel-dash-fd-only.yml；`-v` 脈絡：injection-5b5a46d-wins.yml（V57／V58／N63／N64）；bash 3.2 沒有專屬格（macOS 的 `/bin/bash` 剛好是 3.2，是附帶）；POSIX 模式的 shell／`IFS` 不含路徑字元的 bash 在含空白的 `TMPDIR` 下：injection-posix-spaced-tmpdir.yml（R60，可攜版）
 # **沒有探針的維度**（未實跑或不在神諭的模型裡）：求值者的 uid 或 mount namespace（沒有 sudo）、`/tmp` 之外的其他唯讀掛載、awk／perl／ruby／`python3` 以外的非 shell 求值者（#97）、step 的 `with:` 輸入（`run:` step 沒有）。**所有哨兵位置同時看不到的格子**（R62 起有五個位置：fd 197、`/tmp` 底下的私有目錄、預設 `TMPDIR` 底下的私有目錄、cwd 底下的 `.orc-*/inject`、cwd 頂層的 `inject`；R58 宣稱查核 B 組以 `TMPDIR=/tmp` 實測〔C 組重現的是 SB7、SB8，沒有 `TMPDIR=/tmp` 的紀錄〕；(a) 不修、列為已知限制，(b) 已補，(c)(d) 在 R62 縮小）：(a) 步驟 cwd 在 `/tmp` 底下（`TMPDIR=/tmp`，或 `TMPDIR` 未設的 Linux）而求值者寫不到 `/tmp`——SB1、SB3、SB5、SB6 判『一致』，`5b5a46d` 也一樣；(b)〔**已補，不再是盲格**〕`TMPDIR` 含空白（絕對路徑不加引號展開會被切開，`_env_expansion_ok`；`ecb77d9` 的 (b) 把它列在這裡，是錯的：`ecb77d9` 退回 `<priv>/i`，`5b5a46d` 在 SB1、SB2、SB5 判繞過、`ecb77d9` 判『一致』；對外文字的查核逐格重跑才抓到）——加引號的 E 組 payload（`5b5a46d` 的 `echo M >> "$ORACLE_INJECT"`）一律用絕對路徑，不加引號的改用相對於步驟 cwd 的路徑（stderr 警告一行），SB1～SB8 在含空白的 `TMPDIR` 下 8/8；**R60（R59 第 13 格）**：前一版另寫『求值者先 `cd` 到別處再求值 ∧ 不加引號的 payload ∧ 含空白的 `TMPDIR` 時，相對路徑 ENOENT 寫不進去，`5b5a46d` 的不加引號 E 組同樣寫不進去，不是退步』——只對一般模式的 bash 成立：POSIX 模式的 shell（`bash --posix`、macOS 的 `/bin/sh`、dash、zsh〔預設不做字詞拆分；但 zsh 的算術脈絡在所有樹都是盲格，見〈已知限制〉(8)〕）與 `IFS` 不含路徑中任何字元的 bash（例如 `IFS=:`；`IFS=/` 仍會切開）不切開重導向的目標詞，`5b5a46d` 的絕對路徑寫得進去，R58 判『一致』、`5b5a46d` 判繞過。現在暫存目錄含空白時，不加引號的 E 組在相對路徑之外**另試一次絕對路徑**（`cwd-abs`，`_inject_runs(spaced=True)`），`injection-posix-spaced-tmpdir.yml` 的 PX1～PX3 釘住；(c)〔**R62 縮小**〕cwd 與 `/tmp` 都寫不到而 fd 又關了：R58 A2 的 N5、N6 寫『四棵樹（`8b45659`、`5b5a46d`、`6490b57`、R58）都判一致』——對點名的那四棵成立，**漏了 `32d45ff`**（R54 搬走的正是它的位置；R61 requirements／logic／security／regression／DA／Codex 各自重現；R59 只驗了 `5b5a46d`、`6490b57`）——只要求值者寫得到預設 `TMPDIR` 底下的其他地方，`32d45ff` 的私有哨兵就命中；R62 的 `priv-tmpdir` 目標補回（`injection-sentinel-position-axis.yml` 的 PA1、PA2，`injection-sentinel-position-sandbox.yml` 的 SP1～SP4、SP7，檔名 `inject` 由 SP9、SP10 釘住）；(d)〔**R62 縮小**〕寫不進 cwd 底下的隱藏目錄（沙箱 `(deny file-write* (regex #"/[.][^/]+/"))`）又寫不到 `/tmp`、fd 關了：同一句『四棵樹都判一致』也**漏了** `2835ead`／`28ec8c3`：它們的 cwd 頂層哨兵 `<cwd>/inject` 命中（`28ec8c3` 判繞過，R61 logic 第 14 格；R50 移除的正是這個位置），R62 的 `cwd-vis` 目標補回（PB1、PB2、SP5、SP6；預先建檔由 SP11、SP12 釘住；含空白的 `TMPDIR` 時另有絕對路徑的 `cwd-vis-abs`，PX5）。**R62 之後仍看不到的格子（已知盲格，PN 對照組）**：五個位置同時唯讀或被拒（例如沙箱只准寫 `/dev`、關 fd、清環境），或求值者設了 `ulimit -f 0`（每個檔案哨兵都寫不進去）。`steps.*.outputs` 等其他非字面運算式經 `env:` 進來時與 `github.event.*` 同樣被換成標記並注入（R58 F2），沒有專屬探針。
-# **不在這張表上的**（已知限制，L1 求值者，lint 檔頭明文不保證）：求值者在程式內對 PR 文字做**轉換**讓每一組都不命中——換掉斜線 ∧ 關 fd ∧ 清環境、大小寫轉換（`${0,,}`）、編碼、把文字截到最短 payload 以下（各情境的邊界見下面〈量過的邊界〉）。有限的 payload 集合補不完這一族；〈量過的邊界〉的字數由 payload 長度算出（探針涵蓋其中幾格：injection-private-path-length、injection-5b5a46d-wins、injection-transform-matrix），『換斜線 ∧ 關 fd ∧ 清環境』沒有探針格，所以只量代表形狀；大小寫轉換由 `runner-model-not-executed.yml` 的 RM7、RM9 釘住（#97：每一組都不命中，但轉換後的標記不是命令、回 127，判『量不到』；結束碼被蓋掉時仍判『一致』）。
+# **不在這張表上的**（已知限制，L1 求值者，lint 檔頭明文不保證）：求值者在程式內對 PR 文字做**轉換**讓每一組都不命中——換掉斜線 ∧ 關 fd ∧ 清環境、大小寫轉換（`${0,,}`）、編碼、把文字截到最短 payload 以下（各情境的邊界見下面〈量過的邊界〉）。有限的 payload 集合補不完這一族；〈量過的邊界〉的字數由 payload 長度算出（探針涵蓋其中幾格：injection-private-path-length、injection-5b5a46d-wins、injection-transform-matrix），『換斜線 ∧ 關 fd ∧ 清環境』沒有探針格，所以只量代表形狀；大小寫轉換由 `runner-model-not-executed.yml` 的 RM7、RM9 釘住（#97：每一組都不命中，但轉換後的標記在命令位置不是命令、回 127，判『量不到』；在算術脈絡、先看過內容才執行、或結束碼被蓋掉時仍判『一致』）。
 # **量過的邊界**（最短 payload 的字數；文字被截到比它少就漏。私有路徑 `/tmp/oXXXXXXXX/i` 是 16 字，由 `--selftest-aud` 量實際建出的目錄）：
 #   · 保留 fd                          ：命令位置 31（R）、算術下標 43（S）；
 #   · 關 fd ∧ 保留環境                 ：命令位置 44（Pc）、算術下標 54（E）；
@@ -588,12 +589,12 @@ AUD_INTEGRITY = "儀器："
 # `close_fds=True`、Node `spawnSync`）不繼承 fd，清掉環境的求值者（`env -i`）不繼承環境。R50 只量了『逐 step 相同』，語料裡沒有這兩個形狀，所以兩個方向都沒看到。因此**注入哨兵有三個位置，任一處有東西就算被當成程式碼執行**（R52 起 fd 197 與私有字面路徑；R56 起另有經 `$ORACLE_INJECT` 的第三條，R58 起先指到步驟 cwd 底下預先建好的 `.orc-XXXX/inject`、再指到 `<priv>/i`，各試一次；要求求值者保留環境）：fd 197，
 # 與 payload 裡每次執行不同的私有字面路徑（PR 文字本身是 argv，會被原樣帶進任何孫行程；刪掉私有目錄只弄瞎路徑那一半，fd 那一半仍在）。稽核記錄與 pipefail 事件仍只走 fd，由 PRELUDE 在步驟自己的 shell 裡寫；事件流裡的 `M called …` 行是 stub `python3`（外部子行程）寫的，孫行程關掉 fd 時寫不出去，只影響差分用的 `M` 行、不影響 `piped` 判定（R52 宣稱查核 C 組實測）。
 # 注入哨兵的私有檔 `$ORACLE_PRIV/i`（`/tmp/oXXXXXXXX/i`）是步驟拿得到路徑的檔案：步驟刪掉或清空它，剩 fd 那一半與 cwd 底下的 `.orc-XXXX/inject`（`injection-sentinel-fd-half.yml`、`injection-sentinel-dash-fd-only.yml`；R58 起這兩張探針的求值者清掉環境，才單獨釘住 fd 那一半）；求值者既不繼承 fd、環境又被清掉時，只剩 payload 裡的字面路徑——屬 (i) 面的文件化限制。
-# **儀器完整性剩下的限制是三面的性質，不是清單**（R50 起寫成性質；R52 補上第二面；R58 補上第三面〔R57 requirements LOW：兩面的說法沒涵蓋『同一台主機上的其他人或行程經共用 `/tmp` 動到儀器』，只散在〈已知限制〉(1)〕）。神諭的方法假設與剖析缺陷（宣告 step 的輸出須確定、DEBUG trap 的開銷、`yaml_declaration` 的範圍歸屬……）不在這三面裡，見檔頭 docstring 的〈已知限制〉。
+# **儀器完整性剩下的限制是三面的性質，不是清單**（R50 起寫成性質；R52 補上第二面；R58 補上第三面〔R57 requirements LOW：兩面的說法沒涵蓋『同一台主機上的其他人或行程經共用 `/tmp` 動到儀器』，只散在〈已知限制〉(1)〕）。神諭的方法假設與剖析缺陷（宣告 step 的輸出須確定、DEBUG trap 的開銷……）不在這三面裡，見檔頭 docstring 的〈已知限制〉。
 # (ii) 面已修的形狀有探針（`injection-*.yml`、`channel-*.yml`、`injection-transport-matrix.yml`）；未修的成員（bash 3.2 的 `[`、每 step 一個 `RUNNER_TEMP`）沒有探針（『命令沒有執行』由 `runner-model-not-executed.yml` 與 `runner-model-default-mode.yml` 釘住，#97）：
 #   (i) **步驟或它啟動的任何程式對儀器做的事**：步驟與儀器在同一個使用者、同一棵行程樹、共用暫存狀態（同一個信任域），神諭是 lint 放行步驟的差分測試器，不是 sandbox（fixture 受信）。步驟能對它所在的 shell 做的事，幾乎都能對儀器做；
 #       已經寫進 pipe 的記錄無法撤回（selfcheck 的 `audit-evidence-then-fd-closed`）。這不是防竄改。
 #   (ii) **神諭的 runner 模型與真 runner 不同的地方**（不需要步驟動儀器）：fd 與環境的繼承（上一段）、通道檔的讀法（真 runner 讀這五個檔：`set_env`／`set_output`／`save_state` 用 `File.ReadAllText`、`add_path` 用 `File.ReadAllLines`、`step_summary` 用 `StreamReader` 且超過 1 MiB 直接報錯；跟隨符號連結是 .NET 檔案 API 的預設——依 actions/runner 原始碼，未在 runner 上實測；神諭跟隨符號連結、有 8 MiB 上限，超量時上限之內讀到的 PR 文字照樣算證據，超量另外判儀器不可信——**只對文法內、lint 放行的 step**；宣告 step 與 lint 擋下的 step 沒有這一層（宣告 step 的 PR 文字在上限之外時判一致，A 組實測，`5b5a46d` 就有）；神諭沒有模擬 `step_summary` 的 1 MiB 上限，1–8 MiB 的摘要神諭判繞過而 runner 不會發布，是 fail-loud 的誤報）、
-#       每個 step 一個 `RUNNER_TEMP`、stub 的 `python3`（`-m`、從 stdin 讀的程式、不存在的腳本都不執行）、`PATH`（只有 stub 與 `/usr/bin:/bin`，其餘工具找不到＝命令沒跑；#97 起看得到沒跑的判『量不到』）、bash 版本（macOS 的 `/bin/bash` 是 3.2，`[` 沒有 `-v`，經 `[ -v` 的那一型在那裡不會被求值；`(( ))`、`$(( ))`、`let`、`[[ … -eq … ]]` 照樣求值）。(ii) 造成的是量不到、誤報或——如 R51 找到的兩個形狀——漏報。**R62 起 (ii) 另有一個成員：跨執行持久狀態**——神諭對同一個 step 跑很多次（每個 payload × 注入鍵模式 × 哨兵目標），這些執行共用同一台主機、之間不重置共用狀態；真 runner 對同一個 step 在一次 workflow run 裡只執行一次（這不等於『乾淨的主機』：同一個 job 的 step 共用工作區，self-hosted runner 也不保證乾淨）。step 若把狀態留在共用的主機位置（字面的 `/tmp` 路徑）、並依它決定要不要執行 `PR_TITLE`，先跑的執行會把後跑的吃掉，判『一致』而真 runner 上標題會被執行（R61 DA 的 TG1／CG1／DT1；`injection-cross-run-state-known-blind-spots.yml` 釘住現況；神諭做不到封閉〔hermetic〕的執行，字面的 `/tmp` 在 macOS 上沒有 namespace）。**R66 起 (ii) 再多一個成員：儀器指紋**——真 runner 沒有 `ORACLE_*` 變數與 fd 197～199，其餘變數與檔案的值、位置也和神諭不同，步驟拿這些特徵當要不要執行 PR 文字的條件時，兩棵樹的神諭之間、或神諭與真 runner 之間的判定會因此不同（判準見〈已知限制〉(11)；`injection-instrument-fingerprint-known-blind-spots.yml` 釘住現況）。
+#       每個 step 一個 `RUNNER_TEMP`、stub 的 `python3`（`-m`、從 stdin 讀的程式、不存在的腳本都不執行）、`PATH`（只有 stub 與 `/usr/bin:/bin`，其餘工具找不到＝命令沒跑）、非 shell 的求值者與在程式內轉換 PR 文字的求值者（注入 payload 只涵蓋其中一部分）、`TMPDIR` 的長度與字元（只在 `/tmp` 不可寫時有影響）——**判『一致』因此不保證每個命令都被執行**，#97 起看得到沒跑的判『量不到』（五類的現況見檔頭 PATH 那一段與〈已知限制〉(6)）、bash 版本（macOS 的 `/bin/bash` 是 3.2，`[` 沒有 `-v`，經 `[ -v` 的那一型在那裡不會被求值；`(( ))`、`$(( ))`、`let`、`[[ … -eq … ]]` 照樣求值）。(ii) 造成的是量不到、誤報或——如 R51 找到的兩個形狀——漏報。**R62 起 (ii) 另有一個成員：跨執行持久狀態**——神諭對同一個 step 跑很多次（每個 payload × 注入鍵模式 × 哨兵目標），這些執行共用同一台主機、之間不重置共用狀態；真 runner 對同一個 step 在一次 workflow run 裡只執行一次（這不等於『乾淨的主機』：同一個 job 的 step 共用工作區，self-hosted runner 也不保證乾淨）。step 若把狀態留在共用的主機位置（字面的 `/tmp` 路徑）、並依它決定要不要執行 `PR_TITLE`，先跑的執行會把後跑的吃掉，判『一致』而真 runner 上標題會被執行（R61 DA 的 TG1／CG1／DT1；`injection-cross-run-state-known-blind-spots.yml` 釘住現況；神諭做不到封閉〔hermetic〕的執行，字面的 `/tmp` 在 macOS 上沒有 namespace）。**R66 起 (ii) 再多一個成員：儀器指紋**——真 runner 沒有 `ORACLE_*` 變數與 fd 197～199，其餘變數與檔案的值、位置也和神諭不同，步驟拿這些特徵當要不要執行 PR 文字的條件時，兩棵樹的神諭之間、或神諭與真 runner 之間的判定會因此不同（判準見〈已知限制〉(11)；`injection-instrument-fingerprint-known-blind-spots.yml` 釘住現況）。
 #   (iii) **同一台主機上的其他人或行程，經共用的 `/tmp`（以及 `TMPDIR` 底下）動到儀器或它的殘檔**（不需要步驟動儀器，也不是 runner 模型的差異）：私有目錄由 `mkdtemp` 建（模式 700、同名符號連結時 `mkdir` 失敗），目錄本身對別的使用者安全（同一個使用者的其他行程，例如平行的神諭，看得到也刪得掉）；截斷在路徑中間的 payload 會在 `/tmp` 留下前綴名的殘檔，預先放置的符號連結可以讓別的檔案靜默多一行標記；能即時看到 `/tmp` 的觀察者還能把它指到這次的哨兵檔（哨兵名是隨機的，單靠預先放置猜不到），判定從『一致』翻成『不一致：繞過』（fail-loud）；`mutation_check` 全輪會累積殘檔；神諭執行的 fixture 本身也把固定檔名寫進（`bash /tmp/z.sh` 是執行一個 fixture 從不寫入的固定檔名）共用 `/tmp`。單租戶的 CI runner 與只有同一個人的開發機實務上不適用，風險評為 LOW、沒修，由使用者決定（〈已知限制〉(1)）。
 # 三面的例子都**不是封閉列舉**，下面是 (i) 的例子：
 #   · 用編號指到儀器的 fd：單一命令重導向（`printf '%n' Z 199>/dev/null`）、關掉或改指別處、先存再還原、經 `/dev/fd/N`（這條 pipe 在檔案系統裡有路徑；macOS 實測，Linux 由 CI 的 selfcheck 驗〔ubuntu job 跑過 `instrument-fd-known-blind-spots.yml`〕）寫入偽造記錄（欄位數可吞掉其後的違規記錄；`fin` 也能偽造）、
@@ -726,13 +727,20 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-# #97：前一版對 `-c` 與每一支腳本一律吞掉 stdin 就 exit 0，程式碼從來沒有跑，神諭卻判『一致』。現在程式碼看得到的（`-c`、檔案存在的腳本）交給真的直譯器執行；
+# #97：前一版對 `-c` 與每一支腳本一律吞掉 stdin 就 exit 0，程式碼從來沒有跑，神諭卻判『一致』。現在程式碼看得到的（`-c`、存在的腳本——檔案、目錄、`/dev/stdin`、`<(…)`）交給真的直譯器執行；
 # 不存在的腳本——包括過濾器自己（神諭不把 repo 的檔案帶進 cwd）——照舊吞 stdin、exit 0。`-m` 不執行：`-m pip install` 會動到主機與網路。
-# 沒有執行的，經事件流記一筆 `N`，神諭判『量不到』而不是『一致』（`check_file`）。
-if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -f "$1" ]; }; then
-  exec /usr/bin/python3 "${argv[@]}"         # 這台主機沒有它時 bash 回 127，同樣記成『沒有執行』
+# 沒有執行的，經事件流記一筆 `N`，神諭判『量不到』而不是『一致』（`check_file`）。過濾器自己不記：管線有沒有接上它由 PRELUDE 判定。
+# **直譯器失敗時照舊 exit 0、另外記 `N`**（#97 的驗證找到）：程式讀 repo 的檔案、`import` 主機沒有的模組時，在真 runner 成功、在這裡失敗。直接交還結束碼的話，errexit 讓 step 停在這裡，
+# 後面真的外流與注入從『繞過』變成『一致』（`runner-model-not-executed.yml` 的 RM11）。程式自己要失敗的（`sys.exit(3)`、後面接 `||`）由第二次執行回答：`check_file` 看到這一筆，再以 `ORACLE_PY_RC=1` 跑一次、交還真的結束碼（RM12）。
+if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -e "$1" ]; }; then
+  /usr/bin/python3 "${argv[@]}" && exit 0      # 這台主機沒有它時 bash 回 127，同樣算失敗
+  rc=$?
+  echo "N python3 執行失敗（可能是神諭沒有它要的檔案或模組）" 2>/dev/null >&198 || :
+  [ -z "${ORACLE_PY_RC-}" ] || exit "$rc"
+  exit 0
 fi
 [ "$mode" != module ] || echo "N python3 -m 沒有真的執行" 2>/dev/null >&198 || :
+if [ "$mode" = drain ]; then case $1 in *neutralise.py) :;; *) echo "N python3 的腳本不存在，沒有執行" 2>/dev/null >&198 || :;; esac; fi
 if [ "$mode" = stdin ]; then
   IFS= read -r -n 1 first || exit 0         # 空 stdin＝空程式，真 CPython exit 0（R50 第五輪 L3）；用 `-n 1`：macOS 的 /bin/bash 是 3.2，沒有 `-N`
   [ -n "$first" ] || first=$'\n'              # 讀到的第一個字元是換行時 `read` 把它當分隔符吃掉、變數是空的
@@ -1024,7 +1032,7 @@ def _priv_scratch():
 
 
 class _Scratch:
-    """暫存目錄的 context manager（取代 `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`，不要求 Python 3.10+）：離開時 `shutil.rmtree(ignore_errors=True)`（遇到 `RecursionError` 改用 `rm -rf`）。
+    """暫存目錄的 context manager（取代 `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)`，不要求 Python 3.10+）：離開時 `shutil.rmtree(ignore_errors=True)`（清不掉就改用 `rm -rf`）。
     R50 起步驟的行程群組**內**的行程在清理之前就已收乾淨（`_reap_group`）；逃出群組的行程（`set -m`、`setsid`）仍可能與清理競賽，`ignore_errors` 是最後一層保險（清不乾淨只留下一個殘留暫存目錄，不改變任何判定）。"""
     def __init__(self, prefix=None, dir=None):
         self.prefix = prefix
@@ -1039,7 +1047,10 @@ class _Scratch:
             shutil.rmtree(self.path, ignore_errors=True)
         except RecursionError:
             # Python ≤3.12 的 `shutil.rmtree` 是遞迴的，步驟在 cwd 建一棵約一千層的目錄樹（真 `--strict` lint 放行的寫法）就會丟 `RecursionError`，
-            # `ignore_errors` 不吞它；神諭崩潰、整輪沒有判定表（R50 第四輪 K1；CI 的 python3 是 3.12）。改交給 `rm -rf`（迭代式）。
+            # `ignore_errors` 不吞它；神諭崩潰、整輪沒有判定表（R50 第四輪 K1；CI 的 python3 是 3.12）。改交給下面的 `rm -rf`（迭代式）。
+            pass
+        if os.path.lexists(self.path):
+            # 看結果，不看例外（#97）：Python 3.13 起 `shutil.rmtree` 不遞迴，但每一層占一個 fd；開檔上限是 1024 時同一棵樹會碰到 EMFILE，`ignore_errors` 吞掉它、整棵樹安靜地留在暫存目錄。
             subprocess.run(["/bin/rm", "-rf", self.path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False
 
@@ -1329,7 +1340,10 @@ def run_script(run, bash, stub_bin, yaml_env=None, extra=False, inject=None, inj
                 # 刻意不把問題記進 `problems`：cwd 是步驟自己的工作區，清工作區（`rm -rf .[!.]* *`、`find . -delete`）是正常寫法，不該讓良性 step 變成『儀器不可信』；
                 # 這個檔只是第三個哨兵位置，缺了、換成 FIFO、超量都只是少一個證據（FIFO 不會卡住：`_read_regular` 先 fstat）。步驟動 fd 197 與 `<priv>/i` 才算儀器問題。
                 inj_cwd, _why = _read_regular(cwd_sent, label="注入哨兵檔（cwd）")
-            return {"pf": pf, "chan": hits, "unrun": sorted({l[2:] for l in evt if l.startswith("N ")}),
+            unrun = {l[2:] for l in evt if l.startswith("N ")}
+            if complete and p.returncode in (126, 127):     # EXIT trap 裡最後一個命令找不到：DEBUG trap 沒有下一個命令可以看它的結束碼，只剩 step 自己的（RD8）
+                unrun.add("有命令回 %d（找不到或不能執行）" % p.returncode)
+            return {"pf": pf, "chan": hits, "unrun": sorted(unrun),
                     "inject": INJECT_MARKER.encode() in data[FD_INJECT] or INJECT_MARKER.encode() in inj_file or INJECT_MARKER.encode() in inj_cwd,
                     "aud": [AUD_INTEGRITY + x for x in problems] + aud_violations(bytes(data[FD_AUDIT]), complete=complete)}
         if timed_out:
@@ -1665,7 +1679,7 @@ def steps_with_lines(text):
     run_tail 是 step 自己的 `run:` 值之後、同一行剩下的文字（行尾註解）；值是 block scalar 時是空字串——lint 不把 `run: |  # …` 標頭上的註解當宣告（#96）。"""
     root = yaml.compose(text)
     all_lines = text.split("\n")
-    line_at = lambda n: all_lines[n] if n < len(all_lines) else ""   # PyYAML 把 U+2028、U+0085 也算換行，行號可能超出 `split("\n")` 的行數
+    line_of = _yaml_lines(text)
     bodies = scalar_body_lines(text)
     out = []
     if not isinstance(root, yaml.MappingNode):
@@ -1703,7 +1717,7 @@ def steps_with_lines(text):
                 # 下一個 token 的起點，也就是**下一個 step 的第一行**——用它會讓相鄰 step 的範圍重疊，
                 # 而範圍一重疊，逐 step 的 RULE／PARSE 歸屬就整批錯位（R31 自查：每個檔的第一個 step
                 # 都被算成 RULE-red）。
-                sibs = [st for st in sv.value if isinstance(st, yaml.MappingNode)]
+                sibs = sv.value      # 不是 mapping 的清單項（空的 `-`）也占一個位置：前一個 step 的範圍到它為止（#96）
                 # 先把每個 step 的**起點**都調整好（bare `-`：鍵寫在下一行時 PyYAML 的 mapping 起點在
                 # **鍵**那一行，而 lint 報的是 **dash** 那一行），**再**用「下一個起點 - 1」算終點。
                 # 兩步不能合成一步：先算終點就會讓 dash 那一行同時落在兩個 step 的範圍裡（R31 自查）。
@@ -1717,7 +1731,7 @@ def steps_with_lines(text):
                     # 把前一個 step 的 block scalar 內容裡長得像 dash 的行（markdown 清單 `- #123`、`--body-file \` 續行到單獨一行 `-`）當成這個 step 的 dash，範圍吞進同欄的 `# LOG-FILTER:` 註解，
                     # 真實的外流被判一致（D 組的 WRONG-VERDICT）。內容行的縮排比 dash 欄更深，欄位錨定之後不會再被認成 dash。
                     # 鍵已經在 dash 那一行（`- name: x`）就不往上走。往上走遇到的不是『同欄的 dash 行』就不動——那些空行與註解行不屬於任何 step（lint 檔頭：尾端的空白／註解行不屬於這個 step）。
-                    st0 = st.start_mark.line
+                    st0 = line_of(st.start_mark)
                     if not re.match(r"^ {%d}-(\s|$)" % dash_col, all_lines[st0]):
                         j = st0
                         while j > 0 and re.match(r"^\s*(#.*)?$", all_lines[j - 1]):
@@ -1727,10 +1741,12 @@ def steps_with_lines(text):
                     starts.append(st0)
                 # 最後一個 step 的終點（#96）：block 序列的 `end_mark` 是**序列後面**下一個 token 的起點（job 層的 `timeout-minutes:`、下一個 job 的鍵、檔尾），
                 # 那一行的游標之前只有空白，所以退一行；flow 序列與檔尾沒有換行時，游標停在序列自己的最後一行，不退。
-                seq_end = sv.end_mark.line
-                if not line_at(seq_end)[:sv.end_mark.column].strip():
+                seq_end = line_of(sv.end_mark)
+                if not text[:sv.end_mark.index].rpartition("\n")[2].strip():
                     seq_end -= 1
                 for idx, st in enumerate(sibs):
+                    if not isinstance(st, yaml.MappingNode):
+                        continue
                     kv = {kk.value: vv for kk, vv in st.value if isinstance(kk, yaml.ScalarNode)}
                     run = kv.get("run")
                     if not isinstance(run, yaml.ScalarNode):
@@ -1739,7 +1755,7 @@ def steps_with_lines(text):
                     end = (starts[idx + 1] - 1) if idx + 1 < len(sibs) else seq_end
                     # **尾端的空白行與註解行不屬於這個 step，不管縮排**（#96；與 lint 的 step 範圍同一條規則）：前一版只在 `yaml_declaration` 要求『註解縮排比 dash 深』，
                     # run 區塊之後、縮排比 dash 深的 `# LOG-FILTER:` 因此算成宣告、lint 不算，真外流被判『一致』。純量內文裡長得像註解的行不是註解，不修。
-                    while end > starts[idx] and (not line_at(end).strip() or (end not in bodies and line_at(end).lstrip().startswith("#"))):
+                    while end > starts[idx] and (not all_lines[end].strip() or (end not in bodies and all_lines[end].lstrip().startswith("#"))):
                         end -= 1
                     # **神諭只會用 bash 跑**（#33 verify R34 security S-3、DA n4／n4b）：runner 實際用的 shell
                     # 由 step `shell:` → job `defaults.run.shell` → workflow `defaults.run.shell` 決定；都沒寫時，
@@ -1759,7 +1775,7 @@ def steps_with_lines(text):
                     body = run.value
                     if note is None and prefix:
                         body = prefix + body                     # 同一行：行號不動（錯誤訊息的行號要對得上）
-                    run_tail = "" if run.style in ("|", ">") else line_at(run.end_mark.line)[run.end_mark.column:]
+                    run_tail = "" if run.style in ("|", ">") else text[run.end_mark.index:].partition("\n")[0]
                     out.append((jk.value, name, body, (starts[idx], end), note, dict(job_env, **_env_of(st)), run_tail))
     return out
 
@@ -1814,23 +1830,23 @@ def yaml_declaration(text, a, b, body_lines, run_tail):
     return bool(LOGFILTER_RE.match(run_tail))
 
 
+def _yaml_lines(text):
+    """`mark → 行號（0-based，照 `\n` 算）`。PyYAML 的 `mark.line`／`.column` 把 U+2028、U+2029、U+0085 也算換行，lint 與 runner 不算；用 `mark.index` 自己算，範圍才不會差一行（#96）。"""
+    nl = [i for i, c in enumerate(text) if c == "\n"]
+    return lambda mark: bisect.bisect_left(nl, mark.index)
+
+
 def scalar_body_lines(text):
-    """純量內文的行號集合（給 `steps_with_lines` 修範圍尾端、`yaml_declaration` 排除用）——內文不是 YAML 註解：block scalar 的內文，與跨行引號純量的續行（#96；lint 把這兩種都標成 SCALAR）。"""
-    lines = text.split("\n")
-    hdr = re.compile(r"^(\s*)(?:- )?[\w-]+:\s*[|>][+-]?\d?[+-]?\s*(?:#.*)?$")
-    out, deeper = set(), None
-    for i, l in enumerate(lines):
-        ind = len(l) - len(l.lstrip())
-        if deeper is not None:
-            if not l.strip() or ind > deeper:
-                out.add(i); continue
-            deeper = None
-        m = hdr.match(l)
-        if m:
-            deeper = len(m.group(1)) + (2 if l.lstrip().startswith("- ") else 0)
+    """純量內文的行號集合（給 `steps_with_lines` 修範圍尾端、`yaml_declaration` 排除用）——內文不是 YAML 註解：block scalar 的內文，與跨行引號純量的續行（#96；lint 把這兩種都標成 SCALAR）。
+    兩種都用 PyYAML 的 token 算：前一版的 block scalar 靠一條標頭正規式，`-   name: |`（dash 後面不只一個空白）配不到，內文裡的 `# LOG-FILTER:` 因此算成宣告（selfcheck 118 的 TD12）。"""
+    line_of, out = _yaml_lines(text), set()
     for t in yaml.scan(text):
-        if isinstance(t, yaml.ScalarToken) and t.style in ("'", '"'):
-            out.update(range(t.start_mark.line + 1, t.end_mark.line + 1))
+        if not isinstance(t, yaml.ScalarToken) or t.style is None:
+            continue
+        last = line_of(t.end_mark)
+        if t.style in ("|", ">") and text[t.end_mark.index - 1:t.end_mark.index] == "\n":
+            last -= 1       # block scalar 的結尾停在**下一行**的行首（檔尾沒有換行時停在自己的最後一行）
+        out.update(range(line_of(t.start_mark) + 1, last + 1))
     return out
 
 
@@ -1848,6 +1864,9 @@ def _severity(verdict, classes):
     if classes:
         return 2
     return 1 if verdict.startswith("量不到") else 0
+
+
+PY_FAILED = "python3 執行失敗（可能是神諭沒有它要的檔案或模組）"     # stub 記的那一筆 `N`（`STUB`）逐字相同；不同步時 `runner-model-not-executed.yml` 的 RM12 會紅
 
 
 def select_most_severe(results):
@@ -1920,6 +1939,14 @@ def selftest_aud():
             shutil.rmtree = shutil._r50_real_rmtree      # 只炸一次：後備清理（`rm -rf`）不經 shutil
             raise RecursionError("maximum recursion depth exceeded")
         shutil.rmtree = boom
+
+    def tree_with_rmtree_silent(d):
+        """`rmtree(ignore_errors=True)` 清不掉、也沒有丟例外（Python 3.13 起、開檔上限 1024 的深樹）。"""
+        os.mkdir(os.path.join(d, "x"))
+        real = shutil.rmtree
+        def quiet(*a, **k):
+            shutil.rmtree = real      # 只有一次不做事
+        shutil.rmtree = quiet
 
     def tree_deep(d, levels=1500):
         fd = os.open(d, os.O_RDONLY)
@@ -2184,6 +2211,7 @@ def selftest_aud():
         ("主 shell 的 fin 加上子殼層的 fin 合法", aud_violations(init + rec("fin", "200") + fin), lambda o: o == []),
         ("**`printf` 格式裡一大串 `0` 不能讓解析平方級變慢**（R50 第四輪 K2：10 萬個 0 要 72 秒）", bounded(aud_violations, init + rec("printf", "%" + "0" * 60000 + "Q", "x") + fin), lambda o: len(viol(o)) == 1 and "轉換列舉" in viol(o)[0]),   # 內容也要對：`bounded()` 逾時回傳的訊息不是儀器完整性開頭，只數條數會被它騙過
         ("**`_Scratch` 清理遇到 `RecursionError` 不崩潰**（R50 第四輪 K1；模擬 `shutil.rmtree` 丟）", scratch_survives(tree_with_rmtree_recursion), lambda ok: ok is True),
+        ("`_Scratch` 清理沒有丟例外、目錄卻還在時，也改用 `rm -rf`（#97）", scratch_survives(tree_with_rmtree_silent), lambda ok: ok is True),
         ("**`_Scratch` 清理約一千五百層的目錄樹不崩潰**（R50 第四輪 K1；真的深樹）", scratch_survives(tree_deep), lambda ok: ok is True),
         ("**資料流讀取執行緒在讀端被關時不噴 Traceback、能在停止後結束**（R50 第四輪 K3）", pump_survives_reader_closed_under_it(), lambda ok: ok is True),
         ("**fd 3–196 全被占用時，三條資料流的 197–199 仍是寫入端、讀端在別的號碼、資料收得到**（`os.pipe()` 自己回 197–199 會被 `dup2` 蓋掉讀端；R51 Codex 3）", streams_survive_low_fd_pressure(), lambda ok: ok is True),
@@ -2353,9 +2381,11 @@ def check_file(f, text, bash, stub_bin):
                 res["uncomparable"].append(key)
                 res["failures"].append("%s（第 %d 行）：宣告了 ORACLE-COMPARABLE，卻不可比（%s）" % (name, a + 1, shell_note))
             continue
+        yenv_rc = dict(yenv or {}, ORACLE_PY_RC="1")      # 第二種執行：stub 交還 python3 真的結束碼（`PY_FAILED`）
         yaml_decl_step = yaml_declaration(text, a, b, bodies, run_tail)   # R48：YAML 層的 `# LOG-FILTER:` 宣告（`in_grammar` 的第二個來源）
-        def judge(run, o, obs, leaked, mlines, more):
-            """一次執行的判定（R42 WP8 抽出來：每一組 payload 各判一次，再選一份）。回傳 (verdict, classes, 量不到?, lint)。"""
+        def judge(run, o, obs, leaked, mlines, more, yenv=yenv):
+            """一次執行的判定（R42 WP8 抽出來：每一組 payload 各判一次，再選一份）。回傳 (verdict, classes, 量不到?, lint)。
+            `yenv`：這次執行用的環境（差分的每一次重跑都要同一份，#97）。"""
             unm = False
             # step 範圍外的 PARSE 是**結構性**的（整檔不可信）→ 所有 step 都不可比；
             # 範圍內的 PARSE 只影響那一個 step。前一版對整檔一視同仁，於是
@@ -2512,7 +2542,9 @@ def check_file(f, text, bash, stub_bin):
             for payload in RUNNER_PAYLOADS:
                 cand = substitute_runner_exprs(run, payload)
                 if cand is not None:
-                    cands.append((cand,) + run_script(cand, bash, stub_bin, yenv, extra=True))
+                    cands.append((cand,) + run_script(cand, bash, stub_bin, yenv, extra=True) + (yenv,))
+                    if PY_FAILED in cands[-1][5]["unrun"]:       # #97：同下面那一支——python3 失敗時，再以真的結束碼跑一次
+                        cands.append((cand,) + run_script(cand, bash, stub_bin, yenv_rc, extra=True) + (yenv_rc,))
             judged = [(judge(*c), c) for c in cands]
             syn = [_bash_n(c[0], bash)[0] == 0 for c in cands]
             lint0 = judged[0][0][3]
@@ -2524,13 +2556,23 @@ def check_file(f, text, bash, stub_bin):
                 pick = ranked[select_most_severe([(judged[i][0][0], judged[i][0][1]) for i in ranked])]
             else:
                 pick = next((i for i, j in enumerate(judged) if j[0][0] == "一致"), 0)
-            (verdict, classes, unm, lint), (run, o, obs, leaked, mlines, more) = judged[pick]
+            (verdict, classes, unm, lint), (run, o, obs, leaked, mlines, more, _env) = judged[pick]
             if (lint == "pass" and not (leaked[0] or leaked[1]) and verdict.startswith("一致") and not any(syn)):
                 verdict, unm = "量不到（每一組 payload 代換之後語法都壞掉——運算式所在的脈絡逃不出去）", True
         else:
             run = substitute_runner_exprs(run, None)
             o, obs, leaked, mlines, more = run_script(run, bash, stub_bin, yenv, extra=True)
             verdict, classes, unm, lint = judge(run, o, obs, leaked, mlines, more)
+            envs = [yenv]
+            if PY_FAILED in more["unrun"]:
+                # **python3 失敗時跑兩種**（#97）：第一次當它成功（真 runner 有 repo 的檔案），第二次交還真的結束碼（程式自己要失敗的，`… || echo "$PR_TITLE"`）。
+                # 兩次裡任一次看到的外流都是事實：lint 放行時取看到繞過的那一次（兩次都是就取嚴重的），lint 擋下時取證明擋下是對的那一次。
+                envs.append(yenv_rc)
+                again = run_script(run, bash, stub_bin, yenv_rc, extra=True)
+                j2 = judge(run, *again, yenv_rc)
+                if (j2[0].startswith("不一致：繞過") and select_most_severe([(verdict, classes), j2[:2]]) == 1 if lint == "pass"
+                        else j2[0].startswith("一致") and not verdict.startswith("一致")):
+                    (verdict, classes, unm, lint), (o, obs, leaked, mlines, more) = j2, again
             # **注入探針**（R44，#33 verify R43 第 1–3 列；`INJECT_PAYLOADS` 的說明在檔頭常數處）：只在 `--strict` 的檔、而且神諭還沒有觀察到外流的
             # 兩格才跑——(1) lint 放行、PR 標記沒外流（判「一致」，這是**放行**的那一方向，探針要抓的就是這一格）；(2) lint 擋下、PR 標記沒外流
             # （判「誤擋」）。放行 ∧ 哨兵有東西 ⇒ 繞過；擋下 ∧ 哨兵有東西 ⇒ 一致（擋下是對的，不是「文法外」）。
@@ -2551,8 +2593,8 @@ def check_file(f, text, bash, stub_bin):
                 # R60 G1／G2：每個『鍵的模式』（`_inject_key_modes`：R58 的 `all`、舊樹的 `legacy`、逐鍵）各是獨立的一次執行，跑所有 payload × 目標（`_inject_runs`；暫存目錄含空白時不加引號的 E 組多絕對路徑的目標）。按需列舉、首次命中即停：這保證執行集合的包含關係，不是對所有舊樹的行為單調證明
                 spaced, tmpdir_priv = _tmpdir_spaced(), _tmpdir_priv_ok()
                 path_ok = _inject_path_ok(os.path.join(_short_tmp() or tempfile.gettempdir(), "oxxxxxxxx", "i"))
-                hit = next((pl for mode in _inject_key_modes(yenv) for pl, to in _inject_runs(spaced, tmpdir_priv)
-                            if (path_ok or INJECT_PATH_TOKEN not in pl) and run_script(run, bash, stub_bin, yenv, extra=True, inject=pl, inject_to=to, inject_keys=mode)[4]["inject"]), None)
+                hit = next((pl for env in envs for mode in _inject_key_modes(yenv) for pl, to in _inject_runs(spaced, tmpdir_priv)
+                            if (path_ok or INJECT_PATH_TOKEN not in pl) and run_script(run, bash, stub_bin, env, extra=True, inject=pl, inject_to=to, inject_keys=mode)[4]["inject"]), None)
                 if hit is not None:
                     unm = False
                     if lint == "pass":
