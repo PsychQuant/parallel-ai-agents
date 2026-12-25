@@ -21,16 +21,17 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 > pack 現在由本 marketplace 提供。跑
 > `/plugin marketplace update parallel-ai-agents` 再 `/plugin update pai-lenses` 即可切過來
 > （marketplace 名稱與 plugin 名稱都沒變，只有 source 從 github 改成本 repo 的相對路徑）。
-> ⚠️ 這條路徑**尚未實測**（見 [#33](https://github.com/PsychQuant/parallel-ai-agents/issues/33)
-> 的 verify R6）—— 若 `/plugin` 仍顯示 0.1.0，先移除再重裝。
+> 這條路徑在 Claude Code 2.1.358 上實測過（舊來源以本機的 git repo 代替）：0.1.0 會換成新版。
+> 若 `/plugin` 仍顯示 0.1.0，先移除再重裝。
 
 > **`pai-lenses` 是選配但建議裝。** 沒裝時 ensemble 只會用 harness 內建的 lens ——
 > 不會報錯、不會警告（缺席是靜默的，這是刻意設計），所以**「沒裝」與「裝了但沒生效」
 > 從輸出上看不出差別**。報表的 provenance 行會列出實際載入了哪幾層，可據此確認。
 >
-> ⚠️ **層 ②③ 只在 Backend A（`Workflow` harness）生效。** 沒有 `Workflow` tool 的舊版
-> Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），那條路的 reviewer 是
-> 固定的一組 prompt —— **裝了 `pai-lenses` 也不會生效，且同樣沒有警告**。
+> ⚠️ **層 ②③ 只在 Backend A（`Workflow` harness）生效。** 沒有 `Workflow` tool 的舊版 Claude Code、
+> 以及開新的 run 被拒時，會改走 Backend B（legacy TeamCreate fan-out），那條路的 reviewer 是
+> 固定的一組 prompt —— **裝了 `pai-lenses` 也不會生效，且沒有警告**，只有 provenance 行會寫「層 ②③ 未載入」。
+> `/ensemble-compose` 例外：它在那條路上照樣派組裝後的 lens。
 
 安裝後可用的七個 skill：
 

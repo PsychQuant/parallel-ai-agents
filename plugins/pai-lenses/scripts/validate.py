@@ -410,8 +410,9 @@ def collector_wiring(repo, profile):
         「**不要**呼叫 pai-collect-lens-layers minutes」這句警語 → 全部判成已接
 
     也就是說：在 SKILL.md 的**散文**上用 regex 推導事實，做不到「依構造為真」。
-    現在改成 (1) 只看該 profile 自己的 skill、(2) 跳過 shell 註解行、(3) 不再解析參數
-    （`"$PROFILE"` 這種變數寫法本來就抓不到），並且**訊息降級為附帶但書的提示** ——
+    現在改成 (1) 只看該 profile 自己的 skill、(2) 只認命令形狀的行（行首是 `python3`、後面有
+    `bin/pai-collect-lens-layers`）—— 派發模板的佔位符也寫著這個名字，只找名字的話，呼叫刪掉了仍算已接、
+    (3) 不再解析參數（`"$PROFILE"` 這種變數寫法本來就抓不到），並且**訊息降級為附帶但書的提示** ——
     它指出一個值得人工確認的可能缺口，不宣稱事實。這類缺口的前例是 #40（minutes，已修）；
     主 plugin 那一側另有 `plugins/parallel-ai-agents/test/skill-lens-wiring.bats`：對每一支 `ensemble-*-review`
     的 SKILL.md 做結構檢查（派發段的 fenced shell block 呼叫 collector、派發模板帶 `customLenses` 且 `profile`
@@ -426,8 +427,7 @@ def collector_wiring(repo, profile):
     if not _inside((d / "SKILL.md").resolve(), repo.resolve()):
         return d.name, "outside"
     lines = (d / "SKILL.md").read_text(encoding="utf-8", errors="replace").splitlines()   # READ-SITE 2/24
-    wired = any("pai-collect-lens-layers" in ln and not ln.lstrip().startswith("#")
-                for ln in lines)
+    wired = any(ln.lstrip().startswith("python3 ") and "bin/pai-collect-lens-layers" in ln for ln in lines)
     return d.name, wired
 
 
@@ -1415,7 +1415,7 @@ def builtin_lens_keys(repo, errs):
                 # 檔頭的 GENERATED 註解列會被 DictReader 當成資料列（CSV 無註解語法）。
                 if not prof or prof.startswith("#") or not key:
                     continue
-                out.setdefault(prof, set()).add(key)
+                out.setdefault(prof, {})[key] = _truthy(r.get("needsSrt"))
     except (OSError, UnicodeDecodeError, csv.Error) as e:
         errs.append(f"::error file={prop(cat.relative_to(repo))}::讀取失敗：{e} —— 撞名閘門沒有跑")
         return None
@@ -1565,7 +1565,7 @@ def check_csvs(root, errs, files):
         if builtin_keys is not None:
             clash = sorted(
                 k for k, i in seen_keys.items()
-                if k in builtin_keys.get(profile, set())
+                if k in builtin_keys.get(profile, {})
                 and not _truthy(rows[i - 2].get("override"))
             )
             # #33 verify R7：標了 override 的撞名先前**完全不出聲**（連 warning 都沒有）——
@@ -1574,9 +1574,13 @@ def check_csvs(root, errs, files):
             # reviewer 需要在 CI log 裡看到「這個 PR 刪掉了哪一條」。
             overriding = sorted(
                 k for k, i in seen_keys.items()
-                if k in builtin_keys.get(profile, set())
+                if k in builtin_keys.get(profile, {})
                 and _truthy(rows[i - 2].get("override"))
             )
+            no_srt = [k for k in overriding if builtin_keys[profile][k] and not _truthy(rows[seen_keys[k] - 2].get("needsSrt"))]
+            if no_srt:
+                emit(f"::warning file={rel}::{wc(no_srt)} 取代的 built-in lens 標了 needsSrt，這裡沒標 —— "
+                     "它的 reviewer 不會收到「對照逐字稿」的指示。要對照逐字稿就標 needsSrt=true")
             if overriding:
                 emit(f"::warning file={rel}::這個 PR 會**取代** built-in lens {wc(overriding)}"
                       f"（profile '{wc(profile)}'）—— 原本那條會從所有使用者的審閱裡消失。"

@@ -807,6 +807,29 @@ class ValidateTest(unittest.TestCase):
         out = self.assertGreen(msg="標了 override")
         self.assertIn("取代", out)
 
+    def test_truthy_agrees_with_the_parser_the_harness_reads(self):
+        """`TRUTHY` 與 `bin/pai-parse-lens-csv` 各寫一份。少認一個值，validator 就會把 README 允許的寫法當成沒標。"""
+        import validate as V
+        values = [f(v) for v in (*V.TRUTHY, *V.FALSY, "on", "y", "t", "2", "是") for f in (str, str.upper, lambda x: f" {x} ")]
+        p = self.fx.dir / "truthy.csv"
+        p.write_text("key,focus,needsSrt,override\n" + "".join(f'k{i},"f",{v},{v}\n' for i, v in enumerate(values)), encoding="utf-8")
+        got = json.loads(subprocess.run([sys.executable, str(REPO / "plugins/parallel-ai-agents/bin/pai-parse-lens-csv"), str(p)],
+                                        capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(len(got), len(values))
+        for col in ("needsSrt", "override"):
+            self.assertEqual([bool(l.get(col)) for l in got], [V._truthy(v) for v in values], col)
+
+    def test_replacing_a_transcript_lens_without_needsSrt_warns(self):
+        """取代 `fidelity` 而忘了標 needsSrt，核心的忠實性 lens 就收不到「對照逐字稿」的指示，審閱照樣 PASS。"""
+        said = "取代的 built-in lens 標了 needsSrt，這裡沒標"
+        self.fx.write_lenses('key,focus,needsSrt,override\nfidelity,"逐條對照逐字稿",,true\n', profile="minutes")
+        self.assertIn(said, self.assertGreen())
+        self.fx.write_lenses('key,focus,needsSrt,override\nfidelity,"逐條對照逐字稿",true,true\n', profile="minutes")
+        self.assertNotIn(said, self.assertGreen())
+        # 內建那條本來就沒標的，不提
+        self.fx.write_lenses('key,focus,needsSrt,override\ncross-document,"佐證文件",,true\n', profile="minutes")
+        self.assertNotIn(said, self.assertGreen())
+
     def test_duplicate_key_within_file_is_error(self):
         self.fx.write_lenses('key,focus\ndupe,"一"\ndupe,"二"\n')
         self.assertRed(contains="key 重複")
@@ -1024,6 +1047,10 @@ class ValidateTest(unittest.TestCase):
         self.fx.commit("bump 主 plugin")
         out = self.assertGreen(("--base", base, "--event", "push"), msg="改層 ① 且已 bump")
         self.assertIn(f"主 plugin 已 bump：{Fixture.VERSIONS['parallel-ai-agents']} → 2.99.0", out)
+        # 版本不同、但變小：不是 bump
+        self.bump_main("2.0.0")
+        self.fx.commit("主 plugin 降版")
+        self.assertRed(("--base", base, "--event", "push"), contains="parallel-ai-agents 的版本沒有增加")
 
     def test_builtin_gate_compares_canonical_text_not_python_values(self):
         """#42 verify R2：判定先前比 json.loads 後的 Python 值，而 Python 的 `False == 0`——`codexDefault: false` → `0`
@@ -2265,6 +2292,18 @@ class ValidateTest(unittest.TestCase):
         out = self.assertGreen()
         self.assertIn("落在 repo 外", out, "要說出來，不能靜默當成已接線")
 
+    def test_deleted_collector_call_is_noticed_although_the_template_still_names_it(self):
+        """派發模板的 `customLenses` 佔位符也寫著 `pai-collect-lens-layers`：只找名字的話，呼叫整行刪掉仍算已接。"""
+        skill = self.fx.repo / "plugins/parallel-ai-agents/skills/ensemble-minutes-review/SKILL.md"
+        self.fx.write_lenses('key,focus\ntone,"語氣"\n', profile="minutes")
+        self.assertNotIn("找不到 pai-collect-lens-layers 的呼叫", self.assertGreen())
+        lines = skill.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [ln for ln in lines if not ln.lstrip().startswith("python3 ") or "bin/pai-collect-lens-layers" not in ln]
+        self.assertEqual(len(lines) - len(kept), 1)
+        self.assertIn("pai-collect-lens-layers", "".join(kept), "前提：佔位符還在")
+        skill.write_text("".join(kept), encoding="utf-8")
+        self.assertIn("找不到 pai-collect-lens-layers 的呼叫", self.assertGreen())
+
     def test_pai_harness_env_cannot_redirect_what_gets_evaluated(self):
         """R14 regression E-2 / logic L-7：validate.py 對預設 harness 路徑做 containment，卻讓
         lister 繼承整個環境；`PAI_HARNESS` 一設，檢查的檔與求值的檔就是兩個（逐字是 R6 修過的缺陷）。"""
@@ -2445,6 +2484,10 @@ class ValidateTest(unittest.TestCase):
                            input=b"\xff\xfe::error::x\n", capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(b"\n::error", b"\n" + r.stdout)
+        # 一塊是 65536 位元組，而中文一字三位元組：逐塊解碼會把跨塊的那個字變成替代字元
+        text = ("a" + "中" * 30000 + "\n").encode()
+        r = subprocess.run([sys.executable, str(PACK / "scripts/neutralise.py")], input=text, capture_output=True)
+        self.assertEqual(r.stdout, text)
 
     # ---- #33 verify R15 ----
 

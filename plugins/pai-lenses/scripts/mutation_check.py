@@ -523,6 +523,12 @@ MUTATIONS = [
     ("plugin.json 缺 name 要報錯", "        elif not isinstance(pj_name, str) or not pj_name:", "        elif False:"),
     ("lens 的 key 不得是 harness 的席次名", "        if reserved:", "        if False:"),
     ("pack CSV 少一個右引號要報錯（strict）", 'restval=None, strict=True)', "restval=None)"),
+    ("層 ① 降版不是 bump", "    elif tn <= tp:                               # 層 ①", "    elif tn == tp:                               # 層 ①"),
+    ("取代標了 needsSrt 的 built-in 而沒標要提醒", "            if no_srt:", "            if False:"),
+    ("collector_wiring 只認命令形狀，不認佔位符裡的名字",
+     'any(ln.lstrip().startswith("python3 ") and "bin/pai-collect-lens-layers" in ln for ln in lines)',
+     'any("pai-collect-lens-layers" in ln for ln in lines)'),
+    ("TRUTHY 與 pai-parse-lens-csv 同一組值", 'TRUTHY = ("1", "true", "yes")', 'TRUTHY = ("1", "true")'),
     ("entry name 登記在所有 continue 之前",
      "            if entry[\"name\"] in entry_names:", "            if False:"),
     ("description 版號前綴",
@@ -716,6 +722,8 @@ MUTATIONS += [
     ("neutralise: 串流而不是讀到 EOF 才動（R26 M6／regression R-3）",
      "        chunk = sys.stdin.buffer.read1(65536)",
      "        chunk = sys.stdin.buffer.read()", "neutralise"),
+    ("neutralise: 增量解碼，不把跨塊的字切成兩半", "        w.write(dec.decode(chunk))",
+     '        w.write(chunk.decode("utf-8", "replace"))', "neutralise"),
     # ── R28 D1–D8b（G-R29-2）：本輪每個新機制一個靶，靶與 fixture 同一個 commit 進來 ──
     # 每一條都要能回答「關掉它，哪個 fixture 翻色」（答案寫在名稱括號裡）。
     ("lint: heredoc 終止字要完全相等（R28 D1：`EOF ` 不終止 → bypass-heredoc-terminator-trailing-space）",

@@ -266,6 +266,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `<profile>.csv` 是懸空的 symlink 或不是一般檔時，原本是安靜的 `absent`，現在也是 `corrupt`。
   - marketplace 目錄或 cache 根目錄看不進去時，原本安靜略過、可能改選較低的版本，現在會警告。
   - `pai-lenses/` 是空目錄時不再說「已安裝但 plugin.json 缺 version」；有目錄被略過、旁邊只剩非 semver 目錄時，警告改說有目錄被略過。
+  - 設了 `CLAUDE_CONFIG_DIR` 或 `CLAUDE_CODE_PLUGIN_CACHE_DIR` 時，去 Claude Code 實際安裝的位置找 pack。原本一律只看
+    `~/.claude/plugins/cache`，裝了 pack 也得到安靜的 `absent`。
+  - `ambiguous` 的補救補上一種情形：那一份是別的專案以 project／local scope 裝的，在目前的專案 uninstall 會失敗，要到那個專案的目錄做。
 - **`bin/pai-parse-lens-csv` 不再安靜截斷 focus（#41）**：某一列的欄位數多於 header（多半是 focus 裡的逗號沒用雙引號包）時 exit 1
   並點名第幾列。原本照收，reviewer 只收到第一個逗號之前的字，錯位的值還可能被當成 `override`。pack 的 CSV 早就由 `validate.py`
   以同一個判定擋下，個人的 CSV 與 `--lens-file` 沒有這道檢查。多出來的欄全是空的（尾端多逗號）仍照收。
@@ -277,7 +280,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     遠端來源要寫成物件。`./`（plugin 就在 repo 根）是合法寫法，原本靜默略過，現在照樣比對。
   - 從別的 plugin 搬一個檔進 pack 時，原本把來源目錄當成 pack 的舊位置：從另一個 pack 搬來的 lens 不要求 bump；
     同一個 PR 新增 pack 時則拿主 plugin 的版本來比、誤紅。
-  - 含 NUL 或過長的字串 `source` 不再讓整道閘門中途停下。
+  - 含 NUL、過長，或指向 symlink 迴圈的字串 `source` 不再讓整道閘門中途停下；訊息在每一版 Python 上都說「無法解析」與原因
+    （3.14 的 `is_file()` 對這些錯誤一律回 False，只靠它會變成「該處沒有 plugin.json」）。
+  - 取代的 built-in lens 標了 `needsSrt`、pack 這條沒標時印警告：它的 reviewer 不會收到「對照逐字稿」的指示，審閱照樣 PASS。
+  - 「skill 沒接 collector」的警告改成只認命令那一行。派發模板的佔位符也寫著 `pai-collect-lens-layers`，原本把呼叫刪掉也不會警告。
 - **lens 的 key 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源：
   lens 叫 `codex` 時，全部 lens 都失敗也會因為 Codex 席次成功而判 PASS，devil's-advocate 也看不到它的 finding。現在 harness 把它記為
   `ignored`（`stats.lensProvenance` 的條目帶 `reason: "reserved"`），pack 的 CSV 由 `validate.py` 擋下。
@@ -286,6 +292,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
   沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
+- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 858 個。858 個都確認對得到程式碼，新加的
+  以相關測試逐一確認被抓到；`mutation-cache.json` 仍是併入之前量的，下一次全輪會重跑鍵對不上的那些。
 - **`codex-call --json-schema` 的後續強化（#94）**：
   - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done` 與 `response.output_item.done` 裡的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
   - **schema 檔上限 1 MiB**：超過就在送出前 exit 1，`--detach` 不建 run，也不再把整份大檔讀進記憶體。API 文件的上限是名稱與 enum 值等合計 120,000 字（不含 description），1 MiB 留了足夠的餘裕；是否符合 API 的上限仍由後端判定。
@@ -1177,7 +1185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 59 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 11 個是 #41 加的、3 個是上面讀不到／損壞那幾項的）。
+  本檔現為 60 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 11 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

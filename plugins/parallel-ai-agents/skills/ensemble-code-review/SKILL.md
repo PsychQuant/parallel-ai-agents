@@ -209,9 +209,8 @@ esac
 #### Backend B — Legacy TeamCreate + Codex Bash（fallback）
 
 > ⚠️ **Backend B 吃不到層 ②③**（#33 verify R6）：上面 Phase 的 collector 結果只進
-> Backend A 的 `args.customLenses`，這裡的 reviewer 是固定的一組 prompt。也就是說在
-> 沒有 `Workflow` tool 的舊版 Claude Code 上，**裝了 `pai-lenses` 也不會生效，而且不會有
-> 任何警告**。走這條路時，報表的 provenance 行固定印 `Lens 來源：built-in（Backend B，沒有 Workflow tool）· 層 ②③ 未載入`（`lens-layers.md` §4）。
+> Backend A 的 `args.customLenses`，這裡的 reviewer 是固定的一組 prompt。也就是說
+> 不論為什麼走到這裡，**裝了 `pai-lenses` 也不會生效，而且不會有任何警告**。走這條路時，報表的 provenance 行固定印 `Lens 來源：built-in（Backend B）· 層 ②③ 未載入`（`lens-layers.md` §4）。
 > 讓 Backend B 也消費 lens 清單需要把 teammate prompt 由 lens 陣列生成，不在本次範圍。
 
 

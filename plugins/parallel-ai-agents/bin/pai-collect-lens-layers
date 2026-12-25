@@ -50,8 +50,10 @@ version 是被選中的**實際目錄名**（含 prerelease／build 後綴），
 版本目錄名以 semver 2.0.0 **整串**比對，排序依 §11 —— 與 pai-lenses 的 validate.py 同一套。
 
 環境變數（測試注入用；預設值即正式路徑）：
-  PAI_LENS_CACHE_ROOT  預設 ~/.claude/plugins/cache
-  PAI_USER_LENS_DIR    預設 ~/.claude/pai-lenses
+  PAI_LENS_CACHE_ROOT  預設是 Claude Code 實際放 plugin 的地方：設了 CLAUDE_CODE_PLUGIN_CACHE_DIR 是它底下的
+                       cache/，設了 CLAUDE_CONFIG_DIR 是它底下的 plugins/cache/，都沒設是 ~/.claude/plugins/cache
+                       （前兩個是 Claude Code 自己的變數，同時設時前者優先；2.1.358 實測）
+  PAI_USER_LENS_DIR    預設 ~/.claude/pai-lenses（這是本 plugin 自己的目錄，不跟著 CLAUDE_CONFIG_DIR 移動）
 
 退出碼：0（含全部缺席）；2 用法錯。
 """
@@ -107,6 +109,8 @@ PROFILE_MAX_LEN = 64
 ORPHAN_MARKER = ".orphaned_at"
 # `ambiguous` 補救文字的收斂條件補充（#78）：不必真的只剩一份，剩下的幾份內容相同就會直接載入。
 SAME_OK = "（或剩下的幾份 `lenses/` 逐檔相同 —— 那時不必再移除，會直接載入）"
+ELSEWHERE = ("uninstall 說那一份不在這個 scope 時，它是別的專案裝的：到那個專案的目錄加 `--scope project`（或 `local`）"
+             "再執行一次，專案路徑見 plugins 目錄裡 `installed_plugins.json` 的 `projectPath`。")
 
 
 def version_key(v):
@@ -290,13 +294,26 @@ def find_pack_dir(cache_root, warnings):
     return None, None, "unversioned", detail
 
 
+def default_cache_root():
+    """Claude Code 放 plugin 的 cache 目錄。只看 `~/.claude` 的話，設了這兩個變數的人裝了 pack 也會得到
+    `absent`、沒有警告，看起來像沒裝。`CLAUDE_CODE_PLUGIN_CACHE_DIR` 名字像 cache，指的其實是 plugins 目錄，
+    Claude Code 會展開它開頭的 `~`。"""
+    plugins_dir = os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+    if plugins_dir:
+        return Path(os.path.expanduser(plugins_dir)) / "cache"
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(config_dir) if config_dir else Path.home() / ".claude") / "plugins" / "cache"
+
+
 def ambiguous_warning(tied, why):
     """`ambiguous` 的警告文字。tied = 同序的非孤兒版本目錄（cache/<marketplace>/pai-lenses/<version>）；
     why = `tied_content` 給的理由（內容不相同／無法比對）。內容相同的打平不會走到這裡（#78）。
 
     補救要對任意份數成立（#56 verify R2）：先前「擇一執行 uninstall 只留一份即可」只在恰好兩份時對 ——
     三個 marketplace 同版本時照做還剩兩份；`alpha/1.0.0+a`、`alpha/1.0.0+b`、`beta/1.0.0` 時移除 beta
-    仍然打平。所以依 marketplace 分組，逐組給指令，收斂條件寫成「直到只剩一份」。"""
+    仍然打平。所以依 marketplace 分組，逐組給指令，收斂條件寫成「直到只剩一份」。
+    cache 是整台機器共用的，打平的那一份可能是別的專案以 project／local scope 裝的：在這裡執行 uninstall 會失敗，
+    要回到那個專案的目錄（Claude Code 2.1.358 實測），所以最後一定附 `ELSEWHERE`。"""
     groups = {}
     for p in tied:
         groups.setdefault(p.parent.parent.name, []).append(p)
@@ -309,7 +326,7 @@ def ambiguous_warning(tied, why):
     if len(markets) == 1:
         m = markets[0]
         return (head + f"它們在同一個 marketplace（{m}）且"
-                + scope_hint.format(plugin=PACK_PLUGIN, m=m) + "，直到只剩一份" + SAME_OK + "。")
+                + scope_hint.format(plugin=PACK_PLUGIN, m=m) + "，直到只剩一份" + SAME_OK + "。" + ELSEWHERE)
     parts = "；".join(f"{m}：{len(groups[m])} 份（{', '.join(p.name for p in groups[m])}）" for m in markets)
     cmds = "、".join(f"`/plugin uninstall {PACK_PLUGIN}@{m}`" for m in markets)
     msg = (head + f"它們分屬 {len(markets)} 個 marketplace —— {parts}。"
@@ -318,7 +335,7 @@ def ambiguous_warning(tied, why):
     if multi:
         msg += (f"；若保留的 marketplace 內仍有多份（{', '.join(multi)}）：它們"
                 + scope_hint.format(plugin=PACK_PLUGIN, m="<該 marketplace>"))
-    return msg + "。重複上述步驟直到只剩一份" + SAME_OK + "。"
+    return msg + "。重複上述步驟直到只剩一份" + SAME_OK + "。" + ELSEWHERE
 
 
 def parse_csv(path):
@@ -430,7 +447,7 @@ def main():
         return 2
 
     cache_root = Path(os.environ.get("PAI_LENS_CACHE_ROOT")
-                      or Path.home() / ".claude" / "plugins" / "cache")
+                      or default_cache_root())
     user_dir = Path(os.environ.get("PAI_USER_LENS_DIR")
                     or Path.home() / ".claude" / "pai-lenses")
 

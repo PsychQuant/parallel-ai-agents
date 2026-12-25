@@ -290,6 +290,7 @@ assert d["lenses"]==[], d["lenses"]
 w=" ".join(d["warnings"])
 assert "1.0.0+a" in w and "1.0.0+b" in w, d["warnings"]
 assert "/plugin uninstall pai-lenses@psychquant" in w and "scope" in w, w   # 同 marketplace 的補救方法
+assert "--scope project" in w and "projectPath" in w, w                    # 別的專案裝的那一份要回那個專案移除
 ' "$output"
 }
 
@@ -606,13 +607,37 @@ assert [x["key"] for x in d["lenses"]]==["good"], d["lenses"]
   [ "$status" -eq 0 ]
 }
 
+# 真的 Claude Code 2.1.358 實測的位置。只看 ~/.claude 時，裝在別處的 pack 會是 absent、沒有警告，看起來像沒裝。
+@test "#56 pack 的預設位置跟著 CLAUDE_CODE_PLUGIN_CACHE_DIR 與 CLAUDE_CONFIG_DIR 走，前者優先" {
+  local h="${BATS_TEST_TMPDIR}/home" d v
+  for d in "$h/.claude/plugins:1.0.0" "$h/cfg/plugins:2.0.0" "$h/pc:3.0.0"; do
+    v="${d##*:}"
+    mkdir -p "${d%:*}/cache/mp/pai-lenses/${v}/lenses"
+  done
+  at() {   # at <預期版本> <VAR=值>… ：不帶測試注入的 PAI_LENS_CACHE_ROOT
+    local want="$1"; shift
+    run env -u PAI_LENS_CACHE_ROOT -u CLAUDE_CODE_PLUGIN_CACHE_DIR -u CLAUDE_CONFIG_DIR HOME="$h" "$@" "$BIN" code
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    WANT="$want" jq_py "$pack_layer"'
+import os
+assert P["version"]==os.environ["WANT"], (P, os.environ["WANT"])' "$output"
+  }
+  at 1.0.0
+  at 1.0.0 CLAUDE_CONFIG_DIR= CLAUDE_CODE_PLUGIN_CACHE_DIR=
+  at 2.0.0 CLAUDE_CONFIG_DIR="$h/cfg"
+  at 3.0.0 CLAUDE_CODE_PLUGIN_CACHE_DIR="$h/pc"
+  at 3.0.0 CLAUDE_CODE_PLUGIN_CACHE_DIR="~/pc"
+  at 3.0.0 CLAUDE_CONFIG_DIR="$h/cfg" CLAUDE_CODE_PLUGIN_CACHE_DIR="$h/pc"
+}
+
 # ── #56 verify R2：呼叫端正規化、不可搜尋目錄、symlink、懸空標記、多份打平的補救 ──────────────────
 
 @test "#56 大小寫是 prerelease 的一部分：1.0.0-A 與 1.0.0-a 並存 → 1.0.0-a 勝（ASCII 'A' < 'a'），不打平" {
-  # 呼叫端若先 lower() 目錄名再比（對帳 (a)–(c) 仍綠），兩者 key 相同 → 假 ambiguous
-  mkpack psychquant 1.0.0-A
+  # 呼叫端若先 lower() 目錄名再比（對帳 (a)–(c) 仍綠），兩者 key 相同 → 假 ambiguous。
+  # 放在兩個 marketplace 底下：同一個目錄裡只差大小寫的兩個名字，在 macOS 預設的磁碟上是同一個目錄
+  mkpack alpha 1.0.0-A
   printf 'key,focus\nupper,大寫\n' > "${PACK}/lenses/code.csv"
-  mkpack psychquant 1.0.0-a
+  mkpack beta 1.0.0-a
   printf 'key,focus\nlower,小寫\n' > "${PACK}/lenses/code.csv"
   run "$BIN" code
   [ "$status" -eq 0 ]
@@ -755,6 +780,8 @@ w=" ".join(d["warnings"])
 for m in ("alpha","beta","gamma"):
     assert "/plugin uninstall pai-lenses@"+m in w, (m, w)
 assert "3 個 marketplace" in w and "其餘每一個" in w and "直到只剩一份" in w, w
+# 那一份可能是別的專案以 project scope 裝的，在這裡 uninstall 會失敗：要說去哪裡做
+assert "--scope project" in w and "projectPath" in w, w
 assert "擇一" not in w, w          # 先前「擇一執行…只留一份即可」只在恰好兩份時成立
 ' "$output"
 }

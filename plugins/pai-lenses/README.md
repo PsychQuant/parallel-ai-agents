@@ -19,7 +19,7 @@ built-in lens 的真源是 `plugins/parallel-ai-agents/workflows/ensemble-workfl
 | 量測條件可追溯 | plugin 版本號會被無關改動污染 | lens pack 版本就是 lens 的版本座標 |
 
 第二點對 `eval/fixtures/` 的偵測率數字尤其重要：lens 是量測儀器，前後用不同 lens 量到的數字不可比。
-報表的 provenance 行會印出本 pack 的版本。
+報表的 provenance 行會印出本 pack 的版本。（`/ensemble-eval` 目前只量內建的 lens，不載入本 pack。）
 
 ### 為什麼**不**是獨立 repo（#33 的更正）
 
@@ -31,7 +31,7 @@ built-in lens 的真源是 `plugins/parallel-ai-agents/workflows/ensemble-workfl
 - 兩層在同一棵樹上，把層 ③ 送回層 ② 的工具只需要備一條分支、開**一個 PR**（`/ensemble-contribute-lenses`，#39）
 
 舊 repo 已封存（README 指向這裡）。層 ①②③ 的完整契約見
-[`references/lens-layers.md`](../parallel-ai-agents/references/lens-layers.md)。
+[`references/lens-layers.md`](https://github.com/PsychQuant/parallel-ai-agents/blob/main/plugins/parallel-ai-agents/references/lens-layers.md)。
 
 ## 三層疊加
 
@@ -190,19 +190,21 @@ plugin 程式碼，信任邊界就在 PR 審查。`key` 與 `focus` 照舊逐字
   engine 的兩段固定文字不補這個洞：一段只說**被審的內容**是資料，另一段（SAFETY）只要求不改動 repo，
   都沒有限制 lens 叫 reviewer 讀哪些檔、或不要回報什麼。
 - **沒有經過本 repo PR 的 lens。** 別的 marketplace 提供的同名 `pai-lenses`（collector 取整個 cache 裡版本最高的一份，
-  見 [`lens-layers.md`](../parallel-ai-agents/references/lens-layers.md) §5 的已知限制）、你自己的 `~/.claude/pai-lenses/`、
+  見 [`lens-layers.md`](https://github.com/PsychQuant/parallel-ai-agents/blob/main/plugins/parallel-ai-agents/references/lens-layers.md) §5 的已知限制）、你自己的 `~/.claude/pai-lenses/`、
   `/ensemble-compose` 的 `--lens` 與 `--lens-file`。這些沒有人替你審過：從別處拿來的 lens，用之前自己照上表讀一遍。
 - **守規矩但沒用的 lens。** 四類都沒踩、清單卻空泛或方向錯，一樣會拉低審閱品質；那要靠審查的人判斷。
 
 ## ⚠️ 層 ②③ 只在 Backend A 生效
 
-沒有 `Workflow` tool 的舊版 Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），
+沒有 `Workflow` tool 的舊版 Claude Code、以及開新的 run 被拒時，會改走 Backend B（legacy TeamCreate fan-out），
 那條路的 reviewer 是固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告**。
-唯一看得出來的地方是報表的 provenance 行，它會寫「層 ②③ 未載入」。（#33 verify R6/R9）
+唯一看得出來的地方是報表的 provenance 行，它會寫「層 ②③ 未載入」。`/ensemble-compose` 例外，它在那條路上照樣派
+組裝後的 lens。（#33 verify R6/R9）
 
 ## 硬性前提：`plugin.json` 必須有 `version`
 
-Claude Code 把 plugin 解到 `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`。
+Claude Code 把 plugin 解到 `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`
+（設了 `CLAUDE_CONFIG_DIR` 或 `CLAUDE_CODE_PLUGIN_CACHE_DIR` 就在那裡，collector 會跟著找）。
 `plugin.json` 缺 `version` 時，目錄名會退回 **git commit SHA**（[官方文件](https://code.claude.com/docs/en/plugin-marketplaces)
 的 fallback）或 `unknown`（實測在 `claude-plugins-official` 的幾個 plugin 上看過）。兩者都不是 semver，
 `parallel-ai-agents` 的 semver glob 就定位不到，本 pack 等同沒裝 —— 但報表會出現 `unversioned` 警告，

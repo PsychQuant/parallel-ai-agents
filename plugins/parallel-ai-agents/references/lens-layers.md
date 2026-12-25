@@ -1,6 +1,6 @@
 # 三層 lens 疊加（#29）
 
-所有 ensemble skill 的 lens 集合由**三層**疊出來。這份文件是五個 skill（四支 `ensemble-*-review` ＋ `ensemble-compose`）共用的契約 ——
+所有審閱用的 ensemble skill 的 lens 集合由**三層**疊出來。這份文件是五個 skill（四支 `ensemble-*-review` ＋ `ensemble-compose`）共用的契約 ——
 **要改行為就改這裡**，不要在個別 SKILL.md 裡各寫一份（三份文案會漂移，那正是 #29
 診斷時記下的風險）。同 `codex-governance.md` 的引用模式。
 
@@ -41,14 +41,15 @@
 >
 > **禁止的是封閉的四類**（改變存取範圍或回報範圍），不是「任何祈使句」——
 > 指示 reviewer 在**審閱標的內**用 Read/Grep 查證是允許且被推薦的。
-> 完整列舉見 [`plugins/pai-lenses/README.md`](../../pai-lenses/README.md) 的
+> 完整列舉見 [`plugins/pai-lenses/README.md`](https://github.com/PsychQuant/parallel-ai-agents/blob/main/plugins/pai-lenses/README.md) 的
 > 「界線：封閉列舉，不是總括判準」。先前這裡與 pack README 都寫成總括禁令，
 > 而本 repo 出貨的唯一一條 lens 就違反它（#33 verify R9）。
 
-> ⚠️ **層 ②③ 只在 Backend A（`Workflow` harness）生效。** 沒有 `Workflow` tool 的舊版
-> Claude Code 會 fallback 到 Backend B（legacy TeamCreate fan-out），那條路的 reviewer 是
-> 固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告**。唯一看得出來的地方是
-> 報表的 provenance 行，走 Backend B 時照 §4 的固定寫法印。（#33 verify R6）
+> ⚠️ **層 ②③ 只在 Backend A（`Workflow` harness）生效。** 沒有 `Workflow` tool 的舊版 Claude Code、
+> 以及開新的 run 被拒時（`engine-dispatch.md`），會改走 Backend B（legacy TeamCreate fan-out），那條路的
+> reviewer 是固定的一組 prompt，**collector 的結果不會進去，也不會有任何警告**。唯一看得出來的地方是
+> 報表的 provenance 行，走 Backend B 時照 §4 的固定寫法印。`ensemble-compose` 例外：它的 legacy 流程派的
+> 就是組裝後的 lens。（#33 verify R6）
 
 > ⚠️ **`override` 預設不送，送就要舉證。** 它不是「我比較重要」，是「**把那一條刪掉、換成我的**」——
 > 一條調校過的 built-in lens 會從**所有人**的審閱裡消失，而報表只在 provenance 行留一筆
@@ -120,7 +121,8 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 原本的來源：`builtin` / `include` / `custom`）。
 
 **走 Backend B 時**沒有 `stats.lensProvenance`，層 ②③ 也沒有載入。固定印這一行，不要拿 collector 的輸出填：
-`Lens 來源：built-in（Backend B，沒有 Workflow tool）· 層 ②③ 未載入`。
+`Lens 來源：built-in（Backend B）· 層 ②③ 未載入`。`ensemble-compose` 的 legacy 流程派的就是組裝後的 lens，
+照本節的模板印實際派出的那些，並寫明走的是 legacy 流程。
 
 pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 看不到 `_layer`，層 ②③ 的條目
 一律是 `origin: "custom"`（skill 自己的 `--lens` / `--lens-file` 也是）。harness 依 `customLenses` 的順序
@@ -155,8 +157,6 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 
 **沒裝 lens pack 時這行仍要印**（只會顯示 built-in），這樣「今天的報表跟昨天不同」永遠有據可查 ——
 量測儀器換了刻度卻不說，是 eval 數字不可比的根源。
-
-legacy 流程不派外部 lens（`ensemble-compose` 除外），也沒有 `stats.lensProvenance`：這一行寫明外部 lens 沒有執行（`engine-dispatch.md`）。
 
 ### 5. 警告照實印
 
@@ -197,7 +197,9 @@ legacy 流程不派外部 lens（`ensemble-compose` 除外），也沒有 `stats
 跨 marketplace 的打平固定取 marketplace 名字母序第一個）。警告會列出同序的目錄、依 marketplace 分組的份數與補救指令：
 選定要保留的 marketplace，對**其餘每一個**執行 `/plugin uninstall pai-lenses@<marketplace>`；保留的那個若仍有多份
 （只差 build metadata —— 多半是不同 scope 各裝一份），再到多餘的 scope 移除或更新到同一版，**直到只剩一份**
-（或剩下的幾份 `lenses/` 逐檔相同）。
+（或剩下的幾份 `lenses/` 逐檔相同）。cache 是整台機器共用的，那一份可能是**別的專案**以 `project`／`local` scope 裝的：
+在目前的專案執行 uninstall 會失敗，要到那個專案的目錄加 `--scope project`（或 `local`）執行；專案路徑見 plugins 目錄裡
+`installed_plugins.json` 的 `projectPath`。
 
 **打平但內容相同 → 直接載入，不是 `ambiguous`（#78）**：同序的幾份若 `lenses/` 正下方的檔案集合相同、每個檔位元組相同，
 載入哪一份結果都一樣，所以 collector 取**路徑序第一份**（`cache/<marketplace>/pai-lenses/<version>` 排序後的第一個），
@@ -247,6 +249,8 @@ cache 裡只要有非孤兒的版本目錄就會被納入挑選，不論是否�
 - 同一 marketplace 在不同 scope（`managed`／`user`／`project`／`local`）各裝了不同版本 → 版本較高者勝，不論目前專案套用哪個 scope；
 - `/plugin disable pai-lenses`（或 settings 的 `enabledPlugins` 設 `false`）只關掉啟用、不移除安裝紀錄，目錄不會被標成孤兒
   → **停用的 pack 仍被載入**。
+- 選中的版本目錄裡，`lenses/` 或 `<profile>.csv` 是指向 cache 之外的 symlink → 照樣跟著走、沒有警告（只有版本目錄自己是
+  symlink 時才略過並警告）。
 
 **信任面後果**：pack 的 `focus` 是 **role 級的 reviewer 指令**，不經 `dataBlock()` sentinel 包裹（見本文件開頭的信任警告
 與 pack README）。而 `project`／`local` scope 的 `pai-lenses` 與其他 scope 共用同一個 `~/.claude/plugins/cache/`：
@@ -258,9 +262,10 @@ cache 裡只要有非孤兒的版本目錄就會被納入挑選，不論是否�
 
 - 「打平時內容相同就挑一份」**已做**（見上方 §5）。它只處理**打平**；上面三個例子都是版本**不同**的情況，仍然成立。
 - 「讀 `~/.claude/plugins/installed_plugins.json`，只採用與目前專案 scope 相符、且啟用中的安裝」**尚未做，仍待決**。
-  它需要三件本 repo 目前沒有第一手依據的事：安裝紀錄檔的實際結構（每筆紀錄的欄位名、scope 的取值、專案路徑存在哪個欄位）、
-  「啟用中」怎麼從多個 settings 來源（使用者／專案／本機／受管）的 `enabledPlugins` 合併判定、以及 collector 執行時
-  「目前專案」該怎麼認定。猜錯的後果是兩面的：判鬆了照樣載入停用或別的專案的 pack，判緊了使用者裝好的 pack 被安靜丟掉。
+  安裝紀錄檔的結構已經知道（Claude Code 2.1.358 實測，檔案自己寫 `"version": 2`）：`plugins["<plugin>@<marketplace>"]`
+  是陣列，每筆有 `scope`、`installPath`、`version`，`project` scope 的另有 `projectPath`；設定檔的 `enabledPlugins` 是
+  `"<plugin>@<marketplace>": true`／`false`。還缺兩件事的依據：「啟用中」怎麼從多個 settings 來源（使用者／專案／本機／
+  受管）合併判定，以及 collector 執行時「目前專案」該怎麼認定。猜錯的後果是兩面的：判鬆了照樣載入停用或別的專案的 pack，判緊了使用者裝好的 pack 被安靜丟掉。
 
 ## Lens pack 的 CSV 格式
 
