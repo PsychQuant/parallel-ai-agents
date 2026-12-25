@@ -66,7 +66,11 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 ```
 
 資料來自兩處：`pai-collect-lens-layers` 的 `layers`（哪幾層在、版本多少）與 harness 回傳的
-`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored`，`overrodeFrom` 指出被誰蓋）。
+`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored` / `dropped`，`overrodeFrom` 指出被誰蓋）。
+
+`dropped` 是放不進 `maxAgents` 而沒有跑的 lens；同一個 lens 會另有一筆它原本的處置，所以算條數時要扣掉。
+findings 另有一則 INFO `lenses dropped by the agent ceiling` 列出是哪些，內建的 lens 也可能在裡面。報告要寫出這些
+角度沒有人看過。
 
 **沒裝 lens pack 時這行仍要印**（只會顯示 built-in），這樣「今天的報表跟昨天不同」永遠有據可查 ——
 量測儀器換了刻度卻不說，是 eval 數字不可比的根源。

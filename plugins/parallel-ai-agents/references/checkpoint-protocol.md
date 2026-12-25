@@ -68,7 +68,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 `RESUME` 的輸出先印最新的 `codex-run`，再印 finding，最後印其餘紀錄。總量以 20,000 字元為上限（Bash 工具的輸出在 30,000 字元附近會被截斷），單筆超過 8,000 字元的不印，但不擋住後面的紀錄；字元數量的是印出來的樣子，中文一個字算一個。有沒印出來的就印 `PAI_CHECKPOINT TRUNCATED`，prompt 要席次自己從 `PAI_CHECKPOINT FILE` 那一行指出的檔案讀其餘紀錄，並把檔案裡的 `\uXXXX` 解碼之後再回傳。
 
-**為什麼看到 `done` 就從頭做**：會看到 `done` 的情形有四種。(1) 同一組輸入的新的一輪：新的一輪不沿用上一輪的結論，舊檔留存為 `.prev-N`。(2) 改過 args 再接回時，派發順序在第一個改變的呼叫之後、上一次已經做完的席次（見下一段）：它被重新派發，看到自己的 `done`，就從頭做。(3) 寫完 `done`、結果還沒進 journal 就中斷的席次（見已知限制）。(4) 同一個 run 裡的重派（#124）：第一次呼叫寫完 `done` 才失敗，第二次呼叫看到它。讀檔器分不出這四種，只能一律當成新的一輪，否則 (1) 會沿用上一輪的結論；(2)、(3)、(4) 是代價，那一輪的工作白做。
+**為什麼看到 `done` 就從頭做**：會看到 `done` 的情形有四種。(1) 同一組輸入的新的一輪：新的一輪不沿用上一輪的結論，舊檔留存為 `.prev-N`。(2) 接回時被重新派發、上一次已經做完的席次（見下一段）：改過 args 時，派發順序在第一個改變的呼叫之後的都是；args 沒改時，是有 lens 沒完成之後的 devil's-advocate，以及失敗過一次、重派才做完的席次。(3) 寫完 `done`、結果還沒進 journal 就中斷的席次（見已知限制）。(4) 同一個 run 裡的重派（#124）：第一次呼叫寫完 `done` 才失敗，第二次呼叫看到它。讀檔器分不出這四種，只能一律當成新的一輪，否則 (1) 會沿用上一輪的結論；(2)、(3)、(4) 是代價，那一輪的工作白做。
 
 **journal 快取怎麼對應**：接回時哪些 `agent()` 呼叫直接回傳上一次的結果、哪些再跑，要看上一次為什麼沒跑完，或這次改了什麼。Claude Code 2.1.358，2026-12-25 實測：
 
@@ -82,9 +82,9 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 - session 中斷：做完的席次由 journal 回答，沒做完的席次從檔案接回。
 - 一個 lens 沒有結果，但 run 跑完了：那個 lens、devil's-advocate 與 `scratch-cleanup` 再跑，其他 lens、codex 與 init 仍由 journal 回答。
-- 改了 args：從第一個改變的呼叫起全部再跑。再跑的席次若上一次已經做完，看到自己的 `done` 就從頭做；沒做完的從檔案接回。
+- 改了 args：從第一個改變的呼叫起全部再跑。再跑的席次若上一次已經做完，看到自己的 `done` 就從頭做；沒做完的，自己的 prompt 沒變才從檔案接回，變了就從頭做（舊檔留存為 `.prev-N`）。
 
-量法：小的 workflow，`parallel([A, B, C])` 之後再呼叫 D，各用 `model: haiku`、`effort: low`，三種情形各量一次。第一種在 B 還在跑時停掉 run，第二種只停掉 B 那個 agent，這兩種接回時 C 都由 journal 回答；第三種改了 B 的 prompt，接回時 C 再跑，只有 A 由 journal 回答。沒有量到的：被用量上限拒絕的呼叫（Workflow 的說明寫它通常會再跑，但不讓後面的快取失效）、超過並行上限而排隊的呼叫、另一個 session 裡的接回（Workflow 的說明寫 `resumeFromRunId` 只限同一個 session）。
+量法：小的 workflow，`parallel([A, B, C])` 之後再呼叫 D，各用 `model: haiku`、`effort: low`，每種各量一次。第一種在 B 還在跑時停掉 run，接回時 C 由 journal 回答。第二種量了三次，B 沒有結果的原因分別是：被停掉、自己以錯誤結束（要 schema 卻沒有交出結構化的結果，`agent()` reject）、以錯誤結束後由 script 用同一個 prompt 重派一次而且成功；三次接回時都是 A、C 由 journal 回答，B 與 D 再跑。第三種改了 B 的 prompt，接回時 C 再跑，只有 A 由 journal 回答。沒有量到的：API 錯誤與使用者略過（runtime 接回時印的說明把失敗、略過、拒絕並列），被用量上限拒絕的呼叫（Workflow 的說明寫它通常會再跑，但不讓後面的快取失效），超過並行上限而排隊的呼叫，另一個 session 裡的接回（Workflow 的說明寫 `resumeFromRunId` 只限同一個 session）。
 
 較早的版本不同（當時沒有記下版本號）：沒有結果的呼叫也依派發順序算，它之後的呼叫全部再跑，同一批已經做完的也一樣。當時實測三次。2026-10-20 以兩個探針 workflow 改過 args 再接回：第一個 prompt 改變的呼叫之後，所有呼叫都再跑，與現在相同。2026-10-21 一次驗證 run 的四個 lens 席次出錯後接回：排在它們之後、已經做完的 codex 重新派發，第二次的結果少了第一次報的一則 HIGH。2026-11-02 讀另一次驗證 run 的 journal：第一次執行時四個 lens 席次都以失敗結束（排在最前面的那一個已經寫了 `done`），codex 與 `checkpoint-init` 有結果；接回時 codex 與 init 以相同的快取鍵重新派發，codex 開了一個新的 codex-call（另一個 run id），三個沒做完的 lens 從檔案接回（列在 `stats.checkpoint.resumedSeats`），排在最前面的那個 lens 看到 `done` 從頭做。
 
@@ -115,7 +115,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 - 出現過 `RESUME` 的 run，結論有一部分建立在前一次中斷的紀錄上，不等於全新一輪的結論。哪些席次接回了，列在 `stats.checkpoint.resumedSeats`：接回時讀到至少一筆紀錄的席次（只有檔頭的檔印 `FRESH`，不算）。回 `DISABLED` 的席次列在 `stats.checkpoint.disabledSeats`，它們這一輪沒有存檔，中斷了也接不回。兩份清單都來自席次在回傳裡自報的 `checkpointState`，沒報的不計；`stats` 只有 run 跑完才有，中斷的 run 沒有這個訊號。本 plugin 的五個審閱 skill 在報告裡寫出這兩份清單非空的情形、`argsSaved` 為 false 的情形，以及 `stats.retriedSeats`（#124）非空的情形。要全新一輪，就換 `checkpointRun` 或 `checkpointDir`。
 - `checkpoint` 只收 `true`／`false`；`"false"`、`0`、`null` 這類值在派發前 throw，不會被當成開啟。
 - 開啟 checkpoint 時，run 會多派一個 `checkpoint-init` 席次，不算在 `maxAgents` 與 `stats.agents` 裡，以 `stats.checkpoint.initDispatched` 表示。
-- lens 或 devil's-advocate 的呼叫失敗（reject，或回 `null`）時，engine 以同一個 prompt 與設定重派一次（#124，列在 `stats.retriedSeats`）。`null` 有兩種來源，script 分不出來：API 錯誤在 runtime 自己重試之後仍失敗，或使用者略過那一席；所以使用者略過的席次也會再被派一次，再略過一次才算數。第二次呼叫的鍵與第一次相同，讀到第一次寫下的紀錄就從那裡接著做，所以可能自報 `RESUME`、列在 `stats.checkpoint.resumedSeats`；這些紀錄來自同一個 run 的第一次呼叫，不是前一次中斷的 run。第一次呼叫若已經寫下 `done` 才失敗，第二次看到它就從頭做，舊檔留存為 `.prev-N`。journal 裡第一次的呼叫仍是失敗的：這個 run 之後若再接回，這個席次再跑（重派那一次已經寫下 `done`，所以從頭做），在它失敗之後才發出的呼叫也再跑，也就是 devil's-advocate 與 `scratch-cleanup`；同一批其他已經做完的席次仍由 journal 回答（依上方的 journal 規則推論，沒有實測）。
+- lens 或 devil's-advocate 的呼叫失敗（reject，或回 `null`）時，engine 以同一個 prompt 與設定重派一次（#124，列在 `stats.retriedSeats`）。reject 的訊息指出重派也不會成功時不重派：用量、額度或計費的上限，模型拒答或內容政策，取消與中斷（engine 的 `NO_RETRY_MESSAGE`）；那一席直接記為沒完成。用量上限若以 `null` 回來就沒有訊息可以分辨，會多派這一次。`null` 有兩種來源，script 分不出來：API 錯誤在 runtime 自己重試之後仍失敗，或使用者略過那一席；所以使用者略過的席次也會再被派一次，再略過一次才算數。第二次呼叫的鍵與第一次相同，讀到第一次寫下的紀錄就從那裡接著做，所以可能自報 `RESUME`、列在 `stats.checkpoint.resumedSeats`；這些紀錄來自同一個 run 的第一次呼叫，不是前一次中斷的 run。第一次呼叫若已經寫下 `done` 才失敗，第二次看到它就從頭做，舊檔留存為 `.prev-N`。journal 裡第一次的呼叫仍是失敗的：這個 run 之後若再接回，這個席次再跑（重派那一次已經寫下 `done`，所以從頭做），在它失敗之後才發出的呼叫也再跑，也就是 devil's-advocate 與 `scratch-cleanup`；同一批其他已經做完的席次仍由 journal 回答（實測，量法見上方）。
 - 不論 checkpoint 開或關，run 結尾都多派一個 `scratch-cleanup` 席次清暫存目錄（#137），同樣不算在 `maxAgents` 與 `stats.agents` 裡，以 `stats.scratch.cleanupDispatched` 表示。
 
 ## artifact 指紋（呼叫端寫在 `contextBlock` 第一行）
@@ -165,7 +165,7 @@ engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿�
 - **寫下 `done` 到結果進 journal 之間有一段空窗**：席次寫完 `done` 之後才回傳結果。session 若剛好在這中間中斷，接回時這個席次沒有快取可用，會重新派發；它看到自己的 `done`，就從頭做。結果仍然正確，但那一輪的工作白做。這段空窗是席次寫下 `done` 之後產生最終回傳（全部 finding）的時間，長度沒有量過，在高 effort 下可能是數十秒。2026-10-22 實際發生過一次：一個 lens 席次寫完 `done` 之後，最後一次模型請求失敗，這個呼叫在 journal 裡記為失敗。
 - **改過 args 再接回時，快取只保留到派發順序中第一個改變的呼叫之前**（見上方「journal 快取怎麼對應」）。排在它之後、上一次已經做完的席次全部從頭做，prompt 沒變的也一樣：看到自己的 `done`，把檔改名為 `.prev-N`，重新審閱。例如只改派發順序第三的 lens 的 `priors`，排在它之後的 lens 與 codex 即使已經做完，也整份重做。args 沒改時沒有這個代價：中斷的席次不連累其他席次，失敗的席次只連累它結束之後才發出的呼叫（較早的 Claude Code 版本會連累排在它之後的全部）。
 - **做完的 codex 席次在改過 args 之後會再付一次額度**：它從頭做時開一個新的 codex-call，結論也可能與第一次不同（2026-10-21 的實例少了一則 HIGH；那次的起因是 lens 出錯，現在的版本不會因此讓 codex 再跑）。開啟存檔時 codex 排在所有 lens 之後，所以改到任何一個 lens 的 prompt 再接回，就會發生這件事；`checkpoint: false` 時 codex 排在最前面，沒有這個代價，也沒有存檔。
-- **同一組輸入同時跑兩個 run 會共用目錄**，兩邊的席次可能讀到彼此的部分結果，或互相把對方的檔改名為 `.prev-N`。需要各自獨立的呼叫端請給不同的 `checkpointRun` 或 `checkpointDir`。
+- **同一組輸入同時跑兩個 run 會共用目錄**（只差 `agentModel`、`agentEffort` 或其他不在 `dirKey` 裡的參數也算同一組），兩邊的席次可能讀到彼此的部分結果，或互相把對方的檔改名為 `.prev-N`。需要各自獨立的呼叫端請給不同的 `checkpointRun` 或 `checkpointDir`。
 - **目錄雜湊的略過清單會藏住同名的被審內容**：略過依名稱、任何深度、含同名 symlink。被審的東西若剛好叫 `venv`（例如 CPython 的 `Lib/venv`）、`.build`、`DerivedData`，或審的是 vendored 的 `node_modules/<套件>`，它改了之後接回的席次偵測不到，沿用舊的 `checked`。反過來，清單外的建置輸出目錄（`target`、`dist`、`build`、`vendor`、`.next`、`coverage`）照樣算，裡面很大時讀檔器回 `DISABLED`，這一輪不存檔。沒有逐次呼叫的覆寫；需要時用 `checkpoint: false`，或改審 `diffFile`。
 - **開啟存檔時 codex 排在所有 lens 之後**：席次數超過並行上限時，codex（通常是最慢的一席）要等 lens 釋放名額才開始，總時間約是 lens 加 codex，而不是兩者取大。額度的代價見上方「做完的 codex 席次在改過 args 之後會再付一次額度」。
 - **席次自己在被審目錄裡寫的東西會讓接回失效**：跑測試產生的檔、coverage、改權限之類，只要不在上面那組略過的目錄裡，都會改變目錄雜湊，接回時從頭做；沒被 git 忽略的也會改變呼叫端的指紋，比對不同就要開新的 run。

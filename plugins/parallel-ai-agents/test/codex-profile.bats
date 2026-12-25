@@ -7,12 +7,12 @@
 # 引號、尾隨註解、尾隨空白都會讓它拒絕送出。這裡從文件抽出**同一段命令**實際執行，
 # 斷言解析出來的字面恰好是 wire 要的值，把格式漂移擋在 CI。
 #
-# 作用半徑（verify PR #51 finding #2）：契約 §2 的 project 層是 **cwd 相對**的 `./.codex-pro/profile.yaml`，
-# 不是 repo root——只有 cwd = repo root 時跑 ensemble 本檔才生效（錨定語意由 codex-pro#19 追蹤）。
+# 作用半徑（verify PR #51 finding #2）：解析器的 project 層只看目前目錄的 `./.codex-pro/profile.yaml`，
+# 不往上找到 repo root——只有 cwd = repo root 時跑 ensemble 那個 profile 才生效。
 # 本檔用 git toplevel 定位 profile，是刻意比解析器寬：測的是「檔案內容合規」，不是「任何 cwd 都讀得到」。
 #
-# 連動點（finding #7）：codex-pro#18（引號 / 註解 / 重複 key 語意）與 codex-pro#19（cwd 錨定）改契約時，
-# 改 governance 文件那一段，再看本檔的期望值。
+# 連動點（finding #7）：codex-pro 的契約 2.0.0（codex-pro#18、codex-pro#19）比這裡的解析器嚴格，也會往上找。
+# 差別寫在 governance 文件；改用契約的解析器時改那一段，再看本檔的期望值。
 #
 # 去留（finding #5）：釘選先留著，理由寫在 profile.yaml 的檔頭（#49）。要移除 profile 時**連同本檔一起刪**，
 # 且先確認移除後的解析值仍符合所需 model / effort。

@@ -172,7 +172,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
    - **`--codex-repo`（#125）**：Codex 自己開檔案，不經上面的 bundle。需要官方 Codex CLI 0.138.0 以上（已登入）與 python3。那棵樹裡的每個檔案，除了 `.git` 與名單上的憑證檔名，都讀得到、也可能送到 OpenAI——**包括未追蹤與被 `.gitignore` 排除的檔，以及寫死在檔案裡的金鑰**；使用者沒有明講要開就不要開。CLI 沒裝、太舊或 sandbox 擋不住時，那一席是一則寫明原因的 INFO，不會自動改用預設模式。清單與限制見 [`references/codex-repo-mode.md`](../../references/codex-repo-mode.md)。
    - harness 組裝順序：base profile lens → include（跨 profile）→ custom，**key 去重預設 first-wins，標了 `override` 的後來者原位取代**（#29），再砍到 `maxAgents − codex − DA`、replicas 依剩餘 budget clamp。**組合自由但成本始終有 ceiling。**
 4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
-5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，已 merge+dedup。`stats.reviewers` 列出實際跑了哪些 lens；`stats.lensProvenance` 列出每個 lens 的處置（`added` / `overridden` / `ignored`）供 provenance 行使用。
+5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，已 merge+dedup。`stats.reviewers` 列出實際跑了哪些 lens；`stats.lensProvenance` 列出每個 lens 的處置（`added` / `overridden` / `ignored` / `dropped`）供 provenance 行使用；`dropped` 是放不進 `maxAgents`、沒有跑的 lens，報告要寫出來。
 
 ### Phase 3: 渲染比較表
 
