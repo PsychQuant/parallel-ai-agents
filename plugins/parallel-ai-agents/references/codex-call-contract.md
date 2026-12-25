@@ -65,6 +65,20 @@ codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
   會變成 PROMPT：搭配 stdin 時旗標字串**取代**整份 stdin prompt、rc=0，模型沒看到 caller 送的內容。
 - **`--auth chatgpt|api-key`（#112；不可重複，同步模式與 `--detach` 皆可）**：選擇這通呼叫由哪一組憑證付費。
   - `chatgpt`（預設）：ChatGPT 登入。**不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與 #112 之前相同。**
+    本機端的登入流程（#35；承諾範圍見 §8，不承諾的見 §9）：
+    - **讀什麼**：`~/.codex/auth.json`，也就是 Codex CLI 登入時寫的那一份。用到 `tokens.access_token`、
+      `tokens.refresh_token`（缺一個就失敗）與 `tokens.account_id`（送成 `chatgpt-account-id`）。`~` 取自系統的帳號
+      資料，**不看 `$HOME`**，也不讀 `CODEX_HOME`。本工具不做登入，沒有這個檔時先跑 `codex login`。
+    - **什麼時候讀**：參數、prompt、圖片與 schema 都驗證過之後、送出請求之前。背景模式由 worker 讀，所以登入有問題時
+      `--detach` 照樣印出 run id，由 `--poll` 回 `FAILED <reason>`。
+    - **什麼時候更新 token**：送出請求前，access token 的 `exp` 剩 5 分鐘以內（含已過期、解不出 `exp`）時，先用
+      refresh token 向 `https://auth.openai.com/oauth/token` 換新的。換到的 `access_token`、回應有給的
+      `refresh_token` 與 `id_token`，以及 `last_refresh` 寫回 `auth.json`，其他欄位保留；先寫 `auth.json.tmp` 再
+      `rename`，權限 0600。不需要更新時不寫這個檔。
+    - **鎖檔**：更新期間以 `flock` 獨占 `~/.codex/.token-refresh.lock`（沒有就建立，用完不刪）。拿到鎖之後重讀
+      `auth.json`，別的 codex-call 已經更新過就直接用，所以平行啟動多個 codex-call 不會重複用掉同一個 refresh token。
+    - **失敗**：讀不到檔、缺欄位、更新不成 → 這通呼叫失敗（同步模式 exit `1`），不送出模型請求、不重試；舊的 access token
+      還剩幾分鐘時也一樣。請求送出後收到 401 也不會更新 token 再送一次。
   - `api-key`：請求送到 `https://api.openai.com/v1/responses`，header 只有 `Authorization: Bearer <key>`、
     `Content-Type`、`Accept`；`OpenAI-Beta`、`originator`、`chatgpt-account-id` 三個不送。body 與 `chatgpt` 相同
     （`store: false` 保留；`fast` 照舊送成 `priority`）。不讀 `~/.codex/auth.json`、不更新 token、不取更新 token 的
@@ -93,8 +107,14 @@ codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
 
 ## 2. 背景模式（v2.23.0+，#37）
 
-單一呼叫最長 `--max-time` 秒（預設 600）會超過 Workflow runtime 的 no-progress 門檻（180 s）。
-背景模式把「等待」拆成多次短呼叫，每次呼叫本身就是 progress 事件。
+單一呼叫最長 `--max-time` 秒（預設 600）。#37 發生時，席次等這麼長的一次呼叫會超過 Workflow runtime 當時 180 秒的
+no-progress 門檻，被判成卡住、從頭重跑。背景模式把「等待」拆成多次短呼叫，每次呼叫本身就是 progress 事件。
+
+**180 秒已經過時（#55，2026-12-25 查官方文件）**：現在等工具執行的時間不算進 stall 時限；時限預設 10 分鐘，由
+`CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS` 設定（Claude Code 2.1.286 起也管 Workflow 的席次），單一席次可用 `agent()` 的
+`stallMs` 調整。卡住的席次仍然從同一份 prompt 重新開始，最多重來 5 次。出處：
+<https://code.claude.com/docs/en/workflows>（When an agent stalls and restarts）、
+<https://code.claude.com/docs/en/env-vars>。engine 維持背景模式加輪詢，沒有設 `stallMs`。
 
 ### `--detach`
 
@@ -289,6 +309,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 ## 8. 穩定性承諾
 
 - §1、§2 的旗標名（含 round 10 新增的 `--force-reap`）、stdout 格式、exit code、§3 的 id 格式與 base 路徑：**STABLE**。變更需 major bump + migration note。新增旗標與新增 stdout token（`REAPED`）不是 breaking change——既有 caller 不會收到它們。
+- §1 `--auth chatgpt` 的本機登入流程（#35）：讀哪個檔與哪些欄位、token 快到期時先更新再送、寫回同一個檔、鎖檔的路徑與取法、失敗就結束：**STABLE**。鎖檔路徑在承諾內，因為各 consumer 釘選的不同版本 codex-call 靠同一個檔互斥。「5 分鐘」這個數字可在 minor 內調整。伺服器端不在承諾內（§9）。
 - §7 隱藏旗標：可在 minor 內變更。
 - 消費者釘 SHA（codex-pro）時，本檔的版本欄與 `CHANGELOG.md` 是判斷「要不要 re-vendor」的依據。
 
@@ -323,6 +344,13 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **`FAILED worker did not terminate` 之後 run 保留、不落地 `reported`**：到這一格有**兩條路**——SIGKILL 都殺不掉的 worker（kernel 層異常），或 lock 在 kill 等待中變得**不可判定**（`lockReleasedForSure` 的三態：不可判定永遠不是「已釋放」）——後者 worker 可能**從未被送過任何訊號**（`killHolder` 只對 `.held` 發訊號；`R7-M05` 正是這一格，round 10 這裡寫「只有 kernel 層異常才會到這裡」，Logic 抓到）。此時下一次 poll 的 TIMEOUT 是同一 run 的第二個 stdout token——§2 性質 (2) 在這一格有明寫的例外。
 - **claim 檔不在時的 2 s 有界重查把任何 `lstat` 錯誤摺成 `gone`**（不只 ENOENT；EACCES／EIO 也是），且最後一次觀測在 1.95 s、之後的 50 ms 沒看——與 round 9 的單次 lstat 同一語意，只是觀測窗放大 40 倍。誠實邊界：訊息說「waited 2 s — it is not being torn down」證明的只是「2 s 內目錄仍可見」（round 10 Logic L-R10-8／Codex）。
 - **`.done` 這個名字與接手（adoption）分支已於 round 9 Stage B 移除**；它們的失敗史保存在 `bin/codex-call` 的 `ClaimResult` doc-comment 與 §2 的「為什麼不是前三種設計」，不是隨程式碼一起消失（round 8 DA 的遷移完整性要求：被刪機制的失敗史不得淨損失）。
+- **預設的 ChatGPT 登入：伺服器端不在承諾內（#35）**。`auth.openai.com` 與 `chatgpt.com/backend-api` 接不接受這份
+  token、refresh token 何時失效、回應的格式、方案的額度，以及 Codex CLI 日後改變 `auth.json` 的位置或格式，都不由本
+  repo 決定。其中任何一項變了，呼叫會照實失敗，為此改版不算 breaking change。長期執行的 consumer 除了釘選版本，要在
+  啟動時自己先跑一通短的呼叫。
+- **更新 token 的鎖只在 codex-call 之間有效，等鎖沒有上限（#35）**。其他也會寫 `auth.json` 的程式（Codex CLI 在內）取不取
+  這把鎖，本工具不保證；兩邊同時更新時，後到的一邊可能拿到已經用掉的 refresh token 而失敗。等鎖與更新 token 的時間
+  不算在 `--max-time` 裡：更新請求自己的逾時是 30 秒，等鎖沒有逾時。背景模式仍有 §5 的 poll 端兜底。
 - **`--auth api-key`：key 在環境裡，同 uid 的程序讀得到（#112）**。worker 從 `--detach` 繼承整份環境，執行期間
   key 一直在它的環境裡；同 uid 可以用 `ps eww` 之類讀到任何程序的環境。本工具保證的是 key 不出現在 argv 與它寫的
   任何檔案，**不**保證環境不被讀取（§6 第一列：同 uid 在模型之外）。Codex CLI 的文件對 `CODEX_API_KEY` 的要求相同：

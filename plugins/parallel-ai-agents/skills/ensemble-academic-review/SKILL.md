@@ -663,8 +663,9 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 >
 > **為什麼不用 heredoc 餵 prompt（#37）**：`<< 'EOF' {codex_prompt} EOF` 會把 artifact 的內容
 > 帶進命令字串，而且逼 agent 先把 artifact 讀進自己的 context 才組得出來。實測一次 run 因此
-> 燒到 976k token，tool call 之間的模型延遲超過 runtime 的 180s no-progress 門檻，整條 leg 被
-> 判成 stall、從零重試五次。改成只傳 path 的 `cat` 串接後，bytes 完全不經過 agent。
+> 燒到 976k token，tool call 之間的模型延遲超過 runtime 當時 180 秒的 no-progress 門檻，整條 leg 被
+> 判成 stall、從零重試五次（現在的時限見 `references/codex-call-contract.md` §2，#55）。改成只傳
+> path 的 `cat` 串接後，bytes 完全不經過 agent。
 > **注意這不是把注入禁令放寬**：傳 path 當參數安全（bytes 不會變成 shell token），把 content
 > 內插進命令（`echo` / `printf` / heredoc）仍然禁止。這條禁令管的是 agent 自己組的命令與被審的
 > artifact。engine 會把 `contextBlock` 寫成 `printf '%b'` 的一個單引號字放進它組好的命令，引號、換行與
@@ -705,7 +706,7 @@ Codex prompt 應包含：
 
 產出本輪比較表：
 
-0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。
+0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」；同樣每輪都印，mix 模式的 `review-summary.md` 也印，各輪不同就逐輪寫。
 1. **去重**：相同問題 → 合併，標註來源
 2. **severity 以最高為準**
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity
