@@ -263,6 +263,8 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - `--_selftest-request`（#112）：同步模式專用。把**將要送出**的請求的 URL、method、header 與 `--auth` 的值以
   sorted-key JSON 印到 stdout、exit `0`；不讀 `auth.json`、不發 HTTP。`Authorization` 的值只印
   `Bearer [<n> characters]`；`key_source` 是 key 來自的變數名（`chatgpt` 這條路是 `none`，憑證以固定的替身字串代入）。
+  `reads_auth_json` 是一般呼叫走到這裡會不會讀 `auth.json`：鉤子跑的是一般呼叫選憑證的同一個函式（`credentials()`），
+  只把讀檔那一步換成替身並記下它有沒有被叫到。
   `--auth api-key` 時 key 的讀取與一般呼叫相同，沒有 key 一樣 exit `1`。與背景模式旗標並用 → exit `1`。
 - `--_selftest-http-error STATUS BODY`（#112）：印出該 status 與本體在所選路徑（`--auth`）上會產生的非 200 訊息、
   exit `0`；不發 HTTP、不需要 `--output`。

@@ -226,15 +226,40 @@ func apiKeyFromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.env
 
 let API_KEY_MISSING_MESSAGE = "--auth api-key: no API key in the environment — set CODEX_API_KEY or OPENAI_API_KEY (the key is read from the environment only; nothing was sent)"
 
-func apiKeyOrThrow() throws -> String {
+func apiKeyOrThrow() throws -> (name: String, value: String) {
     switch apiKeyFromEnvironment() {
-    case .found(_, let key): return key
+    case .found(let name, let key): return (name, key)
     case .missing:
         throw NSError(domain: "codex-call", code: 78, userInfo: [NSLocalizedDescriptionKey: API_KEY_MISSING_MESSAGE])
     case .malformed(let name):
         throw NSError(domain: "codex-call", code: 78, userInfo: [NSLocalizedDescriptionKey:
             "--auth api-key: the value of \(name) contains whitespace or non-ASCII characters, which an API key cannot have (nothing was sent)"])
     }
+}
+
+// --auth chatgpt: the access token in auth.json, refreshed first when it is about to expire.
+func chatGPTSignIn() throws -> (bearer: String, accountId: String) {
+    var auth = try loadAuthRaw()
+    try refreshIfNeeded(&auth)
+    guard let tokens = auth["tokens"] as? [String: Any],
+          let access = tokens["access_token"] as? String
+    else { throw NSError(domain: "codex-call", code: 7,
+                          userInfo: [NSLocalizedDescriptionKey: "post-refresh: tokens missing"]) }
+    return (access, (tokens["account_id"] as? String) ?? "")
+}
+
+// Which credentials a call uses. This is the only place that decides it, so that the selftest hook can run
+// the same decision with a stand-in for `signIn` and report whether auth.json would have been read.
+// With --auth api-key `signIn` is not called: auth.json is not read, no token is refreshed and the refresh
+// lock is not taken, so a machine that never ran `codex login` can use this route.
+func credentials(auth: String, signIn: () throws -> (bearer: String, accountId: String)) throws
+    -> (bearer: String, accountId: String, keySource: String) {
+    if auth == AUTH_API_KEY {
+        let key = try apiKeyOrThrow()
+        return (key.value, "", key.name)
+    }
+    let account = try signIn()
+    return (account.bearer, account.accountId, "none")
 }
 
 // The request, as a pure function of its inputs so the selftest hook can show exactly what a live
@@ -757,21 +782,7 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
                  authMode: String = AUTH_CHATGPT) throws {
     let bearer: String
     let accountId: String
-    if authMode == AUTH_API_KEY {
-        // #112: the key comes from the environment. auth.json is not read, no token is refreshed and
-        // the refresh lock is not taken, so a machine that never ran `codex login` can use this route.
-        bearer = try apiKeyOrThrow()
-        accountId = ""
-    } else {
-        var auth = try loadAuthRaw()
-        try refreshIfNeeded(&auth)
-        guard let tokens = auth["tokens"] as? [String: Any],
-              let access = tokens["access_token"] as? String
-        else { throw NSError(domain: "codex-call", code: 7,
-                              userInfo: [NSLocalizedDescriptionKey: "post-refresh: tokens missing"]) }
-        bearer = access
-        accountId = (tokens["account_id"] as? String) ?? ""
-    }
+    (bearer, accountId, _) = try credentials(auth: authMode, signIn: chatGPTSignIn)
 
     let body = buildRequestBody(prompt: prompt, model: model, effort: effort, serviceTier: serviceTier,
                                 instructions: instructions, images: images, jsonSchema: jsonSchema)
@@ -1811,7 +1822,8 @@ func parseArgs() -> Args {
             a.auth = v; a.authGiven = true
         // Hidden test hook (#112): prints the URL, method and header names of the request that would be
         // sent, as sorted-key JSON, and exits 0 — no auth.json read, no HTTP. The Authorization value is
-        // replaced by its length; with --auth api-key the variable the key came from is named.
+        // replaced by its length; with --auth api-key the variable the key came from is named, and
+        // `reads_auth_json` says whether a live call would have read auth.json.
         case "--_selftest-request": a.selftestRequest = true
         // Hidden test hook (#112): prints the message a non-200 response with this status and body would
         // produce on the chosen route, and exits 0 — no HTTP.
@@ -2048,18 +2060,24 @@ if a.selftestPayload {
 }
 
 if a.selftestRequest {
-    // #112: what would be sent, without sending it. --auth chatgpt uses stand-in credentials so that
-    // auth.json is not read; --auth api-key takes the key from the environment exactly as a live call does.
-    var bearer = "selftest-token"
-    var keySource = "none"
-    if a.auth == AUTH_API_KEY, case .found(let name, let key) = apiKeyFromEnvironment() { bearer = key; keySource = name }
-    let req = buildRequest(auth: a.auth, bearer: bearer, accountId: "selftest-account", body: Data(), maxTime: a.maxTime)
+    // #112: what would be sent, without sending it. credentials() is the live call's own choice; only the
+    // sign-in is a stand-in, which notes that a live call would have read auth.json at that point.
+    var readsAuthJson = false
+    let bearer: String, accountId: String, keySource: String
+    do {
+        (bearer, accountId, keySource) = try credentials(auth: a.auth, signIn: {
+            readsAuthJson = true
+            return ("selftest-token", "selftest-account")
+        })
+    } catch { die(error.localizedDescription) }
+    let req = buildRequest(auth: a.auth, bearer: bearer, accountId: accountId, body: Data(), maxTime: a.maxTime)
     var headers = req.allHTTPHeaderFields ?? [:]
     for name in Array(headers.keys) where name.lowercased() == "authorization" {
         headers[name] = "Bearer [\(bearer.count) characters]"
     }
     let shown: [String: Any] = ["url": req.url?.absoluteString ?? "", "method": req.httpMethod ?? "",
-                                "headers": headers, "auth": a.auth, "key_source": keySource]
+                                "headers": headers, "auth": a.auth, "key_source": keySource,
+                                "reads_auth_json": readsAuthJson]
     guard let json = try? JSONSerialization.data(withJSONObject: shown, options: [.sortedKeys]) else {
         die("--_selftest-request: cannot serialize the request description")
     }
