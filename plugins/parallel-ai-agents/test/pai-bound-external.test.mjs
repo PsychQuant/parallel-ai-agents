@@ -125,6 +125,18 @@ const MASKED = [
     `socks5://[REDACTED]${AT}h/x redis://[REDACTED]${AT}h "u":"http:\\/\\/[REDACTED]${AT}h\\/x"`],
   ['值從下一行開始，行首有輪詢命令加的「| 」', 'FAILED HTTP 401: {\n|   "api_key":\n|     "abcdefghijk",\n|   \'email\'\n| : \'x y z\',\n|   "request_id": "r-1"\n| }', ['abcdefghijk', 'x y z'],
     'FAILED HTTP 401: {\n|   "api_key":\n|     "[REDACTED]",\n|   \'email\'\n| : \'[REDACTED]\',\n|   "request_id": "r-1"\n| }'],
+  // 以下每一列守一條規則：突變測試把那條規則整條刪掉時，原有的測試都還是綠的
+  ['Cookie／Authorization 標頭遮到行尾，不只第一個字', 'Cookie: theme=dark; sid=SESS99 (exit code 2)\nAuthorization: Digest a="u", response="DIG99"', ['SESS99', 'DIG99'],
+    'Cookie: [REDACTED] (exit code 2)\nAuthorization: [REDACTED]'],
+  ['句子裡的 sk-… 金鑰', 'Incorrect API key provided: sk-proj-AbCdEfGh1234567890.', ['AbCdEfGh1234567890'], 'Incorrect API key provided: [REDACTED].'],
+  ['句子裡的短 Bearer', 'sent Bearer abcSecretX rejected', ['abcSecretX'], 'sent Bearer [REDACTED] rejected'],
+  ['一般雙引號值裡跳脫的引號不結束值', '"password":"ab\\"TAIL99" x', ['TAIL99'], '"password":"[REDACTED]" x'],
+  ['輸入裡的 U+E000 不能假裝成遮罩用的佔位字元', `password=head${U(0xe000)}TAIL98 x`, ['TAIL98'], 'password=[REDACTED] x'],
+  ['網址帳密：密碼含冒號', `http://u:pa:LEAK9${AT}h:1`, ['LEAK9'], `http://[REDACTED]${AT}h:1`],
+  ['passwd、credentials、private_key，以及計數 key 的非數字值', 'passwd=LEAK1 "credentials":"LEAK2" private_key=LEAK3 tokens: LEAK4', ['LEAK1', 'LEAK2', 'LEAK3', 'LEAK4'],
+    'passwd=[REDACTED] "credentials":"[REDACTED]" private_key=[REDACTED] tokens: [REDACTED]'],
+  ['沒有收尾引號的值不越過 (exit code N)，下一行的引號不受影響', '"token":"abc (exit code 4)\nsee "quota" (exit code 7)', ['abc'], '"token":"[REDACTED] (exit code 4)\nsee "quota" (exit code 7)'],
+  ['沒有收尾的 PEM 不越過 (exit code N)', '-----BEGIN PRIVATE KEY----- MIIE (exit code 2)\nbackend said 429', ['MIIE'], '[REDACTED-PEM] (exit code 2)\nbackend said 429'],
 ]
 test('遮罩（#73／#27）：編碼過的家目錄名、小寫 bearer／basic、網址帳密、「| 」後的值', () => {
   for (const [name, text, leaks, expected] of MASKED) {
@@ -147,7 +159,10 @@ test('遮罩不誤傷：長得像但不是的文字逐字留著', () => {
 
 test('有界：1 MiB 的輸入（反引號、sentinel、長行、很多行）→ 整段 ≤ 3000 code point、fence ≤ 8，且很快', () => {
   for (const [name, text] of [['反引號', '`'.repeat(1 << 20)], ['sentinel', '<<<PAI_ENSEMBLE_X_END>>>'.repeat(40000)],
-    ['長行', 'FAILED 2 ' + 'a'.repeat(1 << 20)], ['很多行', 'line\n'.repeat(200000)]]) {
+    ['長行', 'FAILED 2 ' + 'a'.repeat(1 << 20)], ['很多行', 'line\n'.repeat(200000)],
+    // 規則裡會重複的部分各給一個長輸入：退化成指數回溯時，filter 自己的 5 秒逾時會讓這裡變紅
+    ['key 之後很多換行', '"token":' + '\n'.repeat(9000) + 'x'], ['key 之後很多「| 」', '"token":' + '\n| '.repeat(3000) + 'x'],
+    ['網址帳密的開頭', '://a:'.repeat(1700)], ['bearer 重複', 'bearer '.repeat(1200)], ['編碼過的家目錄重複', '/-Users-'.repeat(1100)]]) {
     const t0 = performance.now()
     const r = filter(text)
     const ms = performance.now() - t0
@@ -158,6 +173,17 @@ test('有界：1 MiB 的輸入（反引號、sentinel、長行、很多行）→
     assert.ok(/truncated by pai-ensemble/.test(r.out), `${name}：截斷沒有標示`)
     assert.ok(ms < 5000, `${name}：${ms.toFixed(0)} ms`)
   }
+})
+
+test('截斷標示：只因 2000 code point 的上限而截斷（不到 pre-clamp、只有一行）也要寫明', () => {
+  assert.match(filter('FAILED 2 ' + 'x'.repeat(3000)).out, /truncated by pai-ensemble/)
+  assert.doesNotMatch(filter('FAILED 2 ' + 'x'.repeat(1000)).out, /truncated by pai-ensemble/)
+})
+
+test('讀 stdin 失敗 → exit 1 與 withheld，不寫成「沒有診斷輸出」', () => {
+  const r = spawnSync('sh', ['-c', 'node "$1" < /', 'x', BIN], { encoding: 'utf8' })
+  assert.equal(r.status, 1, r.stdout)
+  assert.match(r.stdout, /^codex-call failure: \(diagnostic output withheld: [^\n]*\)\n$/)
 })
 
 test('空輸入與只有空白 → 明確的 (no diagnostic output)，單行', () => {
