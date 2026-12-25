@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
+- **`codex-call --auth chatgpt|api-key`（#112）**。目前只有直接呼叫 `codex-call` 時能選；engine 沒有對應的參數，ensemble 的 Codex 席次一律走 `chatgpt`。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
   - **key 只從環境變數讀**：先 `CODEX_API_KEY`，沒有才 `OPENAI_API_KEY`。沒有旗標或檔案可以放 key。兩個都沒有時，在送出請求或建立 run 之前就 exit 1，訊息寫出兩個變數名。環境裡有 key 不算選了這條路，兩條路之間沒有自動退路。
@@ -251,9 +251,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     每個 run 的 `notes`。
   - regression：`test/pai-eval-grade.test.mjs` 新增 6 個 #74 測試，其中 5 個拿**真的 harness**
     （`workflows/ensemble-workflow.js`，mock agent）產生每一種「leg 沒跑完」的輸出再餵給 grader，整份輸出與裸
-    array 各一次。對舊 grader 實跑：「不依賴 title 措辭」「真實 finding 不是 integrity」「逐字才算」3 個是紅的；
-    另外 3 個在舊 grader 下是綠的（舊規則剛好比對得到，這正是本 issue 說的狀況），它們釘的是 harness 與 grader
-    的一致：把 harness 的 `cross-model agent did not complete` 改成別的字 → 2 個紅。
+    array 各一次。對舊 grader 實跑：「不依賴 title 措辭」「真實 finding 不是 integrity」「逐字才算」與
+    「一次壞好幾個 leg」是紅的（最後一個紅在上一條說的流程附註被當成一般 finding）；另外 2 個在舊 grader 下是綠的
+    （舊規則剛好比對得到，這正是本 issue 說的狀況），它們釘的是 harness 與 grader 的一致：把 harness 的 `cross-model agent did not complete` 改成別的字 → 2 個紅。
   - **只完成這個 repo 的一半**：issue 要求的另一處在 issue-driven-dev——它判斷一輪 verify 有沒有缺一席的檢查與
     文件都只找舊 title `cross-model pass incomplete`，codex agent 沒跑完時的新 title 認不出來。那要在該 repo 另外改
     （tracked in the issue-driven-development repository）。
@@ -314,8 +314,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SKILL.md`／`skills/`／`references/` 在前、`CHANGELOG`／`HISTORY` 在後。預算用完的那個檔截斷收錄、之後的檔不送——
     低層的檔不會補進高層檔的空位，主要原始碼不會被 `CHANGELOG.md` 擠掉。
   - **大小**：`--max-bytes`（512 KiB）是**整份 bundle** 的上限（header、manifest、邊界行都算）；單檔 64 KiB（同
-    `pai-build-diff`），截斷不切壞多位元組字元；檔案數 2000（依優先序取前 N 個）。每個檔只開一次、最多讀上限 +1 byte，
-    分類與輸出用同一份 bytes。
+    `pai-build-diff`），截斷不切壞多位元組字元；檔案數 2000（依優先序取前 N 個）。分類與輸出用同一次
+    讀到的 bytes：讀到上限 +1 byte，上限小於 8 KiB 時仍讀 8 KiB 來判斷是不是二進位；無副檔名的檔另外先開一次看 `#!`。
   - **回報**：header 把沒送出的檔分成「覆蓋缺口」（截斷、上限、未追蹤、非 UTF-8、讀不到、巢狀 repo、unsafe path、列舉上限）
     與「依政策不送」（二進位、疑似憑證、symlink、特殊檔、build/vendor 目錄）。**只有覆蓋缺口**才讓 bundle 開頭寫 INCOMPLETE
     NOTE、stderr 印一行只含數字的 `PAI-BUNDLE-TRUNCATED: gaps: … ; not-sent-by-policy: … ; …`，engine 要求 agent 據此回一條
