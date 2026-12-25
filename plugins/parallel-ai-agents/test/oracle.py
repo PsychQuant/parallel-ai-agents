@@ -1367,7 +1367,7 @@ def in_grammar(run, yaml_declared=False):
     所以只含 `||` 的宣告 step 被神諭當成在文法內（`audit-declared-step-or-only-not-in-grammar`）。**第二種讀法**（對 `flat_substitute` 之後的文字再跑一次 `flat_trigger`；兩種讀法 or 起來）：
     R47 logic 的實例是 `echo x \\${{ '' }}||cat`——原文 `||` 前面是 `}`、被剔除當「或」，字面常數代換成空字串之後反斜線與 `||` 相鄰，第二種讀法觸發（lint `--strict` rc=1，對照沒有反斜線的 rc=0）。
     神諭三個呼叫點傳進來的都是**代換之後**的 run（`substitute_runner_exprs`）：運算式全是字面常數時它等於第二種讀法的文字；非字面運算式在神諭是換成 payload、在 lint 的第二種讀法是刪掉，兩者不同
-    （例：`echo x \\${{ github.event.pull_request.title }}||cat` lint 觸發、神諭的 `in_grammar` 回 False）。兩個方向的差異都存在：原文才觸發、代換後不觸發的有 `fixtures/ci-log-filter-restrict-r42-declared-opsweep.yml`
+    （例：`echo x \\${{ github.event.pull_request.title }}||cat` lint 觸發、神諭的 `in_grammar` 回 False；#81 起 lint 對宣告的 step 也先擋非字面運算式，兩種都是 RULE，差異只剩觸發這一步）。兩個方向的差異都存在：原文才觸發、代換後不觸發的有 `fixtures/ci-log-filter-restrict-r42-declared-opsweep.yml`
     第三步（`a |${{ null }}| b` 代換成 `a || b`，神諭看不到、lint 判 RULE）；非字面運算式裡的 `|` 那一型沒有 fixture。這些是殘餘，不是已修（R48 更正：這個 docstring 前兩版都把方向寫錯）。"""
     declared = bool(yaml_declared) or bool(MARKER_RE.search(run))
     return not (declared and "|" not in _without_or_lists(run) and not _GH_TRIGGER_RE.search(run))
@@ -2516,7 +2516,7 @@ def check_file(f, text, bash, stub_bin):
             lint0 = judged[0][0][3]
             if lint0 == "pass":
                 # 語法壞掉、又沒有任何外流的那一組不參與排序：bash 一行都沒跑，它的「量不到」只是代換的假象（R42 自查：
-                # `good-r40-ghexpr-declared-step` 被雙引號與算術那幾組蓋成量不到）。語法壞掉但**有**外流的照算——bash 逐條命令讀、
+                # `good-r40-ghexpr-declared-step`〔#81 起只剩預設模式的 `good-r44-default-twin-declared-ghexpr`〕被雙引號與算術那幾組蓋成量不到）。語法壞掉但**有**外流的照算——bash 逐條命令讀、
                 # 語法錯誤之前的命令已經跑了，那些外流是真的。
                 ranked = [i for i, c in enumerate(cands) if syn[i] or c[3][0] or c[3][1] or c[5]["chan"]] or [0]
                 pick = ranked[select_most_severe([(judged[i][0][0], judged[i][0][1]) for i in ranked])]

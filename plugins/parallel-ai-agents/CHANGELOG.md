@@ -961,6 +961,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PYTHONUNBUFFERED: "1"`、`GITHUB_TOKEN`（改用 `GH_TOKEN`）、`NODE_ENV`、`LC_ALL`；只給一個命令用時，在群組裡寫 `env NAME=值 命令 …`。
   預設模式不變。
 
+- **`lint-ci-log-filter.sh --strict`：宣告了 `# LOG-FILTER:` 的 step 也擋 run 裡非字面的 `${{ … }}`（#81，R42 裁判報告的 R4′）**。
+  前一版信任宣告：寫著「prints no PR text」的 step 裡一句 `echo "${{ github.event.pull_request.title }}"` 會把 PR 標題直接印進 log，
+  而 lint 放行。現在兩種 step 用同一條規則：只收字面常數與 GitHub 產生的編號／SHA，其餘改經 step 的 `env:` 傳進來。
+  **代價**：`${{ matrix.os }}` 這類作者自己寫的值在宣告的 step 裡也要改經 `env:`。預設模式不變。
+
 - **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
   - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。
   - **測試**：`test_validate.py` 加兩條。第一條在 PATH 最前面放會隨語系換字的假 `bash` 與假 `python3`，五種語系設定（`LANG`、`LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 各自指到 zh_TW）算出的指紋逐字相同，記下的是沒有翻譯的那一行；先確認假工具真的會換字。第二條記下 `tool_versions()` 起的每一個帶 `--version` 的行程拿到的環境（以絕對路徑探測的換不成假的）：`LC_ALL=C`、沒有 `LANGUAGE`、其餘變數原樣。沒有這個改動時兩條都紅。
