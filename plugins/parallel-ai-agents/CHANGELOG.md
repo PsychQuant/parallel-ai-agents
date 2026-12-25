@@ -1027,6 +1027,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   前一版信任宣告：寫著「prints no PR text」的 step 裡一句 `echo "${{ github.event.pull_request.title }}"` 會把 PR 標題直接印進 log，
   而 lint 放行。現在兩種 step 用同一條規則：只收字面常數與 GitHub 產生的編號／SHA，其餘改經 step 的 `env:` 傳進來。
   **代價**：`${{ matrix.os }}` 這類作者自己寫的值在宣告的 step 裡也要改經 `env:`。預設模式不變。
+- **`test/lint-ci-log-filter.sh` 預設模式：跨行命令替換之後的雙引號字串看得到了**（#84）。`echo "$(`⏎`true`⏎`)" "$(echo … >&2)" 2>&1 | …`
+  前一版 rc=0，bash 實跑把 PR 文字印到 stderr。根因不在掃描器、在規則層的 `_word`：被切成 code 的字串只跳過開頭的 `"`，收尾的 `"` 被當成下一個字串的開頭，
+  引號奇偶錯一位。所以改的是奇偶，不是「跨行之後一律不解析」——後者碰不到同一個根因的下一行（`x="$(`⏎`true`⏎`)"`⏎`"set" -x`），又會誤擋沒有外流的第二個字串。
+  舊式算術 `$[ "1" + 1 ]` 留下的收尾引號、命令替換裡加了引號的 `"case"` 是同一種錯位，一併修正。命令替換的收尾找不準時（`echo esac` 這類參數、子殼層裡的 `case`）改為 fail-closed，
+  這是新增的誤擋方向，只限掃描器在同一行收不掉的命令替換（與結尾算錯的 `$[…]`）；`--strict` 不經過這段程式，判定不變。
+- **`test/lint-ci-log-filter.sh` 預設模式：`opaque_cmd` 認得 `${X:-shopt} -so xtrace` 與 `${X:-set} -e${Y:-x}`**（#79）。命令名不是字面時，前一版只認 `set` 的單字母選項與 `-o NAME`；
+  現在也認 `shopt` 的選項字母（`o p q s u`）、`o` 不在最後的 `-eox pipefail`，以及以字面 `-` 開頭、展開之前只有這些字母的選項詞。代價：`"$GIT" -C"$DIR"`、`"$CC" -o"$OUT"` 這類黏著寫的參數會被擋
+  （分開寫就放行，或整段包進 `{ …; } 2>&1 | python3 …neutralise.py`）。**仍不擋**：決定開不開 trace 的那個詞整個來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`）——它與 `"$CMD" "$ARG"`
+  形狀相同，一律擋會誤擋日常寫法；寫進規則層的已知不涵蓋第 4 條，以 `known-i79-opaque-whole-word-expansion` 與神諭的 `KNOWN_DISAGREE` 釘住。`--strict` 擋下全部這些形狀。
 
 - **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
   - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。
