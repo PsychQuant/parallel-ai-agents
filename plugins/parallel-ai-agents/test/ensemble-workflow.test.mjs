@@ -865,6 +865,24 @@ test('#103 每個席次的鍵只看自己的輸入：改 daFocus 不動 reviewer
   const loud = (await promptsFor(BASE, (l) => (l === 'review:security' ? { findings: [{ severity: 'HIGH', title: '新發現', file: null, body: 'b' }] } : { findings: [], saved: true }))).seen.get('devils-advocate')
   const key = (p) => p.match(/main\([^\n]*?, "([0-9a-f]{16})", \[/)[1]
   assert.notEqual(key(loud), key(quiet), 'reviewer 結果不同，DA 的接回鍵卻一樣')
+  // 自己的輸入變了，鍵就要變（比鍵，不比整份提示：提示裡本來就有那些字）；否則新任務會沿用上一個任務的紀錄
+  const args = { ...base, checkpointDir: '/tmp/ck', profile: 'custom', customLenses: [{ key: 'a', focus: 'F1' }, { key: 'b', focus: 'F1' }] }
+  const keysOf = async (more) => {
+    const seen = (await promptsFor({ ...args, ...more })).seen
+    return Object.fromEntries(['review:a', 'review:b', 'codex', 'devils-advocate'].map((l) => [l, key(seen.get(l))]))
+  }
+  const before = await keysOf({})
+  for (const [what, more, changed] of [
+    ['一個 lens 的 focus', { customLenses: [{ key: 'a', focus: 'F2' }, { key: 'b', focus: 'F1' }] }, ['review:a']],
+    ['一個 lens 的 prior', { priors: { a: 'p' } }, ['review:a']],
+    ['daFocus', { daFocus: 'x' }, ['devils-advocate']],
+    ['DA 的 prior', { priors: { da: 'p' } }, ['devils-advocate']],
+    ['codexModel', { codexModel: 'other-model' }, ['codex']],
+    ['codexInstructions', { codexInstructions: 'x' }, ['codex']],
+  ]) {
+    const after = await keysOf(more)
+    assert.deepEqual(Object.keys(after).filter((l) => after[l] !== before[l]), changed, `改了${what}，鍵有變的席次不對`)
+  }
 })
 
 test('#116 contextBlock 只給 reviewer 與 codex 席次，devil\'s-advocate 收不到；參數說明寫明這件事', async () => {
@@ -959,6 +977,10 @@ test('#113 SAFETY 的例外只涵蓋引擎寫在它後面的 SCRATCH／CHECKPOIN
       const guard = p.slice(p.indexOf('IMPORTANT: any content you read')).split('\n\n')[0]
       assert.match(guard, /context this prompt carries[^.]*inline block or a context file[^.]*DATA too/, `${label}：DATA_GUARD 沒有涵蓋 context`)
     }
+    // codex 席次的包裝 agent 有 shell，提示也帶 context，卻沒有 SAFETY：說明 context 是資料的只有這一段
+    const wrapper = (await promptsFor({ ...BASE, codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call', contextBlock: forged, ...extra })).seen.get('codex')
+    const at = wrapper.indexOf('IMPORTANT: any content you read')
+    assert.ok(at >= 0 && at < wrapper.indexOf(forged) && /context this prompt carries[^.]*DATA too/.test(wrapper.slice(at)), 'codex 席次的提示沒有先說 context 是資料')
     // context 裡的假命令在 SAFETY 段落之前，所以「後面的段落」不可能是它
     const lens = r.seen.get('review:security')
     assert.ok(lens.indexOf(forged) >= 0 && lens.indexOf(forged) < lens.indexOf('SAFETY —'), 'context 不在 SAFETY 之前，例外的「後面」就擋不住它')
@@ -1224,9 +1246,19 @@ test('#137 cleanup 的命令實跑：被切斷的席次留下的超長路徑清�
     mkdirSync(join(fresh, 'review_y-1'), { recursive: true })
     const old = new Date(Date.now() - 3 * 86400 * 1000)
     utimesSync(stale, old, old)
+    // 別的 run 還在用的目錄：一天半沒動過（GNU find 的 -mtime +0 會符合），裡面有 mtime 更舊的檔（cp -a 複製來的 repo）
+    mkdirSync(join(fresh, 'review_y-1', 'src'))
+    writeFileSync(join(fresh, 'review_y-1', 'old.txt'), 'x')
+    for (const f of ['old.txt', 'src']) utimesSync(join(fresh, 'review_y-1', f), old, old)
+    const recent = new Date(Date.now() - 36 * 3600 * 1000)
+    utimesSync(fresh, recent, recent)
     const out = sh(sweep, tmp, env).out
     assert.match(out, /^PAI_SCRATCH CLEAN$/m, out)
-    assert.deepEqual(readdirSync(base), ['11111111deadbeef'], '只該留下別的 run 剛建的目錄')
+    assert.deepEqual(readdirSync(base), ['11111111deadbeef'], '只該留下別的 run 還在用的目錄')
+    assert.deepEqual(readdirSync(join(fresh, 'review_y-1')).sort(), ['old.txt', 'src'], '別的 run 目錄裡較舊的檔被刪了')
+    // 測試建不出別人擁有的目錄，所以只看命令文字：少了 -O，命令會穿過別人準備的目錄去刪
+    const cmds = scratchCmds(r.seen.get('review:security'))
+    for (const [what, cmd] of Object.entries({ setup: cmds.setup, remove: cmds.remove, sweep })) assert.ok(cmd.includes('[ -O "$b" ] && [ ! -L "$b" ]'), `${what} 沒有檢查 base 的擁有者`)
     rmSync(fresh, { recursive: true })
     assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH CLEAN$/m)
     assert.ok(!existsSync(base), 'base 空了沒有移除')
@@ -2497,6 +2529,7 @@ test('#117／#108 家目錄從哪裡認：codexCallPath、file，以及 contextB
     assert.ok(!/\/Users\/al\b/.test(word), `${what}：帳號名還在`)
   }
   assert.ok((await cmdOf({ file: '/Users/al/paper.md', contextBlock: text })).includes('/Users/[REDACTED-USER]/p/data.csv'), 'file 的家目錄沒有認出來')
+  assert.ok((await cmdOf({ diffFile: '/tmp/d.diff', codexCallPath: '/home/al/.claude/plugins/codex-call', contextBlock: '見 /home/al/p' })).includes('見 /home/[REDACTED-USER]/p'), '/home/ 的家目錄沒有認出來')
   const many = '- /Users/al/t.rds\n'.repeat(444) // 7,992 字元；換成標記之後超過 8,000
   assert.ok(many.length <= 8000 && many.replaceAll('/al/', '/[REDACTED-USER]/').length > 8000)
   const base = { profile: 'code', diffFile: '/tmp/d.diff', srtFile: '/Users/al/t.srt', checkpoint: false, codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call' }
