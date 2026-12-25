@@ -792,7 +792,7 @@ def untracked_names_line(rels, more_placeholder=None, unlisted=None):
         tail = ' (+%d more; manifest truncated — %d of the untracked entries are not listed)' % (more, unlisted)
     else:
         tail = ' (+%d more; all are in the manifest)' % more
-    return '# untracked, NOT sent (Claude reviewers may see them; you do not): %s%s' % (', '.join(shown), tail)
+    return '# untracked, NOT sent (you do not see their content): %s%s' % (', '.join(shown), tail)
 
 
 def file_head(token, rel_show, size, take):

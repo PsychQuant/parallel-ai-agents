@@ -115,3 +115,13 @@ make_caller_repo() {
   [[ "$output" == *"無變更，跳過"* ]]
   diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
 }
+
+@test "每一支會跑 git init 的 bats 檔，setup() 都先拿掉 GIT_*（#121）" {
+  local f bad=""
+  for f in "${BATS_TEST_DIRNAME}"/*.bats; do
+    grep -q 'git init' "$f" || continue
+    # setup() 裡、第一個 git 命令之前
+    awk '/^setup\(\) *\{/ {s=1} s && /git rev-parse --local-env-vars/ {ok=1; exit} s && /^\}/ {exit} END {exit !ok}' "$f" || bad="$bad ${f##*/}"
+  done
+  [ -z "$bad" ] || { echo "缺少 git rev-parse --local-env-vars 的 unset：$bad"; false; }
+}

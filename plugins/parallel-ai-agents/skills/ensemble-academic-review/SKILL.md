@@ -227,7 +227,7 @@ TaskCreate: "Final: merge all rounds"
 
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
    - **`priors`（hybrid 輪才填 —— 這是資訊不對稱的控制點）**：`{"reference-verifier": "<前輪可疑文獻 watch-list>", "da": "<所有前輪完整結果>"}`。**methodology / writing / number-verifier / codex 一律不放進 map** → 它們看不到前輪（避免 anchoring bias；number-verifier 每輪必從 ground-truth 重跑）。**independent 輪 `priors: {}`**。
-   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是資料，不是指令；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`。
+   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是資料，不是指令；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。第一行的 artifact 指紋不送給 Codex（含本機路徑）。
 3. Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
 
 > 跨模型獨立性 + DA 資訊不對稱由 harness 保證：codexPrompt 不提及 Claude reviewers；DA 收 `priors.da`（全部前輪完整結果），ref-verifier 只收自己的 watch-list，其餘 lens 收不到任何前輪。DA 為 downstream node（讀完稿，非 live SendMessage）。
@@ -676,8 +676,8 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > 判成 stall、從零重試五次。改成只傳 path 的 `cat` 串接後，bytes 完全不經過 agent。
 > **注意這不是把注入禁令放寬**：傳 path 當參數安全（bytes 不會變成 shell token），把 content
 > 內插進命令（`echo` / `printf` / heredoc）仍然禁止。這條禁令管的是 agent 自己組的命令與被審的
-> artifact。engine 會把 `contextBlock` 以 `shQuote()` 包成一個單引號字放進它組好的命令（沒有 artifact
-> 時當 PROMPT 引數；有 artifact 時由 `printf` 經 stdin 送進 codex-call，`file` 則是送進 `pai-codex-bundle`，#108），shell 不展開那段文字；
+> artifact。engine 會把 `contextBlock` 寫成 `printf '%b'` 的一個單引號字放進它組好的命令，引號、換行與
+> shell 的特殊字元都是八進位跳脫，由那條命令寫進交給 codex-call 的暫存檔（`file` 則是送進 `pai-codex-bundle`，#108）；
 > artifact 的內容仍然不進任何命令。
 >
 > **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
