@@ -59,7 +59,7 @@ REQUIRED = {
 # 請求欄位的型別裡，內部不展開的：容器與任意 JSON、只有值的型別，以及 `input` 的項目。其他型別要嘛定義在同一個檔裡，
 # 要嘛就是看不到它的內部欄位，見 compare()。
 OPAQUE_TYPES = set("""Option Vec String HashMap Arc Value RawValue
-    ReasoningEffortConfig ReasoningSummaryConfig ResponseItem""".split())
+    ReasoningEffortConfig ReasoningSummaryConfig PromptCacheTtl RequestCountry ResponseItem""".split())
 
 # codex-plugin-cc 裡參數是變數、所以看不到欄位的方法。只列整個方法都在本機、不送後端的；其他方法這樣寫就停下。
 APP_SERVER_OPAQUE = {"externalAgentConfig/import"}
@@ -252,35 +252,58 @@ def rust_pattern(src, a, b):
 
 
 KIND = r"\bkind\b(?:\(\))?(?:\s*\.\s*as_str\(\))?"
+SUBJECT = r"[&*]*(?:\w+(?:\(\))?\s*\.\s*)*" + KIND      # `kind`、`event.kind()`、`self.kind.as_str()`……
+KIND_PARAM = r"\s*kind\s*:\s*&\s*(?:'\w+\s+)?str\s*"
+
+# `kind` 出現在這些地方不是在挑事件：欄位的宣告、取值的方法、換到同一個名字的變數（之後照樣看得到）、交給遙測
+NOT_PICKING = re.compile("|".join((
+    r"\bkind\s*:\s*String\b",
+    r"\bfn kind\(&self\)\s*->\s*&str\s*\{\s*&self\.kind\s*\}",
+    r"\blet kind\s*=\s*(?:%s|[\w.()\s]*\.map\(\w+::kind\))\s*;" % SUBJECT,
+    r"\.\s*on_ws_text_event\s*\([^(){};]*\)",
+)))
 
 
 def rust_events(src):
-    """這個檔有處理的事件：拿 `kind` 來 match、matches! 或比較的每一處。只寫一行 log 的 match 分支不算處理。"""
+    """這個檔有處理的事件：拿 `kind` 來 match、matches! 或比較的每一處。只寫一行 log 的 match 分支不算處理。
+    `kind` 的每一次出現都要是認得的用法；有一處不是就停下，因為那裡可能用別的寫法挑事件。"""
     tests = re.search(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{", src.mask)
     stop = tests.start() if tests else len(src.mask)
-    found, logs = [], []
-    for m in re.compile(r"\bmatch\s+[^{};]*\bkind\b[^{};]*(?=\{)").finditer(src.mask, 0, stop):
+
+    def each(pattern):
+        return re.compile(pattern).finditer(src.mask, 0, stop)
+
+    found, known = [], [m.span() for m in NOT_PICKING.finditer(src.mask, 0, stop)]
+    known += [src.inside(m.end(), "(") for m in each(r"\b(?:trace|debug|info|warn|error)!\s*(?=\()")]
+    for m in each(r"\bmatch\s+%s\s*(?=\{)" % SUBJECT):
+        known.append(m.span())
         for pattern, body in rust_arms(src, *src.inside(m.end(), "{")):
             if ONLY_LOGS.fullmatch(src.mask, *body):
-                logs.append((pattern[0], body[1]))
+                known.append((pattern[0], body[1]))
             else:
                 found += rust_pattern(src, *pattern)
-    for m in re.compile(r"\bmatches!\s*(?=\()").finditer(src.mask, 0, stop):
-        a, b = src.inside(m.end(), "(")
-        subject, *patterns = src.split(a, b)
-        if re.search(r"\bkind\b", src.mask[slice(*subject)]):
-            for pattern in patterns:
-                found += rust_pattern(src, *pattern)
-    for m in re.compile(KIND + r"\s*[!=]=\s*[&*]*(Some\s*\(\s*)?([\w:.]+|%s)" % LITERAL).finditer(src.mask, 0, stop):
-        found.append(src.named(*m.span(2), "事件名稱"))
-    for m in re.compile(r"(%s|\b[\w:]+)\s*[!=]=\s*[&*]*(?:\w+(?:\(\))?\.)*kind\b" % LITERAL).finditer(src.mask, 0, stop):
+    for m in each(r"\bmatches!\s*\(\s*%s\s*(?=,)" % SUBJECT):
+        known.append(m.span())
+        _, *patterns = src.split(*src.inside(m.start(), "("))
+        for pattern in patterns:
+            found += rust_pattern(src, *pattern)
+    for m in each(KIND + r"\s*[!=]=\s*[&*]*(?:Some\s*\(\s*)?([\w:.]+|%s)" % LITERAL):
+        known.append(m.span())
         found.append(src.named(*m.span(1), "事件名稱"))
-    # 其他用 `kind` 挑事件的寫法看不懂：呼叫它的方法（starts_with）、拿它查表、換一個變數名再比。只寫 log 的那幾支除外
-    for m in re.compile("|".join((KIND + r"\s*\.\s*(?!as_str\b)\w+",
-                                  r"\.\s*(?:get|contains\w*)\(\s*&?(?:\w+\.)*" + KIND,
-                                  r"\blet\s+(?:mut\s+)?(?!kind\b)\w+[^=;{}]*=[^=;{}]*" + KIND + r"\s*;",
-                                  ))).finditer(src.mask, 0, stop):
-        if not any(a <= m.start() < b for a, b in logs):
+    for m in each(r"(%s|\b[\w:]+)\s*[!=]=\s*%s" % (LITERAL, SUBJECT)):
+        known.append(m.span())
+        found.append(src.named(*m.span(1), "事件名稱"))
+    # 交給這個檔裡的函式，而且接它的參數也叫 kind：那個函式裡的用法照樣看得到
+    for fn in each(r"\bfn\s+(\w+)\s*(?:<[^()]*>)?\s*(?=\()"):
+        params = [src.mask[slice(*p)] for p in src.split(*src.inside(fn.end(), "("), angle=True)]
+        at = [i for i, p in enumerate(params) if re.fullmatch(KIND_PARAM, p)]
+        if at:
+            known.append(src.inside(fn.end(), "("))
+            for call in each(r"(?<!fn )\b%s\s*(?=\()" % fn.group(1)):
+                args = list(src.split(*src.inside(call.end(), "(")))
+                known += [args[i] for i in at if i < len(args) and re.fullmatch(r"\s*%s\s*" % SUBJECT, src.mask[slice(*args[i])])]
+    for m in each(r"\bkind\b"):
+        if not any(a <= m.start() < b for a, b in known):
             src.fail(f"第 {src.line(m.start())} 行：看不懂這裡怎麼用事件的 `kind`")
     out = {}
     for name, line in found:
@@ -601,7 +624,7 @@ feature
 
 每一項二選一：
 
-- 適用時，在 `bin/codex-call` 補上（送出這個欄位、或處理這個事件），附測試與 CHANGELOG；
+- 適用時，在 `bin/codex-call` 補上（送出這個欄位、或處理這個事件），附測試與 CHANGELOG。官方位置註明型別在別的檔裡的，補上之後這個檢查會停下，要一併處理：型別只有值就加進 `test/codex-protocol-conformance.py` 的 `OPAQUE_TYPES`；
 - 不適用時，在 `{ACCEPTED_NAME}` 加一筆 `"<差異>": "<理由>"`。官方 `codex-plugin-cc` 的新名稱（`app-server:` 開頭）若有對應，改 `test/codex-protocol-conformance.py` 的 `APP_SERVER`。
 
 完成的判準：在 `plugins/parallel-ai-agents` 執行 `python3 test/codex-protocol-conformance.py check --codex-ref {args.codex_ref} --plugin-ref {args.plugin_ref}`，輸出的表裡沒有上面各項（沒有別的差異時結束碼是 0）。`codex-call` 只能在 macOS 上執行，它的測試在別的系統上會全部略過，不算測過。
@@ -632,7 +655,7 @@ def latest(repo, prefix):
 # ── 開 issue ──────────────────────────────────────────────────────────────────
 
 def gh(*args):
-    return subprocess.run(["gh", "issue", *args], stdout=subprocess.PIPE, text=True, timeout=120, check=True).stdout
+    return subprocess.run(["gh", *args], stdout=subprocess.PIPE, text=True, timeout=120, check=True).stdout
 
 
 ROW = re.compile(r"^\| `([^`]+)` \|.*\n?", re.M)   # 報告的表裡的一列
@@ -643,9 +666,14 @@ def open_issue(path):
     if not title.startswith(f"# {TITLE}") or not ROW.search(body):
         raise Broken(f"{path} 不是有差異的報告")
     # 只認這個 workflow 自己（github-actions）開的 issue 的內文，不看留言：任何人都能在公開 repo 貼上同樣的表。
-    issues = json.loads(gh("list", "--state", "open", "--app", "github-actions", "--limit", "200",
+    issues = json.loads(gh("issue", "list", "--state", "open", "--app", "github-actions", "--limit", "200",
                            "--json", "number,title,body"))
-    listed = {key: i["number"] for i in issues if i["title"].startswith(TITLE) for key in ROW.findall(i["body"])}
+    reports = [i for i in issues if i["title"].startswith(TITLE)]
+    for i in reports:   # 上一次開完卻沒鎖成的，這次補鎖。那一張不自動跑：沒鎖的期間誰都能留言
+        if json.loads(gh("api", f"repos/{{owner}}/{{repo}}/issues/{i['number']}", "--jq", ".locked")) is False:
+            gh("issue", "lock", str(i["number"]))
+            print(f"#{i['number']} 之前沒有鎖定，已補鎖。要跑 /idd-all 的話，先看過留言再手動執行", file=sys.stderr)
+    listed = {key: i["number"] for i in reports for key in ROW.findall(i["body"])}
     seen = sorted({listed[key] for key in ROW.findall(body) if key in listed})
     where = "、".join(f"#{n}" for n in seen)
     body = ROW.sub(lambda m: "" if m.group(1) in listed else m.group(0), body)
@@ -654,15 +682,15 @@ def open_issue(path):
         return
     if seen:
         body = body.replace("\n## Type\n", f"\n這次比對的其他差異已經列在 {where}，不在這一張。\n\n## Type\n", 1)
-    url = gh("create", "--title", title[2:], "--body", body).strip()
+    url = gh("issue", "create", "--title", title[2:], "--body", body).strip()
     number = re.fullmatch(r"https://\S+/issues/(\d+)", url)
     if not number:
         raise Broken(f"gh 沒有回傳 issue 的網址：{url!r}")
     # 接下來可能有一個帶寫入權限的 session 讀這張 issue 的全部留言。鎖定之後只有能寫這個 repo 的人可以留言；
     # 鎖定之前就有的留言是別人的文字，那就不印號碼，不自動跑。
     number = number.group(1)
-    gh("lock", number)
-    if json.loads(gh("view", number, "--json", "comments"))["comments"]:
+    gh("issue", "lock", number)
+    if json.loads(gh("issue", "view", number, "--json", "comments"))["comments"]:
         print(f"#{number} 在鎖定之前就有留言，不自動跑 /idd-all：先看過留言再手動執行", file=sys.stderr)
         return
     print(f"issue={number}")
