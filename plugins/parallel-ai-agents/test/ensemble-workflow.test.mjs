@@ -2430,7 +2430,7 @@ test('#108 有 artifact 也有 contextBlock：codex-call 的 --prompt-file 是�
     assert.ok(!existsSync(tmp), `${shell}: 暫存的 prompt 檔沒有刪掉`)
     assert.match(readFileSync(join(dir, 'mode'), 'utf8'), /^-rw-------/, `${shell}: 暫存檔不是 600`)
     assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').split('\n'),
-      ['--detach', '--model', "m'1", '--effort', 'xhigh', '--service-tier', 'fast', '--max-time', '45', '--instructions', '你是嚴謹的程式碼審閱者，用繁體中文輸出，逐點列出問題並標注嚴重性。', '--prompt-file', tmp, ''],
+      ['--detach', '--model', "m'1", '--effort', 'test-effort', '--service-tier', 'fast', '--max-time', '45', '--instructions', '你是嚴謹的程式碼審閱者，用繁體中文輸出，逐點列出問題並標注嚴重性。', '--prompt-file', tmp, ''],
       `${shell}: codex-call 的 argv 不對`)
     const got = readFileSync(join(dir, 'seen'))
     const head = got.subarray(0, got.length - bytes.length).toString('utf8')
