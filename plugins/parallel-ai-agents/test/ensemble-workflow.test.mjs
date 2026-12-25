@@ -744,7 +744,24 @@ test('#116 contextBlock 只給 reviewer 與 codex 席次，devil\'s-advocate 收
   assert.ok(m.seen.get('review:fidelity').includes(srt), 'fidelity 沒有收到逐字稿路徑')
   assert.ok(m.seen.get('devils-advocate').includes('/tmp/m-116.md'), "devil's-advocate 沒有收到 file 路徑")
   assert.ok(!m.seen.get('devils-advocate').includes(srt), "devil's-advocate 收到了逐字稿路徑：參數說明要跟著改")
-  assert.match(header, /not srtFile, not contextBlock/, '參數說明沒有寫 devil\'s-advocate 拿不到 srtFile')
+  assert.match(header, /not srtFile, not contextBlock, not contextFile/, '參數說明沒有寫 devil\'s-advocate 拿不到 srtFile 與 contextFile')
+})
+
+test('#116 checkpoint 開啟時 devil\'s-advocate 的 checkpoint 命令含 contextFile 的路徑：提示交代那只用來雜湊、不在 artifact 清單裡的不要打開', async () => {
+  const cf = '/tmp/ctx-116.txt'
+  const note = /paths in that command are only hashed[^.]*\. If one of them is not in the artifact list above, do not open it/
+  const on = await promptsFor({ ...BASE, contextFile: cf })
+  const da = on.seen.get('devils-advocate')
+  assert.ok(readerOf(da).includes(JSON.stringify(cf)), '前提不成立：DA 的命令裡沒有 contextFile 路徑')
+  assert.match(da, note, "devil's-advocate 看得到 contextFile 的路徑，卻沒有一句話說不要打開")
+  assert.ok(da.search(note) > da.indexOf(readerOf(da)), '說明不在命令之後')
+  assert.ok(!da.replace(readerOf(da), '').includes(cf), '命令以外的地方也出現了路徑')
+  // reviewer 本來就要讀那個檔，不能收到「不要打開」
+  assert.ok(!note.test(on.seen.get('review:security')), 'reviewer 也收到不要打開')
+  // 沒有 contextFile，或 checkpoint 關閉（命令不存在、路徑也不出現）時不需要這句
+  assert.ok(!note.test((await promptsFor(BASE)).seen.get('devils-advocate')))
+  const off = (await promptsFor({ ...BASE, contextFile: cf, checkpoint: false })).seen.get('devils-advocate')
+  assert.ok(!note.test(off) && !off.includes(cf))
 })
 
 test('#103 不合法的 checkpointDir／checkpointRun 在派發前 throw', async () => {
@@ -1950,7 +1967,7 @@ test('#103 r8：目錄 artifact 超過上限時讀檔器回 DISABLED、不建檔
 
 // ── #117 contextFile：比照 diffFile，把 context 的路徑交給各席次自己讀 ──────────────
 
-test('#117 contextFile：reviewer 與 codex 席次收到路徑與讀檔指示（DATA），不內嵌；DA 收不到', async () => {
+test('#117 contextFile：reviewer 與 codex 席次收到路徑與讀檔指示（DATA），不內嵌；DA 收不到讀檔指示（路徑只在它的 checkpoint 命令裡，見 #116）', async () => {
   const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', contextFile: '/tmp/ctx-117.txt' })
   for (const [label, p] of r.seen) {
     if (!(label.startsWith('review:') || label === 'codex')) continue
@@ -1982,7 +1999,7 @@ test('#117 沒有 artifact、contextBlock 與 contextFile 同時給 → codex-ca
   assert.match(header, /codex-call\s+\*\s+then gets only --prompt-file <contextFile>/, '檔頭沒有寫明這種情形')
 })
 
-test('#117 contextBlock 與 contextFile 同時給 → 兩者都交付（區塊在前），DA 兩者都收不到', async () => {
+test('#117 contextBlock 與 contextFile 同時給 → 兩者都交付（區塊在前），DA 收不到區塊內容與讀檔指示', async () => {
   const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', contextBlock: 'artifact sha256: abc', contextFile: '/tmp/c.txt' })
   for (const label of ['review:architecture', 'codex']) {
     const p = r.seen.get(label)
