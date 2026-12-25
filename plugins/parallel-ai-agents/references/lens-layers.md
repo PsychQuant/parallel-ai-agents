@@ -169,7 +169,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 
 - **只提示。** collector 不刪、不改任何檔案，`lenses` 也照舊原樣輸出。
 - **「內容相同」比 `key`、`override` 以外的每一個欄位**，也就是 `focus` 與 `needsSrt`。`needsSrt` 不同就是不同：
-  它決定 reviewer 拿不拿得到逐字稿。`override` 不算，它決定要不要取代，不決定 reviewer 收到什麼。
+  它只決定 prompt 要不要叫 reviewer 逐段對照逐字稿，不決定讀不讀得到（`minutes`／`lecture` 的每一條 lens 都看得到
+  逐字稿的路徑，在 `contextBlock` 的第一行）。`override` 不算，它決定要不要取代，不決定 reviewer 收到什麼。
   比的是 CSV 解析後的值，所以引號寫法、欄位順序、BOM、換行符號（CRLF／LF）、整段文字頭尾的空白與換行都不算差異；
   其餘逐字比，差一個標點、全形半形或中間某一行的行尾空白就是不同。
 - **比的對象是實際在跑的那一條**：同一個 key 在內建與 pack 都有時，pack 標了 `override` 就和 pack 的比，沒標就和內建的比。

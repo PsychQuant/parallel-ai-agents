@@ -35,7 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sentinel：lens 就是給 reviewer 的指令，包成資料會讓 reviewer 收到互相矛盾的要求。engine 的 prompt 沒有改動。
   `plugins/pai-lenses/README.md` 寫明決定、理由、審 lens PR 的人要逐字讀哪些欄位，以及擋不住什麼（審查漏看、
   沒有經過本 repo PR 的 lens、守規矩但沒用的 lens）；`references/lens-layers.md` 與 `ensemble-minutes-review` 原本寫
-  「追蹤於 #36」的地方改成這個決定。新增兩條 node 測試：lens 文字逐字在第一行、沒有 sentinel；三份文件不再說待決。
+  「追蹤於 #36」的地方改成這個決定。兩份文件也寫明 `needsSrt` 只決定 prompt 要不要叫 reviewer 逐段對照逐字稿，不是能不能
+  讀到的界線：`minutes`／`lecture` 的每一條 lens 都看得到逐字稿的路徑。新增三條 node 測試：lens 文字逐字在第一行、沒有
+  sentinel；三份文件不再說待決；沒標 `needsSrt` 的 lens 也收到逐字稿路徑，文件照實寫。
 - **CI 的 `actions/checkout` 釘到完整 commit SHA**（`# v4.4.0` 註解保留版號），並在三個 job 都設
   `persist-credentials: false`（#58）。tag 可被重新指向而安靜換掉 checkout 的程式碼；預設留在
   `.git/config` 的 `GITHUB_TOKEN` 會被之後每個跑 PR 程式碼的 step 讀到。三個 job checkout 之後都沒有

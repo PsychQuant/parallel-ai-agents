@@ -3110,6 +3110,33 @@ test('#36 文件：講 lens 信任模型的三處都寫出決定，不再說待�
   }
 })
 
+test('#36 needsSrt 不是「拿不拿得到逐字稿」的界線：minutes／lecture 沒標的 lens 也看得到路徑，文件照實寫', async () => {
+  // contextBlock 第一行照兩支 SKILL.md 的派發規則：給指紋工具的參數含逐字稿
+  for (const profile of ['minutes', 'lecture']) {
+    const { seen, impl } = captureLenses()
+    await runEnsemble(
+      { profile, file: '/w/doc.md', srtFile: '/w/rec.srt', codexEnabled: false,
+        contextBlock: 'artifact sha256: abc inputs: /w/doc.md /w/rec.srt\n審閱重點',
+        customLenses: [{ key: 'plain', focus: 'PLAIN' }, { key: 'marked', focus: 'MARKED', needsSrt: true }] },
+      impl
+    )
+    const prompt = (key) => seen.find((s) => s.key === key).prompt
+    for (const { key } of seen) assert.ok(prompt(key).includes('/w/rec.srt'), `${profile}/${key} 看不到逐字稿路徑`)
+    assert.ok(!prompt('plain').includes('逐字稿路徑：') && prompt('marked').includes('逐字稿路徑：`/w/rec.srt`'), profile)
+    const skill = readFileSync(join(__dirname, '..', 'skills', `ensemble-${profile}-review`, 'SKILL.md'), 'utf8')
+    assert.match(skill, /pai-artifact-fingerprint" "\$FILE" [^`]*\$SRT_FILE/, `${profile} 的 SKILL.md 不再把逐字稿寫進那一行`)
+  }
+  // 審 lens PR 的人照這兩份文件判斷；寫成「標了才拿得到」會讓他放過沒標的 lens
+  const docs = [[join(__dirname, '..', 'references', 'lens-layers.md'), /只決定 prompt 要不要叫 reviewer 逐段對照逐字稿/]]
+  const pack = join(__dirname, '..', '..', 'pai-lenses')
+  if (existsSync(pack)) docs.push([join(pack, 'README.md'), /\| `needsSrt` \|[^\n]*標不標都看得到逐字稿的路徑/])
+  for (const [f, says] of docs) {
+    const md = readFileSync(f, 'utf8')
+    assert.match(md, says, f)
+    assert.ok(!/標了的 lens 會拿到逐字稿|拿不拿得到逐字稿/.test(md), `${f} 還把 needsSrt 說成取用的界線`)
+  }
+})
+
 // ── #41：個人 lens 撞名的提示 ──
 // collector 為了提示自己疊了一遍三層；疊加的真源是 harness。逐一放一條個人 lens，兩邊的結論要一致。
 test('#41 collector 的撞名提示與 harness 實際的疊加結果一致', async () => {
