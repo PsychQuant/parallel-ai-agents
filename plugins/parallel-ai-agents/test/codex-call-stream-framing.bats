@@ -119,7 +119,7 @@ PY
 }
 mark() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$1" "$2"; }
 
-stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 
 @test "framing: a cut inside a CJK character keeps the whole text" {
   m=$(capture "$T/c.sse" plain)
@@ -290,7 +290,7 @@ stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
 }
 
 @test "--_selftest-end: requires --_selftest-stream" {
-  run "$BIN" --output "$T/out.md" --_selftest-end timeout -- hi
+  run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-end timeout -- hi
   [ "$status" -ne 0 ]
   [[ "$output" == *"--_selftest-end requires --_selftest-stream"* ]]
 }
@@ -305,7 +305,7 @@ stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
 }
 
 @test "--_selftest-cuts: requires --_selftest-stream" {
-  run "$BIN" --output "$T/out.md" --_selftest-cuts 3 -- hi
+  run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-cuts 3 -- hi
   [ "$status" -ne 0 ]
   [[ "$output" == *"--_selftest-cuts requires --_selftest-stream"* ]]
 }

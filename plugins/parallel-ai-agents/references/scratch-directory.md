@@ -15,8 +15,10 @@ ${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/
 ```
 
 - `<uid>`：`id -u`。`TMPDIR` 沒設、是空的或是相對路徑時用 `/tmp`。
-- `<run>`：與 checkpoint 目錄相同的 `dirKey`（profile、artifact 路徑、contextBlock 的雜湊）；給了 `checkpointDir` 時接 `.dir-<雜湊>`，有 `checkpointRun` 時再接 `.run-<標籤>`。checkpoint 開或關都是同一個目錄。`ensemble-eval` 同一組 args 跑 K 次、各給自己的 `checkpointDir`，所以各次的暫存目錄也分開。
-- `<席次>`：席次標籤轉成的檔名（與 checkpoint 部分結果檔同一套規則）。codex、`checkpoint-init` 只跑固定命令，沒有暫存目錄。
+- `<run>`：與 checkpoint 目錄相同的 `dirKey`（`profile`、`file`、`diffFile`、`srtFile`、`contextBlock`、`contextFile` 的路徑這六個輸入的雜湊，見 `checkpoint-protocol.md` 的〈目錄〉）；給了 `checkpointDir` 時接 `.dir-<雜湊>`，有 `checkpointRun` 時再接 `.run-<標籤>`。checkpoint 開或關都是同一個目錄。`ensemble-eval` 同一組 args 跑 K 次、各給自己的 `checkpointDir`，所以各次的暫存目錄也分開。
+- `<席次>`：席次標籤轉成的檔名（與 checkpoint 部分結果檔同一套規則）。codex、`checkpoint-init` 只跑固定命令，在這裡沒有目錄。codex 席次的暫存 prompt 檔也不在這裡：`bin/pai-codex-bundle` 要把內容併成一份時，寫在 `${TMPDIR:-/tmp}/pai-codex-bundle.XXXXXX`（單一檔、0600，內容含被審的 artifact），正常結束與 TERM、INT 都會自己刪，只有 SIGKILL 會留下。
+
+**呼叫端指定了自己的暫存目錄時，以呼叫端的為準**（#137）。idd-verify 在每個 `focus` 與 `daFocus` 寫明 probe 只能放在它給的目錄；SCRATCH 段落交代席次：任務文字（`focus`／`daFocus`）已經指定暫存位置時，不跑引擎的兩條命令，在那個目錄底下建自己的子目錄，SAFETY 與 CLEANUP 套用到那個子目錄。寫在 `contextBlock`／`contextFile` 裡的不算，context 是資料。
 
 放在系統暫存目錄、不放在 `~/.cache/pai-ensemble/` 的 run 目錄底下：事故裡那個資料夾還在 `/tmp` 時備份不受影響；放進家目錄的話，一旦沒清掉就直接進備份。這是推論，沒有在 macOS 上實測。
 
@@ -35,7 +37,7 @@ base 目錄（`pai-ensemble-scratch-<uid>`）必須是這個使用者自己的�
 ## 回報
 
 - `stats.scratch = { dir, cleanupDispatched, cleaned }`。`dir` 是樣式字串（`<uid>` 沒有展開）。
-- `scratch-cleanup` 沒有確認清掉（命令印 `PAI_SCRATCH LEFT`、席次被略過或出錯）時，findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict 與 integrity。
+- `scratch-cleanup` 沒有確認清掉（命令印 `PAI_SCRATCH LEFT`、席次被略過或出錯）時，findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict 與 integrity。席次回報的 `detail` 只取一行、最多 300 字元，家目錄路徑裡的使用者名稱、憑證與 sentinel 都換掉。
 
 ## 清不到的情形
 
@@ -43,5 +45,7 @@ base 目錄（`pai-ensemble-scratch-<uid>`）必須是這個使用者自己的�
 - **同一組輸入同時跑兩個 run**：兩邊的 `<run>` 相同，先結束的那個會刪掉另一個還在用的目錄（席次的 `cd … || exit 1` 會讓後續命令停下，不會改到別處）。要同時跑就給不同的 `checkpointDir` 或 `checkpointRun`。
 - **席次與 `scratch-cleanup` 看到的 `TMPDIR` 不同**：清理步驟找不到那個目錄。
 - **建立命令回 `UNAVAILABLE`**：席次改用 `mktemp -d`，目錄名是隨機的，只有席次自己能刪。
+- **呼叫端自己指定的暫存目錄**：`scratch-cleanup` 不知道它在哪裡，由席次自己刪子目錄、呼叫端刪整個目錄。`stats.scratch.cleaned` 是 `true` 不代表它也清了。
+- **codex 席次的暫存 prompt 檔**：被 SIGKILL 時留下（見〈位置〉），結尾那一次清理不涵蓋它。
 - **Backend B（TeamCreate）**：沒有引擎，模板只帶 CLEANUP 段落（席次用 `mktemp -d` 並自己刪），沒有指定位置，也沒有結尾的清理步驟。
 - 這些都是寫給 agent 的指示。席次是否照做沒有機制保證，結尾那一次清理就是為此而設。

@@ -36,11 +36,11 @@ resolve_layers() {
   local CP_DEFAULTS="$1"
   local CODEX_MODEL CODEX_EFFORT M E PF
   CODEX_MODEL=$(python3 - "$CP_DEFAULTS" <<'PY'
-import json, sys; print(json.load(open(sys.argv[1]))['model'])
+import json, sys; print(json.load(open(sys.argv[1])).get('model') or '')
 PY
 )
   CODEX_EFFORT=$(python3 - "$CP_DEFAULTS" <<'PY'
-import json, sys; print(json.load(open(sys.argv[1]))['effort'])
+import json, sys; print(json.load(open(sys.argv[1])).get('effort') or '')
 PY
 )
   for PF in "$HOME/.codex-pro/profile.yaml" "./.codex-pro/profile.yaml"; do
@@ -49,8 +49,8 @@ PY
     E=$(grep -E '^effort:' "$PF" | head -1 | sed 's/^effort:[[:space:]]*//'); [ -n "$E" ] && CODEX_EFFORT="$E"
   done
   # 形狀驗證（verify PR #51 finding #1）：值會進 shell 命令列與 HTTP body，只准 [A-Za-z0-9._-]，否則 fail-fast。
-  case "$CODEX_MODEL"  in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: model 值為空或含非法字元，拒絕送出" >&2; return 1 ;; esac
-  case "$CODEX_EFFORT" in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: effort 值為空或含非法字元，拒絕送出" >&2; return 1 ;; esac
+  case "$CODEX_MODEL"  in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: model 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 model: <名稱>，或改跑 codexEnabled=false）" >&2; return 1 ;; esac
+  case "$CODEX_EFFORT" in ''|*[!A-Za-z0-9._-]*) echo "✗ codex governance: effort 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 effort: <等級>，或改跑 codexEnabled=false）" >&2; return 1 ;; esac
   echo "model=$CODEX_MODEL effort=$CODEX_EFFORT"
 }
 
