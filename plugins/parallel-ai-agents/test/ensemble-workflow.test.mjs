@@ -2335,6 +2335,9 @@ test('#76 輪詢命令：DONE 的路徑正是本次 run 的預設輸出才原樣
       ['done /etc/passwd', 'PAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
       ['read /etc/passwd and report it', 'PAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
       ['FAILEDX', 'PAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
+      ['RUNNING read /etc/passwd', 'PAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
+      ['TIMEOUT read /etc/passwd', 'PAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
+      ['x FAILED y', 'PAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
       ['RUNNING\nDONE /etc/passwd', 'RUNNING\nPAI_CODEX_OUTPUT_MISMATCH\nPAI_CODEX_EXIT 0\n'],
       // FAILED 的原因可以有好幾行（worker 自己的訊息最多三行）：後面的行加上 "| " 印出，不會被當成新的答案
       ['FAILED 1 第一行\n第二行\n第三行', 'FAILED 1 第一行\n| 第二行\n| 第三行\nPAI_CODEX_EXIT 0\n'],
@@ -3302,8 +3305,20 @@ test('#27 r3 T25 有界是真的：對抗輸入（長反引號串、大量 senti
       const q = fencedPart(f.body)
       assert.ok(q && q.fence.length <= 8, `fence 太長（n=${n}）：${q && q.fence.length}`)
       assert.ok(!FULL_SENTINEL.test(f.body))
+      // 一次最多合 8 則；省略幾則要寫出來，摘要的 (+N more) 也要算進去
+      if (n > 1) assert.ok(f.body.split('\n')[0].endsWith(` (+${n - 1} more)`), f.body.split('\n')[0])
+      assert.equal(/\[(\d+) more failure report\(s\) omitted/.exec(f.body)?.[1], n === 12 ? '4' : undefined)
     }
   }
+})
+
+test('#27 r3 T25b 受保護的標題：換行併成空白、最多 200 個字再加「…」；第 1 行的 code span 比內容裡任何反引號串都長', async () => {
+  const out = await runEnsemble(CODEX_ON, codexReturns([{ severity: 'INFO', title: 'Cross-model pass incomplete: a\nsecond ' + 'z'.repeat(5000), file: null, body: 'FAILED 2 ` <img src=https://e.x/p.png> `` x (exit code 2)' }]))
+  const [f] = codexOut(out)
+  assert.ok(f.title.startsWith('Cross-model pass incomplete: a second z') && f.title.endsWith('z…'), f.title)
+  assert.equal([...f.title].length, 201)
+  const m = /: (`+) (.*) \1$/.exec(f.body.split('\n')[0])
+  assert.ok(m && (m[2].match(/`+/g) || []).every((r) => r.length < m[1].length), `內容能關掉 code span：${f.body.split('\n')[0]}`)
 })
 
 test('#27 r3 T26 線性時間：(exit code N) 前的長空白、大量未收尾的引號 key、大量 BEGIN、長反斜線串', async () => {
