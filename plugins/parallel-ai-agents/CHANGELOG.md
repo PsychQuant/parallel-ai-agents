@@ -187,7 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       run id、concurrent finalize、lock 不可信、cannot claim；codex-call 契約明定這類**都不值得重試**，prompt 要求
       不再 poll、不另起 run；唯一的例外是席次自己抄錯了 run id，換成正確的再問同一次）。隨後那次 `--abort` 非零退出時，
       回報在 stderr 之前多一行 `--abort: <stdout 或 nothing> — <它的 stderr 最後一行> (exit code M)`，讀者才知道 worker
-      停了沒有（`--abort` 停不下 worker 與停了但收不了尾，exit code 都是 1，差別只在 stderr）；
+      停了沒有（`--abort` 拿不到 claim 時，停不下 worker 與停了但收不了尾都是 exit 1、stdout 空白，差別只在 stderr；
+      拿到 claim 時是 exit 2，stdout 有 `FAILED …`）；
     - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
       （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
     - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`
@@ -204,7 +205,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **engine 端確定性處理——兩個分開的決定**：
     - **保護（PROTECT）**：codex agent 的 finding，title 或本文看得出是在轉述 codex-call 或 bundler 的輸出（判準見上面
       #73、#27 那一條）的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成
-      單行（剝字元、遮罩、sentinel 中和、≤ 200 code point；不跳脫 markdown）。prompt 叫 agent 把 codex-call 的輸出貼進
+      單行（剝字元、遮罩、sentinel 中和、最多 200 code point，截斷時再加 `…`；不跳脫 markdown）。prompt 叫 agent 把 codex-call 的輸出貼進
       這個 finding，所以措辭不合的失敗回報（`Cross-model pass incomplete: HTTP 429 usage_limit_reached`、
       `… — codex-call FAILED`、`… - TIMEOUT`）也**不會**原樣進報表（r2 版只保護嚴格比對成功的 title，其餘整段
       原樣通過——verify r3 抓到的 regression）。prompt 同步改為：title 必須**逐字**用 `cross-model pass incomplete`
