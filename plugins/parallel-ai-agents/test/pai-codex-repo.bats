@@ -44,7 +44,9 @@ case "$1" in
     case "$(cat "$S/mode")" in
       ok) echo 'noise on stdout'; printf 'HIGH src/a.js:1 broken\n' > "$last" ;;
       empty) : ;;
-      fail) echo 'HTTP 429 usage_limit_reached' >&2; exit 1 ;;
+      fail) echo 'HTTP 429 usage_limit_reached' >&2
+        for _ in $(seq 40); do echo 'warning: Filesystem deny-read glob `x` uses `**`. Non-macOS sandboxing does not support it natively' >&2; done
+        exit 1 ;;
       hang) sleep 300 & echo $! > "$S/child"; echo started > "$S/started"; wait ;;
       wait) while [ ! -e "$S/go" ]; do sleep 0.1; done; printf 'ok\n' > "$last" ;;
     esac
@@ -260,6 +262,7 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
   start --diff "$T/change.diff"; finish
   [ "$status" -eq 2 ]; [ "$output" = 'FAILED codex exec ended with status 1' ]
   [[ "$stderr" == *'HTTP 429 usage_limit_reached'* ]]
+  [[ "$stderr" != *'deny-read glob'* ]]
   [ ! -e "$BASE/$id.out.md" ]
   printf 'empty' > "$S/mode"
   start --diff "$T/change.diff"; finish

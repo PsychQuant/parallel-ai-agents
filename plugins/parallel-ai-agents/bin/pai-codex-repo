@@ -102,6 +102,12 @@ def tail(path, size):
         return ''
 
 
+def log_tail(path):
+    """codex 的 stderr 尾段。0.138.0 在 Linux 對每條禁讀規則印一行警告（規則仍然有效），會把原因擠掉。"""
+    lines = [x for x in tail(path, 65536).splitlines() if 'Filesystem deny-read glob' not in x]
+    return '\n'.join(lines)[-1200:]
+
+
 def base_dir():
     home = os.environ.get('HOME', '')
     if not os.path.isabs(home):
@@ -400,23 +406,23 @@ def supervise(run):
         if code == 'aborted':
             return finish(run, 'aborted', 'aborted', '', tree)
         if code is None:
-            return finish(run, 'timeout', '', tail(log, 1200), tree)
+            return finish(run, 'timeout', '', log_tail(log), tree)
         if code != 0:
-            return finish(run, 'failed', 'codex exec ended with status %d' % code, tail(log, 1200), tree)
+            return finish(run, 'failed', 'codex exec ended with status %d' % code, log_tail(log), tree)
         try:
             with open(os.path.join(run, 'last.txt'), encoding='utf-8', errors='replace') as fh:
                 answer = fh.read(MAX_TEXT + 1)
         except OSError:
             answer = ''
         if not answer.strip():
-            return finish(run, 'failed', 'codex exec ended without a final message', tail(log, 1200), tree)
+            return finish(run, 'failed', 'codex exec ended without a final message', log_tail(log), tree)
         if len(answer) > MAX_TEXT:
             answer = answer[:MAX_TEXT] + '\n[truncated by pai-codex-repo]\n'
         write_file(run + '.out.md', answer)
         return finish(run, 'done', '', '', tree)
     except Exception as exc:
         return finish(run, 'failed', exc if isinstance(exc, Stop) else '%s: %s' % (type(exc).__name__, exc),
-                      tail(log, 1200), tree)
+                      log_tail(log), tree)
 
 
 def copy_input(source, target, what):
