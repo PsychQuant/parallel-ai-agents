@@ -810,7 +810,7 @@ class ValidateTest(unittest.TestCase):
     def test_truthy_agrees_with_the_parser_the_harness_reads(self):
         """`TRUTHY` 與 `bin/pai-parse-lens-csv` 各寫一份。少認一個值，validator 就會把 README 允許的寫法當成沒標。"""
         import validate as V
-        values = [f(v) for v in (*V.TRUTHY, *V.FALSY, "on", "y", "t", "2", "是") for f in (str, str.upper, lambda x: f" {x} ")]
+        values = [f(v) for v in ("1", "true", "yes", "0", "false", "no", "", "on", "y", "t", "2", "是") for f in (str, str.upper, lambda x: f" {x} ")]
         p = self.fx.dir / "truthy.csv"
         p.write_text("key,focus,needsSrt,override\n" + "".join(f'k{i},"f",{v},{v}\n' for i, v in enumerate(values)), encoding="utf-8")
         got = json.loads(subprocess.run([sys.executable, str(REPO / "plugins/parallel-ai-agents/bin/pai-parse-lens-csv"), str(p)],
@@ -1048,7 +1048,7 @@ class ValidateTest(unittest.TestCase):
         out = self.assertGreen(("--base", base, "--event", "push"), msg="改層 ① 且已 bump")
         self.assertIn(f"主 plugin 已 bump：{Fixture.VERSIONS['parallel-ai-agents']} → 2.99.0", out)
         # 版本不同、但變小：不是 bump
-        self.bump_main("2.0.0")
+        self.bump_main("1.9.0")
         self.fx.commit("主 plugin 降版")
         self.assertRed(("--base", base, "--event", "push"), contains="parallel-ai-agents 的版本沒有增加")
 
@@ -2485,9 +2485,10 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(b"\n::error", b"\n" + r.stdout)
         # 一塊是 65536 位元組，而中文一字三位元組：逐塊解碼會把跨塊的那個字變成替代字元
-        text = ("a" + "中" * 30000 + "\n").encode()
-        r = subprocess.run([sys.executable, str(PACK / "scripts/neutralise.py")], input=text, capture_output=True)
-        self.assertEqual(r.stdout, text)
+        for pad in ("", "a", "aa"):                      # 三種起點，不論一次讀到幾個位元組都至少有兩種會切到字
+            text = (pad + "中" * 30000 + "\n").encode()
+            r = subprocess.run([sys.executable, str(PACK / "scripts/neutralise.py")], input=text, capture_output=True)
+            self.assertEqual(r.stdout, text, "pad=%r" % pad)
 
     # ---- #33 verify R15 ----
 
