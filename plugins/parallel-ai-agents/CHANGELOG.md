@@ -540,6 +540,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `code` / `academic` / `lecture` 三支 review skill 的 collector 呼叫由散文裡的 inline code 改成
   `bash` fenced block（指令內容不變）—— 新測試要求呼叫以可執行的形狀寫在派發段裡（見下）。
 
+### Changed（#78 —— `bin/pai-collect-lens-layers`：最高版本打平且 `lenses/` 逐檔相同時挑一份，不再 `ambiguous`）
+
+- **打平但內容相同 → 直接載入**：最高 semver 有兩個以上非孤兒目錄同序時，先比它們的 `lenses/`。正下方的檔案集合相同、
+  每個檔位元組相同 → 載入哪一份結果都一樣，取路徑序第一份，status 照常（`ok`，或這個 profile 沒有 CSV 時帶版本的 `absent`）、
+  不印警告。先前這種情況一律回 `ambiguous`、整層略過，使用者要手動解除安裝多的那一份。
+  **輸出契約的變動只有這一處**：同一組輸入先前是 `{"status":"ambiguous","version":null,"path":null}` ＋ 一條警告，現在是
+  被選中那一份的 `version`／`path` 與一般 status、沒有警告。JSON 的鍵、其他 status 的語意、退出碼都沒變。
+- **仍然 `ambiguous` 的情況**：內容不同；只有部分相同（三份裡兩份相同）；一份多一個檔；`lenses/` 本身或底下任一項是
+  symlink／子目錄／特殊檔；比對時讀不到（權限）。後兩類是「證明不了相同就當成不同」——不跟著 symlink 去證明，
+  讀不到也不 traceback（exit 0、層 ③ 照常）。警告多一句理由（「內容不相同」或「無法逐檔比對」＋路徑），補救的收斂條件
+  補上「或剩下的幾份 `lenses/` 逐檔相同」。
+- **比的是整個 `lenses/`，不是當下的 `<profile>`**：只比 `<profile>.csv` 的話，同一組安裝對 `code` 是 `ok`、對 `academic`
+  是 `ambiguous`，而且「相同」會變成每次呼叫各說各話。也不依 profile 名的字元集過濾檔名（大小寫不敏感的檔案系統上
+  `Code.csv` 會被 `code` 讀到）—— 全部都比，寧可多判成不同。
+- **issue 附帶的兩項強化已在 #56 verify R2 做完**（略過 symlink 版本目錄／解析後落在 cache 外的目錄、孤兒標記用 lstat 判斷），
+  這裡只補一條測試：symlink 版本目錄指向 cache **內**的真實版本（`9.0.0 -> 1.0.0`）也略過 —— 既有測試只涵蓋指向 cache 外。
+- **沒有做的：依 `installed_plugins.json` 與啟用狀態只採用「這個專案作用中的安裝」**（issue 的選項 (a)，連同
+  「停用的 plugin 是否一律不載入」）。安裝紀錄檔的實際結構、`enabledPlugins` 跨多個 settings 來源的合併規則、
+  collector 執行時「目前專案」的認定，本 repo 都沒有第一手依據；`references/lens-layers.md` 的已知限制段改寫成
+  「(b) 已做、(a) 待決與缺什麼」。版本**不同**時較高者靜默勝出、停用仍載入、跨專案的信任面，全部照舊。
+- **既有測試的 fixture 改了一處**：「#56 混合打平（alpha 兩個 build 變體 + beta 一份）」原本三份的 `lenses/` 都是空的
+  （= 內容相同），在新行為下會被直接挑一份；fixture 改成三份各放一條不同的 lens，斷言一條都沒動。
+
+  RED 證據（新測試配 `eab11d3` 的 collector）：新增 9 條中 7 條紅（內容相同 × 2、整個 `lenses/` 而非單一 profile、
+  部分相同、symlink、都是空的、讀不到）；「一份多一個檔」與「cache 內的 symlink 版本目錄」是護欄，修法前後皆綠。
+  對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
+  拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
+  有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
+  本檔現為 45 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）。
+
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 
 - **版本目錄改用 semver 2.0.0 整串比對**：先前 `^(\d+)\.(\d+)\.(\d+)` + `match()` 是 prefix match，
@@ -597,7 +627,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile 長度、跨 marketplace 補救指令、只差 build metadata 的打平（補救指令的 `scope` 說明）、逐對同序（配本版 validate.py：
   `\d` → `[0-9]` 使 pattern 不同；配 `cb0c7ba` 自己的 validate.py 則綠）。另對修法本身跑了 8 個 mutation（`fullmatch→match`、前導零、prerelease
   數字段、正式版 vs rc、打平判定、回報重組字串、放回 `_`、拿掉 profile 檢查），每個都至少讓一條測試紅。
-  本檔現為 36 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）。
+  本檔當時為 36 個 case（lint 形式的宣稱只留在最新一段，現況見 #78 段）。
   `../pai-lenses/scripts/test_validate.py` 新增 `test_semver_rejects_non_ascii_digits`，對 `cb0c7ba` 的 validate.py 紅；
   當時測試 144 → 145 條（lint 形式的宣稱只留在最新一段）。
 

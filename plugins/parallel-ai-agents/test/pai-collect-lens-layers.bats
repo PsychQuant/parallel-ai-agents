@@ -760,9 +760,14 @@ assert "擇一" not in w, w          # 先前「擇一執行…只留一份即�
 }
 
 @test "#56 混合打平（alpha 兩個 build 變體 + beta 一份）→ 分組列出，並說明 alpha 內的多份要再移除" {
+  # #78 起三份各放一條不同的 lens：原本三份的 lenses/ 都是空的（= 內容相同），那現在會直接挑一份、
+  # 不再是 ambiguous（見下方 #78 的「都是空的」那條）。這條要測的是「內容不同的混合打平」的警告文字。
   mkpack alpha 1.0.0+a
+  printf 'key,focus\na,fa\n' > "${PACK}/lenses/code.csv"
   mkpack alpha 1.0.0+b
+  printf 'key,focus\nb,fb\n' > "${PACK}/lenses/code.csv"
   mkpack beta 1.0.0
+  printf 'key,focus\nc,fc\n' > "${PACK}/lenses/code.csv"
   run "$BIN" code
   [ "$status" -eq 0 ]
   jq_py "$pack_layer"'
@@ -771,6 +776,171 @@ w=" ".join(d["warnings"])
 assert "alpha：2 份（1.0.0+a, 1.0.0+b）" in w and "beta：1 份（1.0.0）" in w, w
 assert "若保留的 marketplace 內仍有多份（alpha）" in w and "scope" in w, w
 assert "直到只剩一份" in w, w
+' "$output"
+}
+
+# ── #78：打平時 lenses/ 逐檔相同 → 挑一份，不再 ambiguous ───────────────────────────────────────
+# 同序的幾份若 `lenses/` 正下方的檔案集合相同、每個檔位元組相同，載入哪一份結果都一樣。
+# 證明不了相同（內容不同、多一個檔、symlink、讀不到）→ 維持 ambiguous。
+
+# mksame <marketplace> <version>：造一份內容固定的 pack（兩個 profile 的 CSV）
+mksame() {
+  mkpack "$1" "$2"
+  printf 'key,focus\nshared,同一份內容\n' > "${PACK}/lenses/code.csv"
+  printf 'key,focus\npaper,同一份內容\n' > "${PACK}/lenses/academic.csv"
+}
+
+@test "#78 跨 marketplace 同版本、lenses/ 逐檔相同 → ok、只載入一次、不警告（不再 ambiguous）" {
+  mksame beta 2.0.0
+  mksame alpha 2.0.0
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ok", P
+assert P["version"]=="2.0.0", P
+assert P["path"].endswith("/alpha/pai-lenses/2.0.0/lenses/code.csv"), P   # 路徑序第一份，與建立順序無關
+assert [(x["key"],x["_layer"]) for x in d["lenses"]]==[("shared","pack")], d["lenses"]
+assert d["warnings"]==[], d["warnings"]
+' "$output"
+}
+
+@test "#78 只差 build metadata、內容相同 → ok，version 是實際存在的目錄名（路徑序第一個）" {
+  mksame psychquant 1.0.0+b
+  mksame psychquant 1.0.0+a
+  run "$BIN" academic
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ok", P
+assert P["version"]=="1.0.0+a", P
+assert P["path"].endswith("/1.0.0+a/lenses/academic.csv"), P
+assert [x["key"] for x in d["lenses"]]==["paper"], d["lenses"]
+assert d["warnings"]==[], d["warnings"]
+' "$output"
+}
+
+@test "#78 比的是整個 lenses/、不是當下的 profile：code.csv 相同但 academic.csv 不同 → 兩個 profile 都仍 ambiguous" {
+  mksame alpha 2.0.0
+  mksame beta 2.0.0
+  printf 'key,focus\npaper,beta 改過的\n' > "${PACK}/lenses/academic.csv"
+  for prof in code academic; do
+    run "$BIN" "$prof"
+    [ "$status" -eq 0 ]
+    jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert P["version"] is None and P["path"] is None, P
+assert d["lenses"]==[], d["lenses"]
+w=" ".join(d["warnings"])
+assert "/alpha/" in w and "/beta/" in w and "內容不相同" in w, w
+' "$output"
+  done
+}
+
+@test "#78 三份打平、只有兩份相同 → 仍 ambiguous，三份都列出" {
+  mksame alpha 3.0.0
+  mksame beta 3.0.0
+  mksame gamma 3.0.0
+  printf 'key,focus\nshared,gamma 的不一樣\n' > "${PACK}/lenses/code.csv"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert d["lenses"]==[], d["lenses"]
+w=" ".join(d["warnings"])
+for m in ("alpha","beta","gamma"):
+    assert "/"+m+"/pai-lenses/3.0.0" in w, (m, w)
+assert "逐檔相同" in w, w        # 補救的收斂條件：剩下的幾份內容相同就不必再移除
+' "$output"
+}
+
+@test "#78 一份多一個檔（其餘逐檔相同）→ 仍 ambiguous" {
+  mksame alpha 2.0.0
+  mksame beta 2.0.0
+  printf 'key,focus\nextra,只有 beta 有\n' > "${PACK}/lenses/lecture.csv"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert d["lenses"]==[], d["lenses"]
+' "$output"
+}
+
+@test "#78 內容相同但其中一份的 CSV（或 lenses/ 本身）是 symlink → 不跟著去證明相同，仍 ambiguous" {
+  mksame alpha 2.0.0
+  mksame beta 2.0.0
+  # (1) beta 的 code.csv 換成指向 cache 外、內容位元組相同的檔
+  cp "${PACK}/lenses/code.csv" "${BATS_TEST_TMPDIR}/outside-code.csv"
+  rm "${PACK}/lenses/code.csv"
+  ln -s "${BATS_TEST_TMPDIR}/outside-code.csv" "${PACK}/lenses/code.csv"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert d["lenses"]==[], d["lenses"]
+w=" ".join(d["warnings"])
+assert "無法逐檔比對" in w and "/beta/pai-lenses/2.0.0/lenses/code.csv" in w, w
+' "$output"
+  # (2) 還原成一般檔，改成整個 lenses/ 是 symlink（指向內容相同的目錄）
+  rm "${PACK}/lenses/code.csv"
+  cp "${BATS_TEST_TMPDIR}/outside-code.csv" "${PACK}/lenses/code.csv"
+  mv "${PACK}/lenses" "${BATS_TEST_TMPDIR}/outside-lenses"
+  ln -s "${BATS_TEST_TMPDIR}/outside-lenses" "${PACK}/lenses"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert d["lenses"]==[], d["lenses"]
+assert "無法逐檔比對" in " ".join(d["warnings"]), d["warnings"]
+' "$output"
+}
+
+@test "#78 打平的幾份 lenses/ 都是空的（或沒有 lenses/）→ 視為相同：選定一份、帶版本的 absent，不是 ambiguous" {
+  mkpack alpha 1.0.0+a
+  mkpack alpha 1.0.0+b
+  mkdir -p "${CACHE}/beta/pai-lenses/1.0.0"          # 連 lenses/ 都沒有
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="absent", P
+assert P["version"]=="1.0.0+a", P
+assert P["path"].endswith("/alpha/pai-lenses/1.0.0+a/lenses/code.csv"), P
+assert d["lenses"]==[] and d["warnings"]==[], d
+' "$output"
+}
+
+@test "#78 比對時讀不到其中一個檔（chmod 000）→ ambiguous + 警告說明無法比對，不 traceback、user 層照常" {
+  unpriv_setup
+  mksame alpha 2.0.0
+  mksame beta 2.0.0
+  chmod 000 "${PACK}/lenses/academic.csv"
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nu,fu\n' > "${USERDIR}/code.csv"
+  run as_collector "$BIN" code
+  chmod 644 "${PACK}/lenses/academic.csv"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "${output#*Traceback}" = "$output" ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert [(x["key"],x["_layer"]) for x in d["lenses"]]==[("u","user")], d["lenses"]
+w=" ".join(d["warnings"])
+assert "無法逐檔比對" in w and "/beta/pai-lenses/2.0.0/lenses/academic.csv" in w, w
+' "$output"
+}
+
+@test "#78 強化：symlink 版本目錄即使指向 cache「內」的真實版本也略過（別名不能冒充較高版本）" {
+  # 既有的 symlink 測試（#56 verify R2）指向 cache 外；這條補上 cache 內的形狀 —— 只靠
+  # 「resolve() 仍在 cache 下」擋不住它：9.0.0 -> 1.0.0 會讓 1.0.0 的內容以 9.0.0 的名義回報。
+  mkpack psychquant 1.0.0
+  printf 'key,focus\nreal,真實版本\n' > "${PACK}/lenses/code.csv"
+  ln -s "${PACK}" "${CACHE}/psychquant/pai-lenses/9.0.0"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ok" and P["version"]=="1.0.0", P
+assert P["path"].endswith("/psychquant/pai-lenses/1.0.0/lenses/code.csv"), P
+assert [x["key"] for x in d["lenses"]]==["real"], d["lenses"]
+w=" ".join(d["warnings"])
+assert "/psychquant/pai-lenses/9.0.0" in w and "symlink" in w, w
 ' "$output"
 }
 
