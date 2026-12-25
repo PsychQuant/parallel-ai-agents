@@ -1,0 +1,22 @@
+# #79 的正向對照：命令名不是字面，但參數不像會開 trace 的選項，照常放行。
+# `-j$(nproc)` 的 `j`、`--out=` 的第二個 `-` 都不是 `set`／`shopt` 的選項字母；`-so out.txt` 沒有 trace 的名稱；`-s xtrace` 沒有 `o`（`shopt -s xtrace` 是「沒有這個選項」）；
+# `"$CMD" "$ARG"`、`-o "$OUT"` 整個詞來自展開（不擋，見 lint 規則層已知不涵蓋第 4 條）。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: nonliteral name with option look-alikes
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          CMD=true ARG=a OUT=b
+          "$CMD" -j$(nproc) all
+          "$CMD" --out="$OUT"
+          "$CMD" -so out.txt
+          "$CMD" -s xtrace
+          "$CMD" "$ARG" -o "$OUT"
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

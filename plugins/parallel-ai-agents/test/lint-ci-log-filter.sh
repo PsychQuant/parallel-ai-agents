@@ -207,12 +207,12 @@ if [ "${1:-}" = "--selftest" ]; then
   if [ -n "${LINT_SELFTEST_FAILFAST:-}" ] && [ "${fail}" -ne 0 ]; then exit 1; fi
   # R24 regression F9：門檻寫成 `>=` 而實際值更高時，那個差額**沒有網**——刪掉一個 fixture 仍然綠。
   # 三個門檻一律改成**等於實測值**：要加 fixture 就同步改這裡，讓「少了一個」立刻紅。
-  if [ "${n_pass}" -ne 291 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 291（改動 fixture 請同步改這個數字）" >&2
+  if [ "${n_pass}" -ne 293 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 正向 fixture 是 ${n_pass} 個，預期恰好 293（改動 fixture 請同步改這個數字）" >&2
     fail=1
   fi
-  if [ "${n_rule}" -ne 511 ]; then
-    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 511" >&2
+  if [ "${n_rule}" -ne 513 ]; then
+    echo "lint-ci-log-filter selftest FAILED: rule-red 是 ${n_rule} 個，預期恰好 513" >&2
     fail=1
   fi
   if [ "${fail}" -ne 0 ]; then exit 1; fi
@@ -220,12 +220,12 @@ if [ "${1:-}" = "--selftest" ]; then
     echo "lint-ci-log-filter selftest FAILED: parse-red 是 ${n_parse} 個，預期恰好 160（先前這一類完全沒有下限）" >&2
     exit 1
   fi
-  if [ "${n_msg}" -ne 117 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 117" >&2
+  if [ "${n_msg}" -ne 119 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-MSG 的 fixture 是 ${n_msg} 張，預期恰好 119" >&2
     exit 1
   fi
-  if [ "${n_each}" -ne 35 ]; then
-    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 35" >&2
+  if [ "${n_each}" -ne 37 ]; then
+    echo "lint-ci-log-filter selftest FAILED: 帶 EXPECT-EACH-STEP 的 fixture 是 ${n_each} 張，預期恰好 37" >&2
     exit 1
   fi
   echo "lint-ci-log-filter selftest ok: ${n_pass} 正向通過、${n_rule} 條規則紅、${n_parse} 條解析紅、${n_msg} 張訊息斷言（來源逐一比對相符）、${n_each} 張逐步斷言；${cg}"
@@ -1570,13 +1570,16 @@ def shell_scan(lines):
 #     neutralise 的群組」裡：那個群組是管線的一段、在子殼層裡跑，fd 1 與 fd 2 都是管線。
 # R36 另外兩條讀這份結構的規則已經不在：`--strict` 的 `2>&1`（R37 改成整個區塊一個群組，R42 再改成正面文法的 `run_F`），
 # pipefail 的詞元順序模擬（R37–R40；R42 刪除，`--strict` 的 pipefail 改由樣板與 `set` 前綴決定，見 `flat_step_rules`）。
-# **已知不涵蓋（這一節的，預設模式；封閉列舉，只有三條，不得依性質相似類推第四條）**：
+# **已知不涵蓋（這一節的，預設模式；封閉列舉，只有四條，不得依性質相似類推第五條；第 4 條 #79 加）**：
 #   1. 重導向目標含參數展開或命令替換（`> "$GITHUB_OUTPUT"`、`> "$X"`）時不求值——`$GITHUB_OUTPUT` 這類是 Actions 的日常寫法；
 #      只有目標的**字面部分**已經落在 `/dev`、`/proc` 底下（`>/dev/fd/$N`）才擋。
 #   2. `eval`／`bash -c`／`trap` 的**字串**不剖析（同 `shell_scan` 第一組：本 lint 不求值）；`eval` 後面全是字面詞時例外——
 #      那時 bash 執行的就是那幾個詞（`eval set -x`）。
 #   3. 未引號 heredoc 的**內文**裡的命令替換（bash 會展開、執行它）不剖析：掃描器把內文整行當資料、規則層收不到那些行。
 #      雙引號與 `${…}` 裡的命令替換**有**剖析（`_hidden_subs`）。
+#   4. 命令名不是字面、而且決定開不開 trace 的那個詞**整個**來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`）：
+#      形狀與 `"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 相同，分不出來，一律擋會誤擋日常寫法（`known-i79-opaque-whole-word-expansion`）。
+#      命令名是字面的 `set`／`shopt` 時照擋（`set_cmd`／`shopt_cmd`）；`--strict` 的正面文法不收非字面的命令名。
 import posixpath
 
 _OPS = ("&>>", ";;&", "<<<", "&>", "&&", ">>", ">|", ">&", "<&", "<>", "<<", "||", "|&", ";;", ";&",
@@ -1600,7 +1603,7 @@ _LEAD_WORDS = frozenset(("!", "time", "if", "then", "else", "elif", "do", "while
 _LEAD_BUILTINS = frozenset(("builtin", "command"))
 # 前綴詞自己的選項（R39，#33 verify R38 第 4、8 列）：封閉列舉，只有這三個詞的這些選項。
 _LEAD_OPTS = {"command": frozenset(("-p", "--", "-v", "-V")), "builtin": frozenset(("--",)), "time": frozenset(("-p", "--"))}
-# `set` 的單字母選項（bash 5.3 `help set`）——`opaque_cmd` 判「參數像 `set -x`」用。
+# `set` 的單字母選項（bash 5.3 `help set`；`o` 另外處理）——`opaque_cmd` 判「參數像 `set -x`」用。
 _SET_LETTERS = "abefhkmnptuvxBCEHPT"
 
 
@@ -2356,17 +2359,19 @@ class _Sh:
 
     def opaque_cmd(self, args, ctx):
         """命令名不是字面（`${X:-set} +o pipefail`、`"$CMD" -x`）：看不出是不是 `set`／`shopt`（R39，#33 verify R38 第 4、8 列）。
-        只在參數**像** `set` 的選項時 fail-closed，否則 `$MAKE -j4`、`"$TAR" -xzf a` 這類常見寫法會被一起擋掉：
-        字面參數裡有 `-o xtrace|verbose`，或一個只由 `set` 的單字母選項組成、含 `x`／`v` 的 `-…` ⇒ 當成開了 trace。
-        封閉列舉，只有這一類，不得依「看起來像選項」類推。（R39 的第二類「字面參數裡有 `pipefail` ⇒ 當成關掉 pipefail」
+        只在參數**像** `set`／`shopt` 的選項時 fail-closed，否則 `$MAKE -j4`、`"$TAR" -xzf a` 這類常見寫法會被一起擋掉。
+        先挑「選項詞」：以字面的 `-` 開頭、到結尾或到第一個展開為止只有 `set` 的選項字母（含 `o`）或只有 `shopt` 的（`o p q s u`，#79）。
+        三種情況當成開了 trace：選項詞含 `x`／`v`；選項詞含 `o`、而且參數裡有字面的 `xtrace`／`verbose`（`shopt -so xtrace`）；
+        選項詞裡有展開（`-e${Y:-x}`，#79）。封閉列舉，只有這三種，不得依「看起來像選項」類推；整個參數或 `-o` 的選項名都來自展開時
+        不擋（`"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 太常見）——見這一節的已知不涵蓋第 4 條。（R39 的第二類「字面參數裡有 `pipefail` ⇒ 當成關掉 pipefail」
         餵的是 pipefail 模擬，R42 隨模擬一起刪除；`--strict` 的 pipefail 改由正面文法決定。）"""
-        lits = [a["lit"] for a in args]
-        # 合寫的 `-euxo pipefail`（R40，#33 verify R39 第 7 列）：`o` 不在單字母表裡，前一版整串不匹配、裡面的 `x` 看不到。
-        # 單獨的 `-` 也會 fullmatch，但它沒有字母、不以 `o` 結尾，下面兩個條件都不成立——前一版多寫的 `len(l) > 1` 是多餘的（R40 opsweep）。
-        bundles = [l for l in lits if l is not None and re.fullmatch(r"-[%s]*o?" % _SET_LETTERS, l)]
-        if (any(set(l[1:]) & set("xv") for l in bundles)
-                or (any(l.endswith("o") for l in bundles) and any(l in _TRACE_OPTS for l in lits))):
-            self.hit("命令名不是字面、參數像 `set -x`／`set -o xtrace`——看不出是不是開了 trace", ctx)
+        texts = [a["skel"] or "" for a in args]      # 展開的位置是 `\0`；字面參數就是它去引號後的字；看不到原文的當成空字串
+        # 合寫的 `-euxo pipefail`（R40，#33 verify R39 第 7 列）、`-eox pipefail`（#79）：`o` 可以在任何位置。
+        # 單獨的 `-` 也會匹配，但它沒有字母、沒有展開，下面三個條件都不成立。
+        bundles = [t for t in texts if re.match(r"-(?:[%so]*|[opqsu]*)(?:\0|\Z)" % _SET_LETTERS, t)]
+        if (any("\0" in t or set(t) & set("xv") for t in bundles)
+                or (any("o" in t for t in bundles) and any(t in _TRACE_OPTS for t in texts))):
+            self.hit("命令名不是字面、參數像 `set -x`／`set -o xtrace`／`shopt -so xtrace`——看不出是不是開了 trace", ctx)
 
     def env_word(self, w, ctx, bare):
         text = w["skel"] if w["skel"] is not None else w["code"]

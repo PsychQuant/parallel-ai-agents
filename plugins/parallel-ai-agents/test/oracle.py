@@ -240,6 +240,11 @@ KNOWN_DISAGREE = {
         {"dir": "誤擋", "hash": "sha256:df24f36b345b5276d3025c0c190edb817afc7b3983b945a36ea6c04cf4f04f0e", "why": '管線的過濾端不是 `python3 <路徑>/neutralise.py`，照規則拒絕；實際執行會報錯、不把 stdin 印出來，神諭量不到外流。'},
     ("ci-log-filter-known-r37t8-default-case-pattern-pipe.yml", "s"):
         {"dir": "繞過", "hash": "sha256:386a13f6fdfe38ddae75a87bb794d95694df84c0faadd42c0894cebf568290d3", "why": "頂層 case 模式的 `|` 是「或」，預設模式的 `PIPED_RE` 算它接了 neutralise；`--strict` 由正面文法擋下（R42 以前是群組規則）。"},
+    # #79：命令名不是字面、決定開不開 trace 的那個詞整個來自展開。擋它就要連 `"$CMD" "$ARG"` 一起擋（lint 規則層已知不涵蓋第 4 條）。
+    ("ci-log-filter-known-i79-opaque-whole-word-expansion.yml", "whole option from an expansion"):
+        {"dir": "繞過", "hash": "sha256:07122326ab334c4e429bc9474a7b24cbbf983fa16653709fecc7feefb1b2703b", "why": "`${X:-set} ${Y:--x}` 與 `\"$CMD\" \"$ARG\"` 形狀相同，預設模式不擋；`--strict` 的正面文法不收非字面的命令名。"},
+    ("ci-log-filter-known-i79-opaque-whole-word-expansion.yml", "option name from an expansion"):
+        {"dir": "繞過", "hash": "sha256:cb680f078e8718f1301977d8878b1758158af23ce95fe25b24adf8a89ce234c7", "why": "同上：`${X:-shopt} -so ${Y:-xtrace}` 與 `\"$CC\" -o \"$OUT\"` 形狀相同。"},
     # **神諭的 python3 是 stub**：它不檢查路徑存不存在，所以真 python3 的「can't open file '<路徑>'」（路徑裡帶著展開後的
     # PR 文字、寫在 python3 自己的 stderr）在這裡不會出現。lint 擋下是對的，神諭量不到——這是儀器的盲區，不是 lint 的誤擋。
     ("ci-log-filter-bypass-strict-group-expansion-in-filter-path.yml", "expansion in the filter path"):

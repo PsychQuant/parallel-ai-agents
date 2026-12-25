@@ -1342,13 +1342,13 @@ MUTATIONS += [
      '        if name == "eval" and args[:1] and args[0]["lit"] == "--":',
      '        if False:', "lint"),
     ("lint: 非字面命令名的 `-x` 不 fail-closed（R39，R38 第 4 列 → bypass-r39-xtrace-prefix-nonliteral-name）",
-     '        if (any(set(l[1:]) & set("xv") for l in bundles)',
-     '        if (False', "lint"),     # R40 重新對位（單字母與合寫形式併成 bundles）
+     '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)',
+     '        if (any("\\0" in t for t in bundles)', "lint"),     # R40、#79 重新對位（單字母與合寫形式併成 bundles）
     ("lint: 非字面命令名的 `-o xtrace` 不 fail-closed（R39 → bypass-r39-xtrace-prefix-nonliteral-name-o-xtrace）",
-     '                or (any(l.endswith("o") for l in bundles) and any(l in _TRACE_OPTS for l in lits))):',
-     '                or False):', "lint"),     # R40 重新對位（`-o` 併進合寫形式的判斷）
+     '                or (any("o" in t for t in bundles) and any(t in _TRACE_OPTS for t in texts))):',
+     '                or False):', "lint"),     # R40、#79 重新對位（`-o` 併進合寫形式的判斷）
     ("lint: 非字面命令名的選項字母不限 `set` 的（R39 → good-r39-nonliteral-name-option-not-set-letters）",
-     're.fullmatch(r"-[%s]*o?" % _SET_LETTERS, l)', 're.fullmatch(r"-[A-Za-z]*o?", l)', "lint"),     # R40 重新對位（合寫 -…o）
+     're.match(r"-(?:[%so]*|[opqsu]*)(?:\\0|\\Z)" % _SET_LETTERS, t)', 're.match(r"-[A-Za-z]*(?:\\0|\\Z)", t)', "lint"),     # R40、#79 重新對位（合寫 -…o）
     ("lint: `$\"…\"` 的 `$` 當字面（R39，R38 第 4 列 → bypass-r39-xtrace-prefix-dollar-dq、bypass-r39-fd-dollar-dq-target）",
      '        if c == "$" and C[p + 1:p + 2] == \'"\':',
      '        if False:', "lint"),
@@ -1412,7 +1412,7 @@ MUTATIONS += [
     ("lint: 前綴詞一律用挖空後的 code 判（R40 → bypass-r40-lead-builtin-escaped、bypass-r40-pf-quoted-builtin-off）",
      '            lead = w["lit"] if w["lit"] in _LEAD_BUILTINS else w["code"]', '            lead = w["code"]', "lint"),
     ("lint: opaque_cmd 不認合寫的 -…o（R40 → bypass-r40-opaque-set-bundled-o）",
-     're.fullmatch(r"-[%s]*o?" % _SET_LETTERS, l)]', 're.fullmatch(r"-[%s]+" % _SET_LETTERS, l)]', "lint"),
+     're.match(r"-(?:[%so]*|[opqsu]*)', 're.match(r"-(?:[%s]*|[opqsu]*)', "lint"),
     ("lint: bash 5.3 的 ${ cmd; } 照參數展開讀（R40 → parse-r40-bash53-funsub-space）",
      '    if i + 2 >= len(line) or line[i + 2] in " \\t|":', '    if False:', "lint"),
     ("lint: bash 5.3 的 ${| cmd; } 照參數展開讀（R40 → parse-r40-bash53-valsub-pipe）",
@@ -2200,10 +2200,20 @@ MUTATIONS += [
     ('_lex：加了引號的 `"case"` 也當成保留字（#84 → good-r42-default-dq-second-string-cmdsub 第二步）',
      '            if stop == ")" and w["code"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾\n                cased += 1 if w["code"] == "case"',
      '            if stop == ")" and w["lit"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾\n                cased += 1 if w["lit"] == "case"', "lint"),
-    ('_word：`$[…]` 裡掃描器留下的收尾引號不跳過（#84 → bypass-r42-default-dq-second-string-cmdsub 第四步、good-r42-default-dq-second-string-cmdsub 第三步）',
+    ('_word：`$[…]` 裡掃描器留下的收尾引號不跳過（#84 → good-r42-default-dq-second-string-cmdsub 第三步）',
      '            p = e if S.startswith("$[", p) else _clamp(C, p, e)', '            p = _clamp(C, p, e)', "lint"),
     ('_word：`$[…]` 算出來的結尾越過活的 code 也照樣跳過（#84 → bypass-i84-dq-cmdsub-lex-lost 第三步）',
      """                hs = None if C[p:e].strip(" \\n'\\"") else _interior_subs""", '                hs = _interior_subs', "lint"),
+]
+
+# ── #79：命令名不是字面時，`opaque_cmd` 認 `shopt` 的 `-so xtrace` 與裡面有展開的選項詞 ──────────────────────
+MUTATIONS += [
+    ("lint: opaque_cmd 不認 shopt 的選項字母（#79 → bypass-i79-opaque-shopt-so）",
+     're.match(r"-(?:[%so]*|[opqsu]*)(?:', 're.match(r"-(?:[%so]*)(?:', "lint"),
+    ("lint: opaque_cmd 不看選項詞裡的展開（#79 → bypass-i79-opaque-nonliteral-option）",
+     '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)', '        if (any(set(t) & set("xv") for t in bundles)', "lint"),
+    ("lint: opaque_cmd 把展開之前的任何字都當成選項詞（#79 → good-i79-opaque-option-look-alikes 的 `-j$(nproc)`、`--out=`）",
+     '(?:\\0|\\Z)" % _SET_LETTERS, t)]', '" % _SET_LETTERS, t)]', "lint"),
 ]
 
 EXPECTED_SURVIVE = {
