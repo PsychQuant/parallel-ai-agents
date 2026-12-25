@@ -103,8 +103,14 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 
 ## 2. 背景模式（v2.23.0+，#37）
 
-單一呼叫最長 `--max-time` 秒（預設 600）會超過 Workflow runtime 的 no-progress 門檻（180 s）。
-背景模式把「等待」拆成多次短呼叫，每次呼叫本身就是 progress 事件。
+單一呼叫最長 `--max-time` 秒（預設 600）。#37 發生時，席次等這麼長的一次呼叫會超過 Workflow runtime 當時 180 秒的
+no-progress 門檻，被判成卡住、從頭重跑。背景模式把「等待」拆成多次短呼叫，每次呼叫本身就是 progress 事件。
+
+**180 秒已經過時（#55，2026-12-25 查官方文件）**：現在等工具執行的時間不算進 stall 時限；時限預設 10 分鐘，由
+`CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS` 設定（Claude Code 2.1.286 起也管 Workflow 的席次），單一席次可用 `agent()` 的
+`stallMs` 調整。卡住的席次仍然從同一份 prompt 重新開始，最多重來 5 次。出處：
+<https://code.claude.com/docs/en/workflows>（When an agent stalls and restarts）、
+<https://code.claude.com/docs/en/env-vars>。engine 維持背景模式加輪詢，沒有設 `stallMs`。
 
 ### `--detach`
 

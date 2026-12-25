@@ -659,8 +659,9 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 >
 > **為什麼不用 heredoc 餵 prompt（#37）**：`<< 'EOF' {codex_prompt} EOF` 會把 artifact 的內容
 > 帶進命令字串，而且逼 agent 先把 artifact 讀進自己的 context 才組得出來。實測一次 run 因此
-> 燒到 976k token，tool call 之間的模型延遲超過 runtime 的 180s no-progress 門檻，整條 leg 被
-> 判成 stall、從零重試五次。改成只傳 path 的 `cat` 串接後，bytes 完全不經過 agent。
+> 燒到 976k token，tool call 之間的模型延遲超過 runtime 當時 180 秒的 no-progress 門檻，整條 leg 被
+> 判成 stall、從零重試五次（現在的時限見 `references/codex-call-contract.md` §2，#55）。改成只傳
+> path 的 `cat` 串接後，bytes 完全不經過 agent。
 > **注意這不是把注入禁令放寬**：傳 path 當參數安全（bytes 不會變成 shell token），把 content
 > 內插進命令（`echo` / `printf` / heredoc）仍然禁止。這條禁令管的是 agent 自己組的命令與被審的
 > artifact。engine 會把 `contextBlock` 以 `shQuote()` 包成一個單引號字放進它組好的命令（沒有 artifact

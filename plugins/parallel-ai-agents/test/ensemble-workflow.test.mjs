@@ -408,8 +408,9 @@ test('#29 stats.lensProvenance 記錄 added / overridden / ignored', async () =>
 // ── #37 codex leg：artifact 不得經過 wrapper agent 的 context ────────────────
 // #37 的成因：codexPrompt 要 agent 先「讀」 artifact、再把它「寫」回暫存檔，
 // 同一份 bytes 兩次過 context（實測 ~976k token）。tool call 之間的模型延遲
-// 因此超過 runtime 的 180s no-progress 門檻，leg 被判 stall、從零重試五次。
-// 另一半：codex-call 是最長 600s 的阻塞呼叫，600 > 180 ⇒ 結構上保證觸發。
+// 因此超過 runtime 當時 180 秒的 no-progress 門檻，leg 被判 stall、從零重試五次。
+// 另一半：codex-call 是最長 600s 的阻塞呼叫，600 > 180 ⇒ 當時結構上保證觸發。
+// （現在的時限見 references/codex-call-contract.md §2，#55；artifact 不進 context 的要求不變。）
 
 const captureCodex = () => {
   const seen = []
