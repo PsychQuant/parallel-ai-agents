@@ -5,12 +5,12 @@
 `pai-lenses/scripts/validate.py`，全部通過才印出推送與開 PR 的兩行指令。**不推送、不 fork、
 不呼叫 gh**，也不碰使用者的工作樹或既有的 clone。任何一步沒過就刪掉那個臨時目錄。
 
-用法：pai-contribute-lenses <profile> <key>... [--override-reason KEY=理由]...
+用法：pai-contribute-lenses <profile> <key>... [--override-reason 'KEY=理由']...
 
   <profile>  既有 profile 的名字；讀 ~/.claude/pai-lenses/<profile>.csv。
              新 profile 屬於層 ①（要改 PROFILES），本工具不做，見 references/lens-layers.md。
   <key>      要送的 lens，一條以上。
-  --override-reason KEY=理由
+  --override-reason 'KEY=理由'
              上游已有同 key、內容不同的 lens 時必填：那是替所有人換掉一條既有的 lens。
 
 `override` 欄由本工具依上游決定（撞到 built-in 才填 true），不照抄本機那一欄——本機的 override 是
@@ -33,9 +33,11 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 UPSTREAM = "PsychQuant/parallel-ai-agents"
@@ -45,6 +47,8 @@ MANIFESTS = (f"{PACK}/.claude-plugin/plugin.json", ".claude-plugin/marketplace.j
 COLUMNS = ["key", "focus", "needsSrt", "override"]
 PROFILE = re.compile(r"[a-z0-9][a-z0-9-]*")             # 會被接成檔名；與 pai-collect-lens-layers 的 PROFILE_NAME 相同
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")     # 會進分支名，也會逐字進 reviewer prompt
+FLAG = ("", "0", "false", "no", "1", "true", "yes")     # needsSrt／override 欄認得的值（去空白、不分大小寫）
+MAX_TITLE = 200                                         # GitHub 的 PR 標題上限是 256 字
 
 
 class Stop(Exception):
@@ -57,11 +61,13 @@ class Stop(Exception):
 
 def child_env():
     """拿掉會把 git 指到別的 repo 的變數（GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE…，清單由 git 自己給）——
-    從 git hook 裡執行時它們指著使用者的工作樹。PAI_HARNESS 會讓 pai-list-profiles 去問別份 harness。"""
+    從 git hook 裡執行時它們指著使用者的工作樹。清單裡的 GIT_CONFIG_COUNT／PARAMETERS 不拿掉：容器與 CI 用它們給作者與鏡像網址。
+    PAI_HARNESS 會讓 pai-list-profiles 去問別份 harness。"""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PYTHONUTF8": "1"}
     names = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
     for name in [*names.stdout.split(), "PAI_HARNESS"]:
-        env.pop(name, None)
+        if name not in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
+            env.pop(name, None)
     return env
 
 
@@ -87,6 +93,7 @@ def parse(parser, path, env):
 def read_records(path, label):
     """→ (header, [(cells, raw)])。raw 是那一列在檔案裡的原文：改一列時其他列一個字都不動。
     解析器寬鬆而且會靜默丟資料（多出來的欄、拼錯的欄名），所以形狀在這裡先查。"""
+    reader = None
     try:
         lines = list(io.StringIO(path.read_bytes().decode("utf-8-sig"), newline=""))
         reader = csv.reader(lines, strict=True)
@@ -95,7 +102,8 @@ def read_records(path, label):
             records.append((cells, "".join(lines[start:reader.line_num])))
             start = reader.line_num
     except (OSError, UnicodeDecodeError, csv.Error) as e:
-        raise Stop(f"{label} 讀不懂：{e}\n含逗號、換行或雙引號的 focus 要整段用雙引號包住，裡面的雙引號寫兩個。")
+        where = f"讀到第 {reader.line_num} 行時" if reader else ""
+        raise Stop(f"{label} {where}讀不懂：{e}\n含逗號、換行或雙引號的 focus 要整段用雙引號包住，裡面的雙引號寫兩個。")
     header = records[0][0] if records else []
     if "key" not in header or "focus" not in header:
         raise Stop(f"{label} 的 header 必須含 key 與 focus（現在是 {header}）")
@@ -105,8 +113,13 @@ def read_records(path, label):
     return header, records
 
 
+def unseen(c):
+    """控制字元與格式字元（雙向控制、零寬、tag…）。換行、tab，以及組合 emoji 與部分文字要用的 ZWNJ／ZWJ 不算。"""
+    return unicodedata.category(c) in ("Cc", "Cf") and c not in "\n\t\u200c\u200d"
+
+
 def pick_local(path, keys, env):
-    """從本機 CSV 取出選的那幾條。只檢查選到的列——別的列壞掉不擋這次。"""
+    """從本機 CSV 取出選的那幾條。只檢查選到的列：別的列壞掉不擋這次，引號錯誤除外（之後的列界已經不可信）。"""
     label = f"本機的 {path.name}"
     if not path.is_file():
         raise Stop(f"找不到 {path}")
@@ -122,6 +135,10 @@ def pick_local(path, keys, env):
             raise Stop(f"{label} 有 {len(hits)} 列的 key 都是 {key}，不知道要送哪一條")
         if len(hits[0]) > len(header):
             raise Stop(f"{label} 的 {key} 那一列欄位數多於 header：focus 裡有逗號時要整段用雙引號包住")
+        for name, cell in zip(header, hits[0]):
+            if name in COLUMNS[2:] and cell.strip().lower() not in FLAG:
+                raise Stop(f"{label} 的 {key} 那一列，{name} 欄是 {cell!r}，不是可辨識的真假值（1／true／yes 或 0／false／no、空白）。"
+                           "多半是 focus 裡有逗號：focus 要整段用雙引號包住，逗號與雙引號之間不留空白")
         picked += [raw if raw.endswith(("\n", "\r")) else raw + "\n" for k, _, raw in rows if k == key]
     # 解析器遇到任何一列壞掉就整份拒收，所以只給它選到的那幾列。
     with tempfile.TemporaryDirectory() as tmp:
@@ -131,6 +148,10 @@ def pick_local(path, keys, env):
     for key in keys:
         if key not in values:
             raise Stop(f"{label} 的 {key} 沒有 focus")
+        hidden = sorted({f"U+{ord(c):04X}" for c in values[key]["focus"] if unseen(c)})
+        if hidden:
+            raise Stop(f"{label} 的 {key}，focus 裡有看不見的字元：{'、'.join(hidden)}。"
+                       "讀 diff 的人看不到它們，審閱者卻會收到；刪掉再重跑")
     return [values[key] for key in keys]
 
 
@@ -211,16 +232,18 @@ def sort_out(mine, pack, builtin, reasons):
         there = pack.get(key) or builtin.get(key)
         same = there and (there["focus"], there.get("needsSrt")) == (lens["focus"], lens.get("needsSrt"))
         where = "pack" if key in pack else "built-in"
+        srt = ["true" if x and x.get("needsSrt") else "空白" for x in (there, lens)]
+        srt = f"needsSrt：上游是 {srt[0]}，你的是 {srt[1]}" if there and srt[0] != srt[1] else ""
         if same:
             asides.append(f"略過 {key}：上游已經有相同內容（{where}）")
             continue
         if there and key not in reasons:
             unanswered.append(f"{key} 會取代上游 {where} 的同名 lens，對所有人生效。先看過被取代的原文，"
-                              f"確定要換再加 --override-reason {key}=<為什麼原本那條不夠用>\n"
-                              f"    原文：{there['focus']}")
+                              f"確定要換再加 --override-reason '{key}=<為什麼原本那條不夠用>'\n"
+                              + (f"    {srt}\n" if srt else "") + f"    原文：{there['focus']}")
             continue
         if there:
-            did.append(f"取代 {key}（{where} 的那條），理由：{reasons[key]}")
+            did.append(f"取代 {key}（{where} 的那條），理由：{reasons[key]}" + (f"（{srt}）" if srt else ""))
         else:
             did.append(f"新增 {key}")
             if has_flag:
@@ -239,9 +262,12 @@ def sort_out(mine, pack, builtin, reasons):
 
 def prepare(tmp, profile, mine, reasons, env):
     repo, url = tmp / "repo", os.environ.get("PAI_CONTRIB_UPSTREAM_URL") or f"https://github.com/{UPSTREAM}.git"
-    # hooksPath：使用者全域的 hook 可能改檔或擋 commit，這裡的內容只該是下面寫的那三個檔
-    git = ["git", "-c", "core.hooksPath=/dev/null", "-C", repo]
-    run(["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", url, repo], f"clone {url} 失敗", env=env)
+    # 使用者全域的設定不該影響這個 clone：hook 可能改檔或擋 commit，忽略清單會擋掉新的 CSV，autocrlf 會改掉腳本的換行。
+    # useConfigOnly：沒設定 email 時 git 會用帳號與主機名湊一個，推出去就公開了。
+    git = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.useConfigOnly=true"]
+    run([*git, "clone", "--quiet", "--origin", "origin", "--config", "core.excludesFile=/dev/null",
+         "--config", "core.autocrlf=false", url, repo], f"clone {url} 失敗", env=env)
+    git += ["-C", repo]
     base = run([*git, "rev-parse", "HEAD"], "上游沒有任何 commit", env=env).strip()
     main_branch = run([*git, "branch", "--show-current"], "讀不到上游的預設分支", env=env).strip()
     for need in (f"{PACK}/scripts/validate.py", f"{MAIN}/bin/pai-list-profiles", f"{MAIN}/bin/pai-parse-lens-csv"):
@@ -260,7 +286,11 @@ def prepare(tmp, profile, mine, reasons, env):
     digest = hashlib.sha256(json.dumps([profile, send], sort_keys=True).encode()).hexdigest()[:8]
     branch = f"lens/{profile}-{send[0]['key']}-{digest}"          # 內容決定名字：同樣的東西重跑不會變成第二條
     if run([*git, "branch", "--remotes", "--list", f"origin/{branch}"], "讀不到上游的分支", env=env).strip():
-        raise Stop(f"同樣的內容已經推過，在上游的 {branch}。去看那條分支的 PR，不必再備一條")
+        if run([*git, "branch", "--remotes", "--contains", base, "--list", f"origin/{branch}"], "讀不到上游的分支", env=env).strip():
+            raise Stop(f"同樣的內容已經推過，在上游的 {branch}。去看那條分支的 PR，不必再備一條")
+        raise Stop(f"同樣的內容已經推過，在上游的 {branch}，但上游的 {main_branch} 在那之後前進了，那條分支可能已經撞到版本號或衝突。"
+                   f"PR 還能合併就用它；不能的話，先刪掉那條分支再重跑（它的 PR 會跟著關閉）：\n"
+                   f"  gh api -X DELETE repos/{UPSTREAM}/git/refs/heads/{branch}")
     old, new, files = bump(repo)
     files[csv_rel] = edit_pack(repo / csv_rel, send)
 
@@ -274,8 +304,11 @@ def prepare(tmp, profile, mine, reasons, env):
     if parse(parser, repo / csv_rel, env) != list(want.values()):
         raise Stop(f"寫進 {csv_rel} 之後讀回的內容不對，沒有備好分支")
 
-    keys = "、".join(l["key"] for l in send)
-    title = f"feat(pai-lenses): {profile} 的 lens：{keys}（{old} → {new}）"
+    for n in range(len(send), 0, -1):
+        keys = "、".join(l["key"] for l in send[:n]) + (f" 等 {len(send)} 條" if n < len(send) else "")
+        title = f"feat(pai-lenses): {profile} 的 lens：{keys}（{old} → {new}）"
+        if len(title) <= MAX_TITLE:
+            break
     run([*git, "add", "--", *files], "git add 失敗", env=env)
     run([*git, "commit", "--quiet", "-m", title], "git commit 失敗", env=env)
     changed = run([*git, "diff", "--name-only", base, "HEAD"], "git diff 失敗", env=env).split("\n")[:-1]
@@ -283,6 +316,8 @@ def prepare(tmp, profile, mine, reasons, env):
         raise Stop(f"commit 的內容不是預期的那三個檔（實際：{changed}），沒有備好分支")
     checked = run([sys.executable, repo / PACK / "scripts/validate.py", "--base", base],
                   "上游的 validate.py 沒過，沒有備好分支", cwd=repo, env=env)
+
+    who = run([*git, "log", "-1", "--format=%an <%ae>%n%cn <%ce>"], "讀不到 commit 的作者", env=env).splitlines()
 
     body = tmp / "pr-body.md"
     body.write_text("\n".join([
@@ -297,6 +332,7 @@ def prepare(tmp, profile, mine, reasons, env):
         f"上游：{url} 的 {main_branch}（{base[:12]}）",
         *(f"  {line}" for line in did + asides),
         f"  pai-lenses {old} → {new}（兩處）",
+        f"  commit 的作者（推出去就會公開）：{'、'.join(dict.fromkeys(who))}",
         *(f"  validate.py 的提醒：{line.split('::', 2)[2]}" for line in checked.splitlines() if line.startswith("::warning")),
         "",
         f"分支備好了：{branch}",
@@ -307,6 +343,7 @@ def prepare(tmp, profile, mine, reasons, env):
         f"  git -C {q(repo)} push -u origin {branch}",
         f"  cd {q(repo)} && gh pr create --repo {UPSTREAM} --base {q(main_branch)} --title {q(title)} --body-file {q(body)}",
         "",
+        "一次只推一條：這條合併之後，再備下一條。同時開著兩條會寫同一個版本號，後合併的那條要重備。",
         "沒有上游寫入權限的人，先在 clone 裡跑 `gh repo fork --remote`（origin 會改成你的 fork），上面兩行照舊。",
         f"不送了就刪掉 {q(tmp)}。本機的 CSV 沒有動；PR 合併、你也更新到含它的版本之前，不要刪本機那條。"]))
 
@@ -316,7 +353,7 @@ def parse_args():
                                  description="把本機 user 層的 lens 備成公共 lens pack 的一條驗證過的分支（不推送）。")
     ap.add_argument("profile")
     ap.add_argument("key", nargs="+")
-    ap.add_argument("--override-reason", action="append", default=[], metavar="KEY=理由")
+    ap.add_argument("--override-reason", action="append", default=[], metavar="'KEY=理由'")
     args = ap.parse_args()
     if not PROFILE.fullmatch(args.profile):
         ap.error(f"profile 名只能是小寫英數與 -、英數開頭（收到 {args.profile!r}）")
@@ -328,13 +365,15 @@ def parse_args():
         key, _, reason = item.partition("=")
         reason = " ".join(reason.split())
         if key not in args.key or key in reasons or not reason:
-            ap.error(f"--override-reason 要寫成 KEY=理由，KEY 是這次選的 lens、只給一次、理由不能空白（收到 {item!r}）")
+            ap.error(f"--override-reason 要寫成 'KEY=理由'，KEY 是這次選的 lens、只給一次、理由不能空白（收到 {item!r}）")
         reasons[key] = reason
-    return args.profile, list(dict.fromkeys(args.key)), reasons
+    return args.profile, sorted(set(args.key)), reasons         # 排序：分支名不隨 key 的順序變
 
 
 def main():
     profile, keys, reasons = parse_args()
+    for sig in (signal.SIGTERM, signal.SIGHUP):          # 轉成一般的結束，下面的 finally 才清得到臨時目錄
+        signal.signal(sig, lambda number, _: sys.exit(128 + number))
     user_dir = Path(os.environ.get("PAI_USER_LENS_DIR") or Path.home() / ".claude" / "pai-lenses")
     tmp = None
     try:

@@ -18,6 +18,21 @@ setup_file() {
   cp -R "$root/plugins/pai-lenses" "$seed/plugins/"
   cp -R "$root/$p/.claude-plugin" "$root/$p/bin" "$root/$p/references" "$root/$p/skills" "$root/$p/workflows" "$seed/$p/"
   find "$seed" -name __pycache__ -prune -exec rm -rf {} +
+  # pack 換成固定的內容：貢獻一條 lens 就會改版本與條數，下面的期望值不能跟著它變
+  rm -rf "$seed/plugins/pai-lenses/lenses"
+  mkdir "$seed/plugins/pai-lenses/lenses"
+  printf 'key,focus,needsSrt,override\ndocs-vs-code,"文件與程式碼對不對得上：(1) 旗標, (2) 預設值",,\n' > "$seed/plugins/pai-lenses/lenses/code.csv"
+  python3 - "$seed/plugins/pai-lenses/.claude-plugin/plugin.json" "$seed/.claude-plugin/marketplace.json" <<'PY'
+import json, sys
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    for entry in d.get("plugins", [d]):
+        if entry["name"] == "pai-lenses":
+            entry["version"] = "0.2.0"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+PY
   git -C "$seed" init -q
   git -C "$seed" add -A
   git -C "$seed" commit -qm seed
@@ -100,7 +115,7 @@ upstream_edit() {
 @test "[39-03][39-04] 不 fork：有東西可送與沒東西可送都不呼叫 gh（contribute() 逐次檢查）" {
   contribute code perf
   [ "$status" -eq 0 ]
-  cp "${BATS_TEST_DIRNAME}/../../pai-lenses/lenses/code.csv" "$MINE/code.csv"
+  git -C "$UP" show "main:$PACK" > "$MINE/code.csv"
   contribute code docs-vs-code
   [ "$status" -eq 4 ]
   [[ "$output" == *"已經有"* && "$output" != *"push -u"* ]]
@@ -145,7 +160,7 @@ upstream_edit() {
 @test "[39-09] 任何結局都不叫使用者刪本機的 lens" {
   contribute code perf
   [[ "$output" == *"合併"* && "$output" == *"不要刪"* ]]
-  cp "${BATS_TEST_DIRNAME}/../../pai-lenses/lenses/code.csv" "$MINE/code.csv"
+  git -C "$UP" show "main:$PACK" > "$MINE/code.csv"
   contribute code docs-vs-code
   [[ "$output" != *"可刪"* && "$output" != *"可以刪"* ]]
   run grep -E '可刪|可以刪' "$SKILL"
@@ -215,8 +230,8 @@ upstream_edit() {
   printf 'key,focus\nsecurity,我的版本\nperf,查效能\n' > "$MINE/code.csv"
   contribute code perf security
   [ "$status" -eq 3 ]
-  [[ "$output" == *"--override-reason security="* && "$output" == *"攻擊者"* ]]
-  [[ "$output" != *"--override-reason perf="* ]]
+  [[ "$output" == *"--override-reason 'security="* && "$output" == *"攻擊者"* ]]
+  [[ "$output" != *"--override-reason 'perf="* ]]
   nothing_left
 }
 
@@ -257,14 +272,14 @@ upstream_edit() {
 }
 
 @test "取代 pack 裡既有的一條：原地換掉、不加第二列、override 欄維持空白；沒給理由 → exit 3" {
-  upstream_edit "printf 'mid,上游的,,\\ntail,尾,,\\n' >> $PACK"
+  upstream_edit "printf 'mid,上游的,,\\n\"tail\",尾,,\\n' >> $PACK"
   printf 'key,focus,needsSrt,override\nmid,我的,,true\n' > "$MINE/code.csv"
   contribute code mid
   [ "$status" -eq 3 ]
   contribute code mid --override-reason mid=更完整
   [ "$status" -eq 0 ]
   tail -2 "$(clone)/$PACK" | head -1 | grep -qx 'mid,我的,,'
-  [ "$(tail -1 "$(clone)/$PACK")" = 'tail,尾,,' ]
+  [ "$(tail -1 "$(clone)/$PACK")" = '"tail",尾,,' ]      # 不必要的引號也照留：別的列是原文，不是重寫
 }
 
 @test "給了理由但其實是新增 → 說理由沒用到，PR 描述不寫取代" {
@@ -502,6 +517,246 @@ PY
   [ "$status" -eq 2 ]
   contribute code perf --push
   [ "$status" -eq 2 ]
+}
+
+# ── #39 verify 第 1 輪 ──
+
+@test "r1 H1 備好的分支上，這份測試自己照樣綠：不看 pack 現在的版本與條數" {
+  contribute code perf
+  [ "$status" -eq 0 ]
+  mkdir "$(clone)/plugins/parallel-ai-agents/test"
+  cp "$BATS_TEST_FILENAME" "$(clone)/plugins/parallel-ai-agents/test/"
+  run env -u GIT_CONFIG_GLOBAL -u PAI_CONTRIB_UPSTREAM_URL bats -f '^\[39-(03|05|09|11|27|29)\]' \
+    "$(clone)/plugins/parallel-ai-agents/test/${BATS_TEST_FILENAME##*/}"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -cE '^ok |✓')" = 6 ]
+}
+
+@test "r1 H1 備好的分支上，同一個 PR 的另一個 job（test_validate.py）也照樣綠：它自己寫版本號，不能跟真的版本撞" {
+  contribute code perf
+  [ "$status" -eq 0 ]
+  mkdir "$(clone)/plugins/parallel-ai-agents/test"
+  cp "${BATS_TEST_DIRNAME}/oracle_history.py" "$(clone)/plugins/parallel-ai-agents/test/"   # test_validate.py 要它的 git_env
+  cd "$(clone)/plugins/pai-lenses/scripts"
+  run python3 test_validate.py ValidateTest.test_changed_lens_without_bump_is_error_and_with_bump_passes \
+    ValidateTest.test_one_sided_bump_is_error_and_two_sided_passes ValidateTest.test_event_semantics_differ_between_push_and_default
+  [ "$status" -eq 0 ]
+}
+
+@test "r1 M1 focus 沒包雙引號、只有一兩個逗號（欄位數沒超過 header）→ exit 1，還沒 clone" {
+  for row in 'perf,複雜度, 重算' 'perf,複雜度, 重算, 快取' 'perf, "複雜度, 重算"' 'perf,查效能,是,'; do
+    printf 'key,focus,needsSrt,override\n%s\n' "$row" > "$MINE/code.csv"
+    contribute code perf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"雙引號"* && "$output" == *"needsSrt"* ]]
+  done
+  no_clone
+}
+
+@test "r1 M1 needsSrt／override 的合法寫法（不分大小寫、含空白）照收" {
+  for v in '' 0 False no 1 ' TRUE ' yes; do
+    printf 'key,focus,needsSrt,override\nperf,查效能,%s,%s\n' "$v" "$v" > "$MINE/code.csv"
+    contribute code perf
+    [ "$status" -eq 0 ]
+    rm -rf "$TMPDIR"/pai-contribute-*
+  done
+}
+
+@test "r1 M2 已經推過、但上游在那之後前進了 → 說要先刪掉那條分支；照做之後備得出來" {
+  contribute code perf
+  branch=$(git -C "$(clone)" branch --show-current)
+  git -C "$(clone)" push -q origin HEAD
+  rm -rf "$TMPDIR"/pai-contribute-*
+  contribute code perf
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"不必再備"* && "$output" != *"DELETE"* ]]
+  upstream_edit 'echo x > other.txt'
+  contribute code perf
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"不必再備"* && "$output" == *"PR 會跟著關閉"* ]]
+  del=$(printf '%s\n' "$output" | grep -E '^ +gh api ')
+  cd "$HOME"                                             # 使用者不一定在 git repo 裡
+  ( PATH="$SHIM:$PATH"; eval "$del" ) || true
+  ref=$(sed -n 's|^gh api -X DELETE repos/PsychQuant/parallel-ai-agents/git/||p' "$CALLS")
+  [ "$ref" = "refs/heads/$branch" ]
+  : > "$CALLS"
+  git -C "$UP" update-ref -d "$ref"
+  contribute code perf
+  [ "$status" -eq 0 ]
+}
+
+@test "r1 M2 輸出與 SKILL.md 都說：前一條合併後才備下一條（兩條會寫同一個版本號）" {
+  contribute code perf
+  [[ "$output" == *"這條合併之後，再備下一條"* ]]
+  grep -q '前一條合併之後，再備下一條' "$SKILL"
+}
+
+@test "r1 M3 輸出寫出 commit 的作者；與 committer 不同時兩個都寫" {
+  contribute code perf
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"會公開"*"tester <t@example.com>"* ]]
+  rm -rf "$TMPDIR"/pai-contribute-*
+  GIT_COMMITTER_NAME=other GIT_COMMITTER_EMAIL=o@example.com contribute code perf
+  [[ "$output" == *"tester <t@example.com>"*"other <o@example.com>"* ]]
+}
+
+@test "r1 M3 沒設定 email → exit 1；不拿帳號與主機名湊一個出來公開" {
+  export GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+  printf '[user]\n\tname = tester\n' > "$GIT_CONFIG_GLOBAL"
+  contribute code perf
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"user.useConfigOnly"* || "$output" == *"auto-detection is disabled"* ]]
+  nothing_left
+}
+
+@test "r1 判定 本機 needsSrt=1、上游同 key 同 focus 但沒標 → 不是「上游已經有」" {
+  upstream_edit "printf 'mid,同一段,,\\n' >> $PACK"
+  printf 'key,focus,needsSrt,override\nmid,同一段,1,\n' > "$MINE/code.csv"
+  contribute code mid
+  [ "$status" -eq 3 ]
+}
+
+@test "r1 判定 pack 已經取代了 built-in → 拿來比的是 pack 那一條，不是 built-in" {
+  upstream_edit "printf 'security,pack 的版本,,true\\n' >> $PACK"
+  printf 'key,focus,needsSrt,override\nsecurity,我的版本,,\n' > "$MINE/code.csv"
+  contribute code security
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"pack 的版本"* ]]
+}
+
+@test "r1 判定 上游的 validate.py 拿得到 --base（沒有它就不查有沒有 bump）" {
+  upstream_edit 'printf "import sys\nsys.exit(0 if \"--base\" in sys.argv else \"no base\")\n" > plugins/pai-lenses/scripts/validate.py'
+  contribute code perf
+  [ "$status" -eq 0 ]
+}
+
+@test "r1 L8 只用環境變數給的 git 設定（作者、鏡像網址）照樣有效；PAI_HARNESS 不會讓它去問別份 harness" {
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=3 PAI_HARNESS="$HOME/none.js"
+  export GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=envname GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=env@example.com
+  export GIT_CONFIG_KEY_2="url.$UP.insteadOf" GIT_CONFIG_VALUE_2=https://mirror.invalid/x.git
+  export PAI_CONTRIB_UPSTREAM_URL=https://mirror.invalid/x.git
+  contribute code perf
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"envname <env@example.com>"* ]]
+}
+
+@test "r1 L1 使用者的 clone.defaultRemoteName 不影響：印出的 push 能用，已推過也查得到" {
+  cp "$GIT_CONFIG_GLOBAL" "$HOME/gitconfig"
+  export GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+  git config --global clone.defaultRemoteName upstream
+  contribute code perf
+  [ "$status" -eq 0 ]
+  eval "$(printf '%s\n' "$output" | grep -E '^ +git -C .* push -u origin ')"
+  rm -rf "$TMPDIR"/pai-contribute-*
+  contribute code perf
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"已經推過"* ]]
+}
+
+@test "r1 L1 使用者全域忽略 *.csv → 新的 profile CSV 照樣進得了 commit" {
+  cp "$GIT_CONFIG_GLOBAL" "$HOME/gitconfig"
+  export GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+  echo '*.csv' > "$HOME/ignore"
+  git config --global core.excludesFile "$HOME/ignore"
+  printf 'key,focus\nsrt,對逐字稿\n' > "$MINE/lecture.csv"
+  contribute lecture srt
+  [ "$status" -eq 0 ]
+  git -C "$(clone)" show --stat --format= HEAD | grep -q lecture.csv
+}
+
+@test "r1 L1 使用者設了 core.autocrlf=true → 照常完成，寫進去的仍是 LF" {
+  cp "$GIT_CONFIG_GLOBAL" "$HOME/gitconfig"
+  export GIT_CONFIG_GLOBAL="$HOME/gitconfig"
+  git config --global core.autocrlf true
+  contribute code perf
+  [ "$status" -eq 0 ]
+  run grep -c $'\r' "$(clone)/$PACK"
+  [ "$output" = 0 ]
+}
+
+@test "r1 L2 同樣幾條、key 的順序不同 → 同一個分支名" {
+  printf 'cache,查快取\n' >> "$MINE/code.csv"
+  contribute code perf cache
+  first=$(git -C "$(clone)" branch --show-current)
+  rm -rf "$TMPDIR"/pai-contribute-*
+  contribute code cache perf
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$(clone)" branch --show-current)" = "$first" ]
+}
+
+@test "r1 L3 一次送很多條 → 標題不超過 GitHub 的 256 字，寫明共幾條；全部的 key 在 PR 描述裡" {
+  keys=$(for i in $(seq 10 21); do echo "a-rather-long-lens-key-for-the-title-$i"; done)
+  { echo key,focus; for k in $keys; do echo "$k,查"; done; } > "$MINE/code.csv"
+  contribute code $keys
+  [ "$status" -eq 0 ]
+  title=$(git -C "$(clone)" log -1 --format=%s)
+  [ "$(printf %s "$title" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode()) <= 256)')" = True ]
+  [[ "$title" == *"title-10"*"等 12 條"*"0.2.0 → 0.3.0"* && "$output" == *"--title '$title'"* ]]
+  [ "$(grep -c '^- 新增 ' "$TMPDIR"/pai-contribute-*/pr-body.md)" = 12 ]
+}
+
+@test "r1 L4 與 built-in 只差 needsSrt → exit 3 說出差在哪；取代後輸出與 PR 描述也說" {
+  python3 - "${BATS_TEST_DIRNAME}/../references/builtin-lenses.csv" "$MINE/lecture.csv" > "$HOME/key" <<'PY'
+import csv, sys
+row = [r for r in csv.DictReader(open(sys.argv[1], encoding="utf-8", newline="")) if r["profile"] == "lecture" and r["needsSrt"] == "true"][0]
+csv.writer(open(sys.argv[2], "w", encoding="utf-8", newline="")).writerows([["key", "focus"], [row["key"], row["focus"]]])
+print(row["key"])
+PY
+  key=$(cat "$HOME/key")
+  contribute lecture "$key"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"needsSrt"*"true"*"空白"* ]]
+  contribute lecture "$key" --override-reason "$key=不需要逐字稿"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"needsSrt"*"true"*"空白"* ]]
+  grep -q '取代.*needsSrt.*true.*空白' "$TMPDIR"/pai-contribute-*/pr-body.md
+}
+
+@test "r1 L5 exit 3 印出的 --override-reason 原樣貼進 shell 能跑；範例都用單引號包" {
+  printf 'key,focus\nsecurity,我的版本\n' > "$MINE/code.csv"
+  contribute code security
+  [ "$status" -eq 3 ]
+  hint=$(printf '%s\n' "$output" | grep -oE -- "--override-reason '[^']*'")
+  eval "contribute code security $hint"
+  [ "$status" -eq 0 ]
+  run grep -nE -- '--override-reason (KEY|\{)' "$SKILL" "$BIN"
+  [ "$status" -eq 1 ]
+}
+
+@test "r1 L6 focus 裡有看不見的字元（NUL、ESC、雙向控制、零寬、tag）→ exit 1 並指出是哪個；換行與 tab 不算" {
+  for c in '\0' '\033' '\342\200\256' '\342\200\213' '\363\240\201\201'; do
+    printf 'key,focus\nperf,"查'"$c"'效能"\n' > "$MINE/code.csv"
+    contribute code perf
+    [ "$status" -eq 1 ]
+  done
+  [[ "$output" == *"U+E0041"* ]]
+  no_clone
+  printf 'key,focus\nperf,"查\t效能\n第二行 👩‍💻"\n' > "$MINE/code.csv"
+  contribute code perf
+  [ "$status" -eq 0 ]
+}
+
+@test "r1 L7 沒選到的列引號寫錯 → 說出讀到第幾行，讓人知道不是選的那一列" {
+  printf 'key,focus\nperf,查效能\nother,"a "b" c"\n' > "$MINE/code.csv"
+  contribute code perf
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"第 3 行"* ]]
+  no_clone
+}
+
+@test "r1 I1 執行中收到 SIGTERM／SIGHUP → 臨時目錄也清掉" {
+  mv "$SHIM/git" "$SHIM/git-real"
+  printf '#!/bin/sh\ncase "$*" in *clone*) : > "%s/cloning"; exec sleep 30 ;; esac\nexec "%s/git-real" "$@"\n' "$HOME" "$SHIM" > "$SHIM/git"
+  chmod +x "$SHIM/git"
+  for sig in TERM:143 HUP:129; do
+    rm -f "$HOME/cloning"
+    PATH="$SHIM:$PATH" python3 "$BIN" code perf 3>&- & pid=$!
+    for _ in $(seq 100); do [ -e "$HOME/cloning" ] && break; sleep 0.1; done
+    kill -"${sig%:*}" "$pid"
+    code=0; wait "$pid" || code=$?
+    [ "$code" = "${sig#*:}" ]
+    nothing_left
+  done
 }
 
 @test "profile 名與 collector 用同一個字元集：底線、斜線、大寫 → exit 2，一個 git 指令都沒跑" {
