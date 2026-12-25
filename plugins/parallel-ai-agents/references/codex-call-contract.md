@@ -33,7 +33,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   `name` 固定、`strict` 固定開啟，沒有關閉的旗標（非 strict 只是提示，等於沒鎖）。送出前驗證，任一項不符
   exit `1`、**在讀 auth 之前**、`--detach` 下也不建立 run：檔案不存在／不可讀／是目錄；不是合法 JSON（含空檔與尾逗號——
   Foundation 的 `JSONSerialization` 接受尾逗號，原文又是原樣送出，所以另外掃描字串外的尾逗號）；頂層不是 object（陣列或純量）；旗標給了兩次。schema 是否符合 strict 模式的規則由後端判定，錯誤經既有的
-  HTTP 錯誤路徑轉出（截至 500 字；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
+  HTTP 錯誤路徑轉出（上限見下面 `--auth` 的「非 200 的訊息」；實測 `code: invalid_json_schema`，訊息指出違反哪一條）。
   回覆端**只接受狀態為 `completed` 的回覆**：拒答（`response.refusal.delta`）、狀態 `incomplete`、沒收到完成事件
   或其他狀態、輸出不是合法 JSON（含尾逗號）、或不是 JSON object → exit 非零、**不寫檔**。`response.completed` 的
   `status` 欄位缺少或不是字串時，依事件類型視為 completed（`response.incomplete` 同理視為 incomplete）。
@@ -73,10 +73,13 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   - 旗標的值不是 `chatgpt` 或 `api-key` → exit `1`，**訊息不重印那個值**（誤把 key 貼在這裡時不會被印出來）。
     旗標給了兩次 → exit `1`。與 `--poll`／`--abort`／`--force-reap` 並用 → exit `1`。
   - **非 200 的訊息（只有 `api-key` 這條路不同）**：開頭是 `HTTP <status> (error.code=<code> error.type=<type>): `，
-    後面接回應本體的前 500 字；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
+    後面接回應本體（處理與上限見下一條）；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
     沒有就是 `none`。呼叫端靠這兩個欄位分辨速率限制、計費停用、tier 不被允許。HTTP 401 的開頭是
     `HTTP 401: the API key was rejected (error.code=… error.type=…) — …`，不提 ChatGPT 登入的修法。回應本體若含有
-    key 的原文，該段換成 `[api key removed]`。`chatgpt` 這條路的訊息維持 `HTTP <status>: <本體前 500 字>`。
+    key 的原文，該段換成 `[api key removed]`。`chatgpt` 這條路的訊息是 `HTTP <status>: <本體>`。
+  - **回應本體怎麼印（#98；兩條路相同）**：與串流內 error 事件的訊息同一套處理：剝掉控制字元（換行與 tab 保留）
+    與不可見字元，移除 key 原文，最後截到 2,000 bytes、20 行（先到者為準），截過的結尾是 `…(truncated)`。
+    以前只取前 500 個字（grapheme cluster），不剝任何字元，cluster 的長度也沒有上限。
 - **用量行（#112；兩條路都印）**：回覆結束後、檢查輸出之前，stderr 多一行
   `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件
   （`response.completed`／`response.incomplete`）的 `response.usage`：`input_tokens`、`input_tokens_details.cached_tokens`、
@@ -279,6 +282,8 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - `--_selftest-end clean|timeout`（#28）：只能與 `--_selftest-stream` 並用（否則 exit `1`）。決定重播的 200 串流
   怎麼結束：`clean`（預設）是正常結束；`timeout` 以真實串流在 `--max-time` 到期時收到的同一個
   `NSURLErrorTimedOut` 結束，用來測「有傳輸錯誤時不處理殘留的事件，逾時分類不被蓋掉」。其他值一律 exit `1`。
+- `--_selftest-status N`（#98）：只能與 `--_selftest-stream` 並用（否則 exit `1`）。把事件檔當成 HTTP 狀態 `N`
+  （`100`–`599`，其他值 exit `1`）的回應本體重播：位元組走真實串流的非 200 路徑，照 `--auth` 的路徑產生訊息。
 
 ## 8. 穩定性承諾
 
@@ -308,7 +313,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
   任何檔案，**不**保證環境不被讀取（§6 第一列：同 uid 在模型之外）。Codex CLI 的文件對 `CODEX_API_KEY` 的要求相同：
   只設在需要它的那一次呼叫上。
 - **`--auth api-key`：回應本體裡的 key 只移除與環境裡的值逐字相同的那一段（#112）**。API 以遮罩或截斷的形式回印 key
-  時，那一段照原樣出現在錯誤訊息的 500 字摘錄裡。
+  時，那一段照原樣出現在錯誤訊息裡。
 - **`--auth api-key` 的 body 與 `chatgpt` 那條路逐欄相同（#112）**，包括 `include: ["reasoning.encrypted_content"]`、
   `tool_choice`、`parallel_tool_calls` 與 `text.verbosity`。公開的 Responses API 是否接受每一個欄位由 API 判定，
   被拒時經上面的非 200 訊息轉出；本工具不為這條路另組 body。

@@ -273,13 +273,14 @@ func errorFieldToken(_ value: Any?) -> String {
 // With --auth api-key (#112):
 //   - `error.code` and `error.type` are named up front, so a caller can tell a rate limit (retry later)
 //     from a billing stop or a tier the project may not use (retrying does not help) without parsing
-//     the 500-character body excerpt;
+//     the body excerpt;
 //   - 401 says the key was rejected and does not point the reader at the ChatGPT sign-in;
 //   - the key itself is removed from the excerpt if the API echoed it.
+// On both routes the body is shown through sanitizeBackendText (#98): the backend writes it, and a 4xx
+// quotes back parts of the request.
 func httpErrorMessage(status: Int, body: String, auth: String, secret: String? = nil) -> String {
-    guard auth == AUTH_API_KEY else { return "HTTP \(status): \(body.prefix(500))" }
-    var shown = body
-    if let key = secret, !key.isEmpty { shown = shown.replacingOccurrences(of: key, with: "[api key removed]") }
+    let shown = sanitizeBackendText(body, secret: auth == AUTH_API_KEY ? secret : nil)
+    guard auth == AUTH_API_KEY else { return "HTTP \(status): \(shown)" }
     var fields = "error.code=none error.type=none"
     if let data = body.data(using: .utf8),
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -289,7 +290,7 @@ func httpErrorMessage(status: Int, body: String, auth: String, secret: String? =
     let head = status == 401
         ? "HTTP 401: the API key was rejected (\(fields)) — check the key in CODEX_API_KEY / OPENAI_API_KEY and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
         : "HTTP \(status) (\(fields))"
-    return "\(head): \(shown.prefix(500))"
+    return "\(head): \(shown)"
 }
 
 // MARK: - Token usage (#112)
@@ -343,9 +344,8 @@ func extractErrorMessage(_ json: [String: Any]) -> String {
 /// Why this ships with #25 instead of joining #28's deferral pile: before this change the
 /// shape the backend actually emits (`error.message`) matched none of the paths and
 /// collapsed to the constant — the sink was dead in practice. Adding the path is what
-/// makes it live, so the cap belongs to the same change. The two sibling external-text
-/// sites already truncate identically (`body.prefix(500)`); this makes the third
-/// consistent instead of leaving the newest one as the only uncapped route.
+/// makes it live, so the cap belongs to the same change. Every non-200 body goes through
+/// here too since #98 (httpErrorMessage), in place of a bare 500-Character cut.
 ///
 /// C0/DEL/C1 are stripped because this text is written straight to a TTY and also reaches
 /// an agent's context via the Bash tool. Newline and tab are kept for readability — NOT
@@ -361,19 +361,25 @@ func extractErrorMessage(_ json: [String: Any]) -> String {
 /// with no truncation marker. Bytes and lines are what a TTY and a token budget actually
 /// spend, so those are what we cap (#25 R6).
 ///
-/// Remaining sanitization gaps — bidi overrides (U+202A–U+202E, U+2066–U+2069), the
-/// Unicode Tags block, U+FEFF, U+2028/U+2029, the two sibling `body.prefix(500)` sites
-/// that share the Character-counting flaw, and the forgeable in-band marker — are tracked
-/// in #101. They need one coherent pass over every backend-text sink, not a fourth
-/// piecemeal edit here.
-func sanitizeBackendText(_ raw: String) -> String {
-    let stripped = String(String.UnicodeScalarView(raw.unicodeScalars.filter { s in
+/// Remaining sanitization gaps — U+2028/U+2029, the `body.prefix(500)` of a failed token
+/// refresh, and the forgeable in-band marker — are tracked in #101. They need one coherent
+/// pass over every backend-text sink, not a fourth piecemeal edit here.
+///
+/// `secret` (#112): an API key to take out of the text. It is removed after the stripping, so a key
+/// split by an invisible character is not joined back together, and before the clamp, so a key at the
+/// cut is not half shown.
+func sanitizeBackendText(_ raw: String, secret: String? = nil, maxBytes: Int = 2000, maxLines: Int = 20) -> String {
+    var stripped = String(String.UnicodeScalarView(raw.unicodeScalars.filter { s in
         if s.value == 0x0A || s.value == 0x09 { return true }          // keep \n, \t
         if s.value < 0x20 || s.value == 0x7F { return false }           // C0 + DEL
         if s.value >= 0x80 && s.value <= 0x9F { return false }          // C1
         return true
     }))
-    return clampToBudget(stripped)
+    stripped = stripInvisibleUnicode(stripped)
+    if let key = secret, !key.isEmpty {
+        stripped = stripped.replacingOccurrences(of: key, with: "[api key removed]", options: .literal)
+    }
+    return clampToBudget(stripped, maxBytes: maxBytes, maxLines: maxLines)
 }
 
 /// Byte + line budget. Truncates on whichever limit is hit first.
@@ -423,11 +429,6 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if statusCode != 200 {
-            // Buffer error body for reporting
-            firstBytes = (firstBytes ?? Data()) + data
-            return
-        }
         ingest(data)
     }
 
@@ -442,6 +443,11 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     // failed with "no completion event", and a lost delta could leave a shorter but still valid answer.
     // So bytes are buffered as they arrive and only complete events are decoded.
     func ingest(_ data: Data) {
+        if statusCode != 200 {
+            // Buffer error body for reporting
+            firstBytes = (firstBytes ?? Data()) + data
+            return
+        }
         buffer.append(data)
         drain()
     }
@@ -687,9 +693,7 @@ func serializeRequestBody(_ body: [String: Any], jsonSchema: String?, sortedKeys
 // goes through the same sanitizer as the background path's status line: it reaches the caller's terminal,
 // and agents read this stderr.
 func structuredOutputProblem(text: String, refusal: String, terminalStatus: String?, incompleteReason: String?) -> String? {
-    func shown(_ s: String, _ bytes: Int) -> String {
-        clampToBudget(stripInvisibleUnicode(sanitizeBackendText(s)), maxBytes: bytes, maxLines: 3)
-    }
+    func shown(_ s: String, _ bytes: Int) -> String { sanitizeBackendText(s, maxBytes: bytes, maxLines: 3) }
     let said = refusal.trimmingCharacters(in: .whitespacesAndNewlines)
     if !said.isEmpty { return "Codex refused to answer: \(shown(said, 500))" }
     switch terminalStatus {
@@ -1770,6 +1774,7 @@ struct Args {
     var selftestStream: String?           // hidden test hook (#92): replay an SSE capture, send nothing
     var selftestCuts: String?             // hidden test hook (#28): split the replayed capture at byte offsets
     var selftestEnd: String?              // hidden test hook (#28): how the replayed stream ends — clean | timeout
+    var selftestStatus: String?           // hidden test hook (#98): the HTTP status the replay answers with (default 200)
     var selftestErrorExtract: String?   // hidden test hook (#25); see --selftest-error-extract
     var selftestClassify: (String, Int)?  // hidden test hook (R4-L1): --_selftest-classify DOMAIN CODE
     var selftestPrelockSleep: Int?        // hidden test hook (Codex R4 #3): worker sleeps BEFORE locking
@@ -1832,6 +1837,9 @@ func parseArgs() -> Args {
         // Hidden test hook (#28), only with --_selftest-stream: "timeout" ends the replay with the same
         // NSURLErrorTimedOut a live stream gets, so the "no flush on a transport error" rule is testable.
         case "--_selftest-end": a.selftestEnd = next()
+        // Hidden test hook (#98), only with --_selftest-stream: the capture is the body of a response with
+        // this status (100-599) instead of a 200 stream, so the non-200 path sees raw bytes as it does live.
+        case "--_selftest-status": a.selftestStatus = next()
         // Hidden test hook (#25) — deliberately absent from --help. Feeds one SSE
         // event payload through extractErrorMessage and prints the result; sends no
         // HTTP. Exists because CODEX_URL is a hardcoded constant with no injection
@@ -1969,6 +1977,7 @@ if a.selftestPayload && modes > 0 { die("--_selftest-payload is only supported i
 if a.selftestStream != nil && modes > 0 { die("--_selftest-stream is only supported in synchronous mode") }
 if a.selftestCuts != nil && a.selftestStream == nil { die("--_selftest-cuts requires --_selftest-stream") }
 if a.selftestEnd != nil && a.selftestStream == nil { die("--_selftest-end requires --_selftest-stream") }
+if a.selftestStatus != nil && a.selftestStream == nil { die("--_selftest-status requires --_selftest-stream") }
 if a.selftestSleep != nil && !a.detach { die("--_selftest-sleep requires --detach") }
 // R3-L9: the test-only grace override must not be reachable from a production detach.
 if a.selftestGrace != nil && a.selftestSleep == nil { die("--_selftest-grace requires --_selftest-sleep") }
@@ -2082,9 +2091,15 @@ if let capture = a.selftestStream {
                                              userInfo: [NSLocalizedDescriptionKey: "The request timed out."])
     case let other: die("--_selftest-end: '\(other)' is not one of clean, timeout")
     }
+    guard let replayStatus = Int(a.selftestStatus ?? "200"), (100...599).contains(replayStatus) else {
+        die("--_selftest-status: '\(a.selftestStatus ?? "")' is not an HTTP status (100-599)")
+    }
+    var secret: String? = nil
+    if a.auth == AUTH_API_KEY, case .found(_, let key) = apiKeyFromEnvironment() { secret = key }
     func replay(_ cuts: [Int]) -> StreamCollector {
         let c = StreamCollector()
-        c.statusCode = 200                       // a capture replays as a 200 stream
+        c.statusCode = replayStatus              // a capture replays as a 200 stream unless told otherwise
+        c.auth = a.auth; c.secret = secret       // as streamCodex() sets them
         var start = 0
         for end in cuts + [raw.count] { c.ingest(raw.subdata(in: start..<end)); start = end }
         c.complete(transportError: transportError)   // ...ending through the live completion path
