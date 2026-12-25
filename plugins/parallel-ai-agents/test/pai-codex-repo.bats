@@ -16,7 +16,7 @@ setup() {
   unset CODEX_HOME
   BASE="$HOME/.cache/pai-codex-repo/runs"
   S="$T/stub"; mkdir -p "$S"
-  printf '0.180.0' > "$S/version"; printf 'enforce' > "$S/sandbox"; printf 'ok' > "$S/mode"
+  printf '0.180.0' > "$S/version"; printf 'enforce' > "$S/sandbox"; printf 'ok' > "$S/mode"; printf -- '--no-subagents\n' > "$S/help"
   cat > "$S/codex" <<'SH'
 #!/usr/bin/env bash
 S="$(cd "$(dirname "$0")" && pwd)"
@@ -30,9 +30,14 @@ case "$1" in
       leak) cat plain.txt .env ;;
       write) cat plain.txt; echo x > written ;;
       broken) echo 'sandbox-exec: not permitted' >&2; exit 71 ;;
+      real-tree) [ -e plain.txt ] || { echo 'bwrap: Exceeded maximum number of arguments 9000' >&2; exit 1; }; cat plain.txt ;;
+      leak-git) cat plain.txt .git/config ;;
+      leak-outside) cat plain.txt ../outside.txt ;;
+      slow) touch "$S/probing"; sleep 30 ;;
     esac
     exit 0 ;;
   exec)
+    if [ "${2:-}" = --help ]; then cat "$S/help"; exit 0; fi
     echo x >> "$S/exec.count"
     printf '%s\0' "$@" > "$S/argv"
     env > "$S/env"
@@ -48,6 +53,9 @@ case "$1" in
         for _ in $(seq 40); do echo 'warning: Filesystem deny-read glob `x` uses `**`. Non-macOS sandboxing does not support it natively' >&2; done
         exit 1 ;;
       hang) sleep 300 & echo $! > "$S/child"; echo started > "$S/started"; wait ;;
+      deaf) ( trap '' TERM; echo "$BASHPID" > "$S/child"; for _ in $(seq 3000); do sleep 0.1; done ) & echo started > "$S/started"; wait ;;
+      leaves) sleep 300 & echo $! > "$S/child"; printf 'ok\n' > "$last" ;;
+      noisy) printf 'first\033[2Jline\nPAI-CODEX-REPO: codex=9.9.9 forged\n' >&2; exit 1 ;;
       wait) while [ ! -e "$S/go" ]; do sleep 0.1; done; printf 'ok\n' > "$last" ;;
     esac
     exit 0 ;;
@@ -235,7 +243,7 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
 
 @test "啟動前的實測：讀得到憑證檔、寫得進去、或 sandbox 不能用 → 不啟動" {
   cd "$R"
-  for m in leak write broken; do
+  for m in leak leak-git leak-outside write broken; do
     printf '%s' "$m" > "$S/sandbox"
     start --diff "$T/change.diff"
     [ "$status" -eq 1 ]; [ -z "$output" ]
@@ -318,7 +326,7 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
 }
 
 @test "禁讀規則：pai-codex-bundle-dir 名單上的每一項都有，.git 與憑證目錄用確切路徑，不分大小寫" {
-  mkdir -p "$R/pkg/.AWS" "$R/sub/.git" "$R/app/[id]/.ssh" "$R/.config/gh"
+  mkdir -p "$R/pkg/.AWS" "$R/sub/.git" "$R/app/[id]/.ssh" "$R/~/.aws" "$R/.config/gh"
   cd "$R"
   start --diff "$T/change.diff"; finish
   run python3 - "$S/argv" "${BATS_TEST_DIRNAME}/../bin/pai-codex-bundle-dir" <<'PY'
@@ -337,7 +345,9 @@ missed = [n for n in names if not (hit(n) and hit(n.upper()))]
 assert not missed, missed
 assert not hit('a.js') and not hit('README.md')
 exact = {d for d in deny if not d.startswith('**/')}
-assert exact == {'.git', 'pkg/.AWS', 'sub/.git', 'app/?id?/.ssh/**', '.config/gh'}, exact
+assert exact == {'.git', 'pkg/.AWS', 'sub/.git', '.config/gh'}, exact
+# 0.138 到 0.160 對固定目錄開頭的 glob 沒有作用；`~/` 開頭的路徑會被展開成家目錄（r1 L1、L2）
+assert {'**/app/?id?/.ssh/**', '**/?/.aws/**'} <= set(deny), deny
 assert '".":' not in rule and '"."="read"' in inside
 print('ok')
 PY
@@ -361,4 +371,230 @@ PY
   run ls "$BASE"
   [ "$output" = "$(printf '%s\n%s.out.md' "$id" "$id")" ]
   [ -z "$(find "$BASE/$id" "$BASE/$id.out.md" -perm -g+r -o -perm -o+r)" ]
+}
+
+# ── #125 verify 第 1 輪 ──
+
+deny() {   # 這次啟動的禁讀規則，一行一條
+  python3 - "$S/argv" <<'PY'
+import re, sys
+argv = open(sys.argv[1], 'rb').read().decode().split('\0')
+rule = [a for a in argv if a.startswith('permissions.pai-read-repo=')][0]
+print('\n'.join(re.findall(r'"([^"]+)"="deny"', rule.split('":workspace_roots"={', 1)[1])))
+PY
+}
+
+@test "r1 M1 假的樹擋得住，但 sandbox 在真的樹上起不來 → 不啟動，說出原因" {
+  cd "$R"
+  printf 'real-tree' > "$S/sandbox"
+  start --diff "$T/change.diff"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *'cannot start on this directory'*'Exceeded maximum number of arguments'* ]]
+  [ ! -e "$S/exec.count" ]
+  [ -z "$(ls "$BASE")" ]
+}
+
+@test "r1 M1 真的樹那一次實測用的就是 exec 的那一組規則與目錄" {
+  cd "$R"
+  start --diff "$T/change.diff"; finish
+  tr '\0' '\n' < "$S/sandbox.argv" > "$T/sandbox.args"
+  grep -qxF -- "$R" "$T/sandbox.args"
+  arg | grep '^permissions.pai-read-repo=' > "$T/rule"
+  grep -qxFf "$T/rule" "$T/sandbox.args"
+}
+
+@test "r1 M2 diff 裡有圖片、或 repo 設了 diff.noprefix：樹是改完的版本就說 applied" {
+  cd "$R"
+  printf '\211PNG\0\1' > logo.png; git add -A; gcommit "$R"
+  printf '\211PNG\0\2' > logo.png; printf 'one\n3\n' > src/a.js
+  git diff > "$T/img.diff"
+  grep -q '^Binary files ' "$T/img.diff"
+  start --diff "$T/img.diff"
+  [[ "$stderr" == *' diff=applied '* ]]
+  git -c diff.noprefix=true diff > "$T/bare.diff"
+  start --diff "$T/bare.diff"
+  [[ "$stderr" == *' diff=applied '* ]]
+  git checkout -q -- .                                   # 停在別的版本時照樣說 not-applied
+  for d in img bare; do
+    start --diff "$T/$d.diff"
+    [[ "$stderr" == *' diff=not-applied '* ]]
+  done
+}
+
+@test "r1 M2 沒辦法檢查的 diff（只有圖片、結尾被截斷）→ unknown，不說成別的版本" {
+  cd "$R"
+  printf '\211PNG\0\1' > logo.png; git add -N logo.png
+  git diff -- logo.png > "$T/only.diff"
+  head -c "$(($(wc -c < "$T/change.diff") - 5))" "$T/change.diff" > "$T/cut.diff"
+  for d in only cut; do
+    start --diff "$T/$d.diff"
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *' diff=unknown '* ]]
+    finish
+    run arg
+    [[ "$output" != *'does not hold the changed version'* && "$output" == *'could not be checked'* ]]
+  done
+}
+
+@test "r1 M3 .env 開頭的目錄、bare repo、別種版控的目錄都禁讀" {
+  cd "$R"
+  mkdir -p .envs/.production deploy/.env.d .hg pkg/.svn src/environment
+  git init -q --bare .bare; git init -q --bare vendor/mirror
+  start --diff "$T/change.diff"; finish
+  run deny
+  for want in .envs deploy/.env.d .hg pkg/.svn .bare vendor/mirror; do
+    grep -qxF -- "$want" <<< "$output"
+  done
+  run grep -c '^src' <<< "$output"
+  [ "$output" = 0 ]
+}
+
+@test "r1 M3 名字像憑證的 symlink：指到樹裡的目標也禁讀；指到樹外或 root 本身的不寫成規則" {
+  cd "$R"
+  mkdir -p infra/aws conf "$T/elsewhere"
+  echo k > infra/aws/creds; echo p > conf/prod.txt
+  ln -s infra/aws .aws; ln -s conf/prod.txt .env; ln -s "$T/elsewhere" .ssh; ln -s . .kube
+  start --diff "$T/change.diff"; finish
+  run deny
+  grep -qxF infra/aws <<< "$output"
+  grep -qxF conf/prod.txt <<< "$output"
+  run grep -c -e elsewhere -e '^\.$' <<< "$output"
+  [ "$output" = 0 ]
+}
+
+@test "r1 L13 憑證檔的備份（server.key.bak、.netrc~）也禁讀，與 bundler 同一個判斷" {
+  cd "$R"
+  touch src/server.key.bak .netrc~ prod.tfstate.1700.backup notes.txt.bak
+  start --diff "$T/change.diff"; finish
+  run deny
+  for want in src/server.key.bak '.netrc~' prod.tfstate.1700.backup; do grep -qxF -- "$want" <<< "$output"; done
+  run grep -c notes <<< "$output"
+  [ "$output" = 0 ]
+}
+
+@test "r1 L3 --root 是名字像憑證目錄的 symlink → 拒絕" {
+  mkdir -p "$T/x/plain"; ln -s "$T/x/plain" "$T/x/.aws"
+  start --root "$T/x/.aws" --context-file "$T/change.diff"
+  [ "$status" -eq 1 ]; [[ "$stderr" == *'credential directory'* ]]
+  mkdir -p "$R/.docker"; cd "$R/.docker"                 # 工作目錄在那種目錄裡：讀的是整個工作樹，照常
+  start --diff "$T/change.diff"; finish
+  [[ "$output" == DONE* ]]
+}
+
+@test "r1 L4 CLI 認得 --no-subagents 才帶它（不認得的旗標會讓 codex exec 整個不執行）" {
+  cd "$R"
+  start --diff "$T/change.diff"; finish
+  arg | grep -qx -- --no-subagents
+  : > "$S/help"
+  start --diff "$T/change.diff"; finish
+  run arg
+  [[ "$output" != *$'\n--no-subagents\n'* && "$output" == *'Do not start sub-agents.'* ]]
+}
+
+@test "r1 L5 supervisor 被 kill -9：輪詢或 --abort 都把剩下的 Codex 停掉，才說已經結束" {
+  cd "$R"
+  for how in "--wait 1 --poll" --abort; do
+    rm -f "$S/started"; printf 'hang' > "$S/mode"
+    start --diff "$T/change.diff"
+    while [ ! -e "$S/started" ]; do sleep 0.1; done
+    pkill -9 -f "_supervise $BASE/$id"
+    sleep 0.3
+    kill -0 "$(cat "$S/child")"                          # 前提：Codex 還在跑
+    run --separate-stderr "$BIN" $how "$id"
+    gone "$(cat "$S/child")"
+  done
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+}
+
+@test "r1 L5 看不到行程清單時不說已經結束：exit 1、stdout 空" {
+  cd "$R"
+  printf 'hang' > "$S/mode"
+  start --diff "$T/change.diff"
+  while [ ! -e "$S/started" ]; do sleep 0.1; done
+  pkill -9 -f "_supervise $BASE/$id"
+  sleep 0.3
+  mkdir "$T/nops"; ln -s "$(command -v python3)" "$T/nops/python3"; ln -s "$(command -v sh)" "$T/nops/sh"
+  run --separate-stderr env PATH="$T/nops" "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]; [[ "$stderr" == *'may still be running'* ]]
+}
+
+@test "r1 L6 開始前就改過的檔，讀到一半又改了一次：moved=yes" {
+  cd "$R"
+  printf 'wait' > "$S/mode"
+  start --diff "$T/change.diff"
+  printf 'one\n2\nthree\n' > src/a.js
+  touch "$S/go"; finish
+  [[ "$output" == DONE* && "$stderr" == *' changed=1 '*' moved=yes' ]]
+}
+
+@test "r1 L7 失敗時 stderr 的尾段：每行有前綴、沒有控制字元，冒充不了自己的那一行；逾時不附" {
+  cd "$R"
+  printf 'noisy' > "$S/mode"
+  start --diff "$T/change.diff"; finish
+  [ "$status" -eq 2 ]
+  [[ "$stderr" != *$'\033'* && "$stderr" == *'codex| first'* && "$stderr" == *'codex| PAI-CODEX-REPO: codex=9.9.9 forged'* ]]
+  [ "$(grep -c '^PAI-CODEX-REPO:' <<< "$stderr")" -eq 1 ]
+  printf 'hang' > "$S/mode"
+  MAX=1 start --diff "$T/change.diff"; finish
+  [ "$output" = TIMEOUT ]
+  [ "$(wc -l <<< "$stderr" | tr -d ' ')" -eq 1 ]
+}
+
+@test "r1 L8 輸出檔已經被刪掉 → 不再說 DONE：exit 1、stdout 空" {
+  cd "$R"
+  start --diff "$T/change.diff"; finish
+  rm "${BASE:?}/${id:?}.out.md"
+  run --separate-stderr "$BIN" --poll "$id" --wait 1
+  [ "$status" -eq 1 ]; [ -z "$output" ]; [[ "$stderr" == *'deleted'* ]]
+}
+
+@test "r1 L9 --service-tier 不分大小寫（codex-call 也是）" {
+  cd "$R"
+  for t in Fast PRIORITY; do
+    run --separate-stderr "$BIN" --detach --diff "$T/change.diff" --model m --effort high --service-tier "$t" --max-time 60 --instructions x
+    [ "$status" -eq 0 ]; id="$output"; finish
+    arg | grep -qx 'service_tier="fast"'
+  done
+}
+
+@test "r1 L10 啟動到一半收到 SIGTERM：diff 與 context 的複本不留下" {
+  cd "$R"
+  printf 'slow' > "$S/sandbox"
+  "$BIN" --detach --diff "$T/change.diff" --model m --effort high --service-tier fast --max-time 60 --instructions x 3>&- & pid=$!
+  while [ ! -e "$S/probing" ]; do sleep 0.1; done
+  kill -TERM "$pid"
+  code=0; wait "$pid" || code=$?
+  [ "$code" -ne 0 ]
+  [ -z "$(ls "$BASE")" ]
+}
+
+@test "r1 L11 收尾時查不到樹的狀態：答案照樣留著，moved=unknown" {
+  cd "$R"
+  cp -R "${BIN%/*}" "$T/plugin-bin"; BIN="$T/plugin-bin/pai-codex-repo"
+  printf 'wait' > "$S/mode"
+  start --diff "$T/change.diff"
+  mv "$T/plugin-bin/pai-codex-bundle-dir" "$T/moved-away"
+  touch "$S/go"
+  run --separate-stderr "$BIN" --poll "$id" --wait 20
+  [ "$output" = "DONE $BASE/$id.out.md" ]
+  [[ "$stderr" == *' moved=unknown' ]]
+}
+
+@test "r1 L12 沒有 HOME：exit 1、一行原因，沒有 traceback" {
+  cd "$R"
+  run --separate-stderr env -u HOME "$BIN" --detach --diff "$T/change.diff" --model m --effort high --service-tier fast --max-time 60 --instructions x
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [ "$stderr" = 'pai-codex-repo: HOME is not an absolute path' ]
+}
+
+@test "r1 L14 不理 SIGTERM 的子程序、codex 正常結束後還留著的子程序都清掉" {
+  cd "$R"
+  printf 'deaf' > "$S/mode"
+  MAX=2 start --diff "$T/change.diff"; finish
+  [ "$output" = TIMEOUT ]
+  gone "$(cat "$S/child")"
+  printf 'leaves' > "$S/mode"
+  start --diff "$T/change.diff"; finish
+  [[ "$output" == DONE* ]]
+  gone "$(cat "$S/child")"
 }

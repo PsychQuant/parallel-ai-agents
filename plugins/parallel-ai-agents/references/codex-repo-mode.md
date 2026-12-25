@@ -11,20 +11,27 @@
 - 沒給 `codexRepoPath`：codex 席次的工作目錄（與 Claude 各席相同），在 git 裡則是整個工作樹。
 - 給了 `codexRepoPath`：那個目錄（絕對路徑）。審 PR 而本機停在別的 branch 時，把 PR head 放進另一個 worktree 再指過去。
 - 不接受：`/`、家目錄與它的上層、`.git`、憑證目錄、裡面有 `CODEX_HOME` 的目錄、路徑含控制字元或 `* ? [ ] { } \` 的目錄。
+- 樹裡有自己也讀不到的子目錄（例如 docker 的 volume）、憑證檔名太多（實測約 1,790 個 `.pem`）、或 CLI 比 0.180.0 舊而憑證目錄裡
+  又有名單上的檔名（`.aws/credentials`）時，sandbox 在那棵樹上起不來，這一席不會啟動。改指到一份乾淨的 worktree。
 - `file` 必須在那棵樹裡；`diffFile` 與 `contextFile` 可以在外面（複製到本次 run 的目錄再交出去，結束後刪掉）。
 
 報告會有一則 INFO `codex: read the repository itself`，寫明 commit、branch、未 commit 的項目數；`diffFile` 有給時，
-也寫出那棵樹有沒有改完的內容（`git apply --check -R`，只檢查不寫）。沒有，多半是本機停在別的 branch。
-讀的期間 commit、branch 或 `git status` 變了也會寫出來。同樣的內容在 `stats.codexMode` 與 `stats.codexRepo`。
+也寫出那棵樹有沒有改完的內容（`git apply --check -R`，只檢查不寫）。沒有，多半是本機停在別的 branch。圖片這類二進位檔沒有內容可以比，
+不算進去；只有二進位檔、或 diff 結尾被截斷時寫「沒辦法檢查」。讀的期間 commit、branch、`git status` 或改過的檔的大小、時間變了也會寫出來
+（未追蹤的目錄裡面再變動，不一定看得出來）。同樣的內容在 `stats.codexMode` 與 `stats.codexRepo`。
+
+這些檢查會在那棵樹裡跑 `git status`，它照那個 repo 的設定執行 clean／process filter（例如 Git LFS），與你自己在那裡跑 git 一樣。
+不信任的目錄不要拿來當 `codexRepoPath`。
 
 ## 讀得到與讀不到的東西
 
 | | |
 |---|---|
-| **讀不到** | `.git`（所以 Codex 看不到 commit 歷史，也跑不了 `git log`／`git blame`）；憑證目錄與憑證檔名，名單就是 `bin/pai-codex-bundle-dir` 的那一份（`.env*`、`*.pem`、`*.key`、`id_rsa*`、`.ssh/`、`.aws/`…，不分大小寫）；那棵樹以外的使用者檔案，包括家目錄與 `~/.codex` |
-| **仍然讀得到** | 那棵樹裡**其他每一個檔案**，包括未追蹤與被 `.gitignore` 排除的檔；寫死在原始碼、設定或資料檔裡的金鑰與個人資料（檔名名單不是祕密偵測）；系統目錄（官方的 `:minimal`，例如 `/etc` 與 `/usr`）；Codex CLI 自己的程式目錄 |
+| **讀不到** | `.git`、bare repo 與 `.hg`／`.svn` 這類版控目錄（所以 Codex 看不到 commit 歷史，也跑不了 `git log`／`git blame`）；憑證目錄與憑證檔名，名單就是 `bin/pai-codex-bundle-dir` 的那一份（`.env*` 的檔與目錄、`*.pem`、`*.key`、`id_rsa*`、`.ssh/`、`.aws/`、`.codex/`…，含 `server.key.bak` 這類備份，不分大小寫）；名字在名單上的 symlink 指到的樹內檔案；那棵樹以外的使用者檔案，包括家目錄與 `~/.codex` |
+| **仍然讀得到** | 那棵樹裡**其他每一個檔案**，包括未追蹤與被 `.gitignore` 排除的檔；寫死在原始碼、設定或資料檔裡的金鑰與個人資料（檔名名單不是祕密偵測）；系統目錄（官方的 `:minimal`，例如 `/etc` 與 `/usr`）；Codex CLI 自己的程式目錄；啟動之後才出現的 `.git` 或憑證目錄；指到憑證檔、名字不在名單上的 hard link |
 | **不能做** | 寫檔、連網（指令在 sandbox 裡沒有網路；Codex 本身仍要連 OpenAI） |
-| **仍會送給 Codex 的指令** | 使用者自己的 `~/.codex/AGENTS.md`。repo 裡的 `AGENTS.md`、skill 與 `.codex/config.toml` 不當成指令載入，但 Codex 可以把它們當一般檔案讀 |
+| **仍會送給 Codex 的指令** | 使用者自己的 `~/.codex/AGENTS.md`。repo 裡的 `AGENTS.md` 與 skill 不當成指令載入，但 Codex 可以把它們當一般檔案讀；`.codex/` 整個讀不到，要審的是它就不要用這個模式 |
+| **Codex CLI 自己會送的** | origin 的 URL（帳密已去掉）與 HEAD 的 hash |
 
 樹裡有不能送出去的內容時，不要開這個模式，或用 `codexRepoPath` 指到一份乾淨的 checkout。
 
@@ -34,13 +41,17 @@
 permission profile 不生效；舊的 read-only 只擋寫入，沒有禁讀清單。所以改用自己的 profile（唯讀、不能連網、禁讀清單），
 這是同一份文件提供的做法，標示為 Beta。沒有設 `glob_scan_max_depth`：設成 4 時，Linux 上更深的 `.env` 讀得到。
 
-每次啟動前先用同一套規則對一棵假的樹實測（`codex sandbox`）：憑證檔、`.git`、樹外的檔讀得到，或寫得進去，就不啟動。
+每次啟動前以 `codex sandbox` 實測兩次。先用同一套規則對一棵假的樹：憑證檔、`.git`、樹外的檔讀得到，或寫得進去，就不啟動。
+再用這次真正的規則、目錄與輸入跑一個命令：起不來也不啟動。少了第二次，sandbox 只在真的樹上起不來時，Codex 一個檔都沒讀到，
+那次 run 卻照樣正常結束。
 
 ## 有界執行
 
 `codex exec` 會卡住的條件，目前重現得到的是這一種：stdin 是沒有關的 pipe。它會先讀到 EOF 才開始，給了 prompt 引數也一樣
 （0.138.0 與 0.180.0；stdin 關掉就立刻開始）。別種卡法由時限處理。所以：stdin 是 `/dev/null`，輸出寫檔不經 pipe，自己的 process group，
 到 `codexMaxTime` 殺掉整個 group，不重試，每種結局都有紀錄。agent 只跑 engine 組好的命令，不自己跑 `codex`。
+監督程序被 `kill -9` 時沒有人計時：下一次 `--poll` 或 `--abort` 從行程清單（`ps`）找出這個 run 的 Codex 停掉，才說已經結束；
+看不到行程清單就回 exit 1。
 
 ## 介面
 
@@ -52,6 +63,7 @@ pai-codex-repo --abort ID
 ```
 
 - `--detach`：stdout 一行 32 碼的 run id。`--poll`：`RUNNING`、`DONE <path>`、`FAILED <reason>`、`TIMEOUT`。`--abort`：`ABORTED`，已經結束時沒有輸出。
+- `FAILED` 時 stderr 另附 codex 的 stderr 尾段，每行開頭是 `codex| `、沒有控制字元。它可能含 Codex 讀過的檔案內容；`TIMEOUT` 不附。
 - exit：`0`（id、`RUNNING`、`DONE`、`ABORTED`）、`2`（`FAILED`）、`3`（`TIMEOUT`）、`1`（這次呼叫沒有答案：stdout 空，stderr 一行原因）。
 - stderr 一行 `PAI-CODEX-REPO: codex=<版本> commit=<sha|none> branch=<名稱> changed=<n|unknown> diff=<none|applied|not-applied|unknown> moved=<no|yes|unknown>`，啟動時與終態各一次。engine 只認這個格式。
 - 位置：`$HOME/.cache/pai-codex-repo/runs/<id>.out.md` 與 `<id>/`，只有自己讀得到；輸入、prompt 與 log 在 run 結束時刪掉，其餘 24 小時後在下一次啟動時清掉。
@@ -67,7 +79,12 @@ pai-codex-repo --abort ID
 
 ## 試過什麼、沒試過什麼
 
-- 試過（Linux，官方的 0.138.0 與 0.180.0 程式，沒有登入，模型端點是本機的替身）：上表的讀、寫與連網限制，含深層的憑證檔與內建的看圖工具；逾時；stdin 的卡住條件。
+- 試過（Linux，官方的 0.138.0 與 0.180.0 程式，沒有登入，模型端點是本機的替身）：上表的讀、寫與連網限制，含深層的憑證檔與內建的看圖工具；逾時；監督程序被 `kill -9`；stdin 的卡住條件。
+  0.138.0 讀禁讀的檔時不報錯，看起來是空檔或不存在，所以 prompt 也這樣告訴 Codex。
 - **沒試過**：真的登入與真的模型；macOS（用的是另一套 sandbox；啟動前的實測在那裡照樣會跑，擋不住就不啟動）；公司管理的設定（`requirements.toml`）；兩者之間的其他版本。
-- 已知限制：監督程序被 `kill -9` 時，Codex 會繼續跑到自己結束，輪詢回 `FAILED`；啟動前的實測只涵蓋假的樹，不是逐檔檢查；
-  sub-agent 在 0.180.0 關不掉，只在 prompt 裡寫了不要用，它們受同一個 profile 限制這件事沒有測。
+- sub-agent：CLI 認得 `--no-subagents`（0.180.0 有）時用它關掉；舊版沒有這個旗標，只在 prompt 裡寫了不要用。
+- 已知限制：
+  - 啟動前的實測不是逐檔檢查；名單不是祕密偵測。
+  - `/etc/codex/config.toml` 是系統層的設定，不受 `--ignore-user-config` 影響：裡面設的 MCP server 仍會啟動，而且不在 sandbox 裡。
+  - prompt（含 `codexInstructions`，不含 diff 與 context）在命令列上，同一台機器的其他使用者用 `ps` 看得到。
+  - `--detach` 要等兩次實測與幾次 git，正常是幾秒；每一步各有時限，最壞約五分鐘。
