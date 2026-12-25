@@ -19,6 +19,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 |------|------|
 | `pai-build-diff.bats` | `../bin/pai-build-diff`（ensemble-code-review 的 diff 模式建構器）|
 | `pai-codex-bundle.bats` | `../bin/pai-codex-bundle` ＋ `../bin/pai-codex-bundle-dir`（Codex leg 的 artifact 組裝器：檔案直通 `--prompt-file`、目錄組成有上限的 bundle；#45）|
+| `pai-codex-repo.bats` | `../bin/pai-codex-repo`（`codexMode: "repo"` 時有界地跑一次 `codex exec`；#125）。`codex` 是替身，驗的是參數、環境、時限、結局與拒絕條件；讀取限制在真的 CLI 上有沒有效不在這裡測，見 `../references/codex-repo-mode.md` |
 | `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，4 個 skill 的底層）|
 | `ensemble-workflow.test.mjs` | `../workflows/ensemble-workflow.js`（共用 harness，六個 ensemble skill 的底層）|
 | `skill-dispatch.bats` | `../skills/ensemble-*/SKILL.md` 與 `../references/engine-dispatch.md` 怎麼呼叫 engine（#154）：六個都以 `name: "<plugin 名稱>:<meta.name>"` 呼叫、不傳 `scriptPath`、啟動後核對 script、指到處置表；處置表每一列的情形與做法；backend 不可用時有 legacy 流程的四個改走 legacy、eval 不評分。只檢查文字，不啟動 Claude Code |
@@ -74,7 +75,7 @@ brew install bats-core shellcheck
 
 # 或分開
 shellcheck bin/pai-build-diff bin/pai-codex-bundle
-python3 -m py_compile bin/pai-codex-bundle-dir
+python3 -m py_compile bin/pai-codex-bundle-dir bin/pai-codex-repo
 bats test/
 ```
 

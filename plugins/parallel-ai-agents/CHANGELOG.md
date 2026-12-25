@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`codexMode: "repo"`：讓 Codex 自己讀 repo（#125）**。`ensemble-code-review` 與 `ensemble-compose` 的旗標是 `--codex-repo[=DIR]`。原本 Codex 只看得到送去的 diff 或 bundle，diff 以外的呼叫端、測試與文件它看不到；開啟後它在唯讀、不能連網的 sandbox 裡自己開檔案，讀 Claude 各席用的同一個工作目錄，或 `codexRepoPath` 指定的目錄。
+  - **預設不變**：沒給、`null`、`''` 或 `"prompt"` 時，codex 席次的 prompt、命令與席次鍵都與之前逐字相同。其他值，以及沒開 repo 模式卻給 `codexRepoPath`，在派發前 throw。
+  - **送出去的範圍變大**：那棵樹裡除了 `.git` 與名單上的憑證檔名，每個檔案都可能送到 OpenAI，包括未追蹤與被 `.gitignore` 排除的檔，以及寫死在檔案裡的金鑰。清單在 `references/codex-repo-mode.md`。
+  - **需要官方 Codex CLI 0.138.0 以上（已登入）與 python3**。沒裝、太舊，或 sandbox 在啟動前的實測中擋不住時，codex 席次回一則寫明原因的 INFO，不會自動改用原本的模式。
+  - **有界執行**：新的 `bin/pai-codex-repo` 關掉 stdin、輸出寫檔、獨立 process group、到 `codexMaxTime` 殺掉整個 group、不重試。`--detach`／`--poll`／`--abort` 與 `codex-call` 同形，包裝 agent 仍只跑 engine 組好的命令。
+  - **不用 `--sandbox read-only`**：官方文件寫明帶它時禁讀規則不生效，所以用唯讀的 permission profile。
+  - **報告**：多一則 INFO `codex: read the repository itself`，寫明讀了哪個 commit、本機的 checkout 有沒有改完的內容（可能停在別的 branch）、讀的期間有沒有變動；`stats` 多 `codexMode` 與 `codexRepo`。
+  - **engine 的註解更正**：原本說 idd-verify 自己跑 `codex exec`，它現在走同一個 engine；`codex exec` 會卡住的條件，重現得到的是 stdin 為沒有關的 pipe（0.138.0 與 0.180.0）。
+  - **沒有對真的登入與模型跑過，也沒有在 macOS 跑過**：讀取限制在 Linux 上以官方的 0.138.0 與 0.180.0 程式驗過，模型端點是本機的替身。
+  - 測試：`test/pai-codex-repo.bats`，19 個 case（`grep -c "^@test" test/pai-codex-repo.bats`）；`test/ensemble-workflow.test.mjs` 新增 7 個。
 - **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。

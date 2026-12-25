@@ -6,6 +6,9 @@
 也被本 repo 的 ensemble engine 與 `issue-driven-dev` 的 verify codex leg 直接呼叫。
 
 **在 #35 之前它沒有任何介面穩定性承諾**——codex-pro 的契約明文排除它、pai #20 凍結的是 engine。
+ensemble engine 只在 `codexMode` 是 `"prompt"`（預設）時呼叫它；`"repo"` 走 `bin/pai-codex-repo`，契約是
+`references/codex-repo-mode.md`（#125），與本檔無關。
+
 本檔補上這一層。比照 pai #20 對 engine 的做法：**breaking change 需 major bump + CHANGELOG migration note。**
 
 ## 1. 同步模式（既有；除了 #49 的必填旗標，逐 byte 不變）

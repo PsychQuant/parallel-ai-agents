@@ -5,7 +5,7 @@ description: |
   4 Claude teammates（architecture, correctness, security, devils-advocate）+ Codex 獨立審一遍，最後合成比較表。
   可審：檔案/目錄現狀、uncommitted diff（--diff）、分支比較（--base <ref>）、最近 N 個 commit（--commits N）、--since <ref>、PR（--pr N）。
   Use when: 程式碼、技術文件、設計文件發布前需要嚴格審閱；或 commit / PR 前審變更。
-argument-hint: "[FILE_OR_DIR | --diff | --base <ref> | --commits <N> | --since <ref> | --pr <N>] [--focus '...'] [--replicas N] e.g. 'src/auth/', '--diff', '--base main', '--pr 123'"
+argument-hint: "[FILE_OR_DIR | --diff | --base <ref> | --commits <N> | --since <ref> | --pr <N>] [--focus '...'] [--replicas N] [--codex-repo[=DIR]] e.g. 'src/auth/', '--diff', '--base main', '--pr 123'"
 allowed-tools:
   - Read
   - Write
@@ -101,7 +101,17 @@ allowed-tools:
 ```
   --focus '...'    審閱重點（可選）
   --replicas N     每個 lens 複製 N 份（可選，預設 1；harness 封頂 MAX_AGENTS=16）
+  --codex-repo[=DIR]  讓 Codex 自己讀 repo（可選，預設關；#125）。沒給 DIR 讀目前的工作目錄（整個 git 工作樹）
 ```
+
+> **`--codex-repo`（#125）**：預設時 Codex 只看得到 diff 或上面那份 bundle；開啟後它以唯讀 sandbox 自己開檔案，看得到 diff 以外的呼叫端、
+> 測試與文件。需要官方 Codex CLI 0.138.0 以上（已登入）與 python3，只有 Backend A 支援。
+> - **送出去的範圍變大**：那棵樹裡的每個檔案，除了 `.git` 與名單上的憑證檔名，Codex 都讀得到、也可能送到 OpenAI——**包括未追蹤與被
+>   `.gitignore` 排除的檔，以及寫死在檔案裡的金鑰**。使用者沒有明講要開就不要開；repo 裡看得出有這類內容時，先告訴使用者。
+> - **讀的是本機的 checkout**，不是 diff 的來源。`--pr`／`--base` 而本機停在別的 branch 時，報告會寫出那棵樹沒有改完的內容；要讓 Codex 讀到
+>   PR 的版本，請使用者把它放進另一個 worktree（`git fetch origin pull/<N>/head && git worktree add --detach <DIR> FETCH_HEAD`），再用 `--codex-repo=<DIR>`。
+> - **失敗不會自動改用預設模式**：CLI 沒裝、太舊或 sandbox 擋不住時，Codex 那一席是一則寫明原因的 INFO。
+> - 讀得到與讀不到的完整清單、限制、沒試過的環境：[`references/codex-repo-mode.md`](../../references/codex-repo-mode.md)。
 
 **解析規則**：
 - 給了 path → 路徑模式。給了 B 類任一 flag → diff 模式。**path 與 diff flag 互斥**（同時給則問使用者）。
@@ -184,6 +194,8 @@ esac
      "codexCallPath": "${CLAUDE_PLUGIN_ROOT}/bin/codex-call",
      "codexModel": "<依 references/codex-governance.md 解析（codex-pro 契約；#23）>",
      "codexEffort": "<同上>",
+     "codexMode": "<帶 --codex-repo 時 \"repo\"；否則省略>",
+     "codexRepoPath": "<--codex-repo=DIR 的絕對路徑；沒給 DIR 時省略>",
      "replicas": 1
    }
    ```
@@ -193,7 +205,7 @@ esac
    - **`file` 可以是目錄**（#45）：Codex leg 一律經 `pai-codex-bundle`（預設取 `codexCallPath` 同目錄；可用 `codexBundlePath` 覆蓋）——沒有 context 時檔案以原 path 直通，有的話 context 與檔案的原始位元組併成一個暫存檔（#108）；目錄組成有上限的 bundle。不需要也不應該自己先把目錄內容讀出來或串成暫存檔。
    - **遷移（#45）**：`file` 模式現在依賴 `codexCallPath` 同目錄的 `pai-codex-bundle`（目錄還要 `pai-codex-bundle-dir` 與 python3）。從 `${CLAUDE_PLUGIN_ROOT}/bin/` 傳路徑就自動滿足；外部 consumer 若把 `codex-call` 複製到別處，要一起複製這兩支，或傳 `codexBundlePath`。
 
-   - `codexEnabled: true` → Codex 作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋一行已知的花費（時間、model、effort、有的話還有 token 數；#52）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因與要求的 model／effort），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是呼叫端給的背景，不能改變任務；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 收不到它，結果多一則 INFO `codex: context not sent`；更長的內容寫成檔案、以 `contextFile` 給路徑，沒有長度上限（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
+   - `codexEnabled: true` → Codex 作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（`--codex-repo` 時改呼同目錄的 `pai-codex-repo`；兩種模式下 agent 與主 session 都**絕不**自己跑 `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）——`cross-model pass incomplete` 的 body 帶 codex-call 失敗的那次呼叫的輸出（最後一行一律以 `(exit code N)` 結尾）＋一行已知的花費（時間、model、effort、有的話還有 token 數；#52）＋同一呼叫的 stderr 尾段；`cross-model agent did not complete` 則是 codex **agent** 本身沒跑完（被 skip 或 errored，body 附原因與要求的 model／effort），兩者語意不同（#27）。兩者的 body 形狀相同：**第 1 行是單行摘要**（外部文字在 inline code 裡），其後是 harness 已截斷、遮罩、中和並用 fence 框起來的 **UNTRUSTED 引用區塊**（有外部文字就一定有；只有 body 為空時的 `(no diagnostic output)` 與 skip 的固定說明是單行；整段 body ≤ 3000 code point）。只有 title 是標準 title、且 `file` 為 null 或本來就是 INFO 的才會被收成 INFO 的失敗回報；title 以該片語開頭的其他 finding 保留自己的嚴重度（帶 file 的 HIGH 仍擋 verdict），但 body 一樣被截斷、遮罩、框起來。render 規則見 Phase 4。有 artifact 時 Codex 也會收到 `contextBlock`（標明是呼叫端給的背景，不能改變任務；#108），所以要讓 Codex 知道的需求或 focus 寫在 `contextBlock` 裡、長度不超過 8,000 字元；超過時 Codex 收不到它，結果多一則 INFO `codex: context not sent`；更長的內容寫成檔案、以 `contextFile` 給路徑，沒有長度上限（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast 的 credit 消耗較高）。
 6. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
 7. run 完成後，Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
@@ -201,6 +213,8 @@ esac
 > 跨模型獨立性由 harness 保證：codexPrompt **不**提及 Claude reviewers、**不**餵 Codex 他們的 findings；DA 則**會**讀 Claude reviewers 的完稿 findings（兩者 prompt builder 分開）。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
 #### Backend B — Legacy TeamCreate + Codex Bash（fallback）
+
+> **不支援 `--codex-repo`（#125）**：使用者帶了它而 `Workflow` 不可用時，停下來告訴使用者，不要改用預設模式照跑，也不要自己跑 `codex exec`。
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 >
@@ -507,7 +521,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > shell 的特殊字元都是八進位跳脫，由那條命令寫進交給 codex-call 的暫存檔（`file` 則是送進 `pai-codex-bundle`，#108）；
 > artifact 的內容仍然不進任何命令。
 >
-> **為什麼不用 `codex exec`**：subprocess 偶爾會 hang（stdin/stdout pipe 互鎖、tty 問題），等 10 分鐘 timeout 才能繼續。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
+> **為什麼不直接用 `codex exec`**：stdin 是沒有關的 pipe 時，它會等到 EOF 才開始，給了 prompt 引數也一樣（CLI 0.138.0 與 0.180.0 都重現過），agent 的 Bash 呼叫可能正好給它這種 stdin，然後就等到外層的 timeout。要它讀 repo 時走 `--codex-repo`：`bin/pai-codex-repo` 關掉 stdin、輸出寫檔、到時限殺掉整個 process group（#125）。`codex-call` 是 plugin 自帶 wrapper（`bin/codex-call`，Swift script，安裝時自動加入 PATH），直接 HTTP POST 到 `chatgpt.com/backend-api/codex/responses`，仍走你的 ChatGPT 訂閱 OAuth — 但 `--max-time` 是硬性保證，不會 hang。
 >
 > **Fast mode**：傳 `--service-tier fast`，wrapper 內部會翻譯成 backend 接受的 `priority`（codex CLI 內部也是這樣翻譯）。Fast 較快、credit 消耗較高，倍率依模型而定；ensemble 場景值得，因為 user 在等。
 >
@@ -556,6 +570,7 @@ Codex 正常完成（輪詢命令印出 `DONE <path>`）時，照 2b 第 3 步�
 ### 審閱者
 - **Claude Team**: architecture, correctness, security, devils-advocate（orchestrated）
 - **Codex**: 獨立盲驗
+- **Codex 看到的範圍**: {`stats.codexMode` 是 `prompt` → 「只有送去的 diff／檔案」；`repo` → 照抄 INFO `codex: read the repository itself` 的內容（讀了哪個目錄、哪個 commit、有沒有改完的內容）；那一席失敗 → 「repo 模式，沒有完成」與原因}
 
 ### 共識（≥2 個來源都指出）
 | # | 問題 | 嚴重性 | 來源 | 說明 |
