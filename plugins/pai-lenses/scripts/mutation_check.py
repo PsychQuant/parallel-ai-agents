@@ -2441,10 +2441,10 @@ MUTATIONS += [
     ('history: `.git` 是斷掉或循環的符號連結時當成沒有（R71 LOW 3 → --selftest-matcher 的「.git 是斷掉的符號連結」「.git 是循環的符號連結」）',
      '    return os.path.lexists(os.path.join(repo_root, ".git"))', '    return os.path.exists(os.path.join(repo_root, ".git"))', 'history-matcher'),
     # R72（R71 LOW 2）：`main()` 怎麼消化結果。原始碼裡呼叫還在、字串檢查照樣過，只有跑真的 `main()` 的那一案分得出來。
-    ('selfcheck: main() 不看凍結表與重抽的問題（R71 LOW 2 → --selftest-matcher 的「payload_history_problems_real 回報的問題要印出來而且 rc=1」）',
-     '    for x in payload_history_problems_real():', '    for x in payload_history_problems_real()[:0]:', 'selfcheck-matcher'),
+    ('selfcheck: main() 不看凍結表與重抽的問題（R71 LOW 2；#119 之後經 `check_groups()` → --selftest-matcher 的「payload_history_problems_real 回報的問題要印出來而且 rc=1」）',
+     'lambda: payload_history_problems_real()', 'lambda: payload_history_problems_real()[:0]', 'selfcheck-matcher'),
     ('selfcheck: main() 不看逐目標履行的問題（R71 LOW 2 → 同上，target_fulfillment_problems_real 那一案）',
-     '    for x in target_fulfillment_problems_real():', '    for x in target_fulfillment_problems_real()[:0]:', 'selfcheck-matcher'),
+     'lambda: target_fulfillment_problems_real()', 'lambda: target_fulfillment_problems_real()[:0]', 'selfcheck-matcher'),
     ('history: 沒有 git 可執行檔當成問題（→ --selftest-matcher 的「沒有 git 可執行檔：跳過」）',
      '        return False, ["沒有可用的 git（%s）" % e]', '        return True, ["沒有可用的 git（%s）" % e]', 'history-matcher'),
     ('history: rev-parse 丟例外時安靜跳過（R69 logic 的 X5、DA → --selftest-matcher 的「rev-parse 逾時」「rev-parse 的輸出解碼失敗」「rev-parse 丟 PermissionError」）',
