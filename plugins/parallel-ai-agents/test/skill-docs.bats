@@ -107,3 +107,13 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   # 這兩種格式沒有席次讀得到的文字，全文拿掉之後要另有來源
   [[ "$phase1" == *".docx"*".pdf"*"文字檔"*"\`file\`"* ]]
 }
+
+@test "ensemble-compose：表裡需要逐字稿的內建 lens 有地方給逐字稿，沒給就先問，不空跑（#20）" {
+  local f="$SKILLS/ensemble-compose/SKILL.md" n
+  n="$(grep -cE '^\| `[a-z]+\.[a-z-]+` \|.*`srtFile`' "$f")"
+  [ "$n" -ge 1 ]
+  grep -m1 '^argument-hint:' "$f" | grep -qF '[--srt '
+  grep -qE '^--srt .*' "$f"
+  grep -q '"srtFile":' "$f"
+  grep -q '沒給 `--srt`' "$f"
+}
