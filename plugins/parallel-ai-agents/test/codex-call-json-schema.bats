@@ -139,56 +139,56 @@ print("ok")' <<<"$output"
 
 @test "--json-schema: a missing file is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/nope.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema"*"cannot read"* ]]
 }
 
 @test "--json-schema: a directory is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/adir" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema"*"cannot read"* ]]
 }
 
 @test "--json-schema: invalid JSON is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/broken.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
 
 @test "--json-schema: an empty file is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/empty.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
 
 @test "--json-schema: a top-level array is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/array.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"must be a JSON object"* ]]
 }
 
 @test "--json-schema: a scalar is refused as not an object, not as invalid JSON" {
   run --separate-stderr payload --json-schema "$T/scalar.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"must be a JSON object"* ]]
 }
 
 @test "--json-schema: a trailing comma in an object is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/trail_obj.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
 
 @test "--json-schema: a trailing comma in an array is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/trail_arr.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
@@ -209,7 +209,7 @@ print("ok")' <<<"$output"
 
 @test "--json-schema given twice is refused instead of silently keeping one" {
   run --separate-stderr payload --json-schema "$T/schema.json" --json-schema "$T/schema.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema"*"once"* ]]
 }

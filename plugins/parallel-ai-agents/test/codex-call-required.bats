@@ -16,9 +16,9 @@ setup() {
 
 raw() { env HOME="$T/emptyhome" "$BIN" "$@"; }
 
-@test "#49 neither --model nor --effort: exit 1 names both and says how to resolve them" {
+@test "#49 neither --model nor --effort: exit 4 names both and says how to resolve them" {
   run raw --output "$T/out.md" --_selftest-payload "p"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$output" == *"--model and --effort required"* ]]
   [[ "$output" == *"references/codex-governance.md"* ]]
   [[ "$output" != *"input_text"* ]]
@@ -26,19 +26,19 @@ raw() { env HOME="$T/emptyhome" "$BIN" "$@"; }
 
 @test "#49 one missing: only that one is named" {
   run raw --output "$T/out.md" --_selftest-payload --model m "p"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$output" == *"error: --effort required"* ]]
   run raw --output "$T/out.md" --_selftest-payload --effort e "p"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$output" == *"error: --model required"* ]]
 }
 
 @test "#49 an empty or blank value counts as missing (what an unset shell variable becomes)" {
   run raw --output "$T/out.md" --_selftest-payload --model "" --effort e "p"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$output" == *"error: --model required"* ]]
   run raw --output "$T/out.md" --_selftest-payload --model m --effort "  " "p"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$output" == *"error: --effort required"* ]]
 }
 

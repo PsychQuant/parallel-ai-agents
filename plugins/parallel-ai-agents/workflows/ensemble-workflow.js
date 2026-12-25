@@ -472,7 +472,8 @@ function dataBlock(label, text) {
 //   1. pre-clamp (surrogate-safe) so every regex below runs on a bounded string;
 //   2. line separators (CR, NEL, U+2028, U+2029) become \n BEFORE any line counting;
 //   3. strip ANSI, C0/C1 controls, bidi, zero-width, BOM, soft hyphen, CGJ, variation selectors,
-//      Hangul fillers, Tags block (superset of codex-call's sanitizeBackendText+stripInvisibleUnicode),
+//      Hangul fillers, Tags block (codex-call has already run its own text through sanitizeBackendText,
+//      which goes by Unicode category; this list is for whatever else the agent copied into the body),
 //      and U+E000 (the masker's own placeholder, so input cannot forge one);
 //   4. mask credentials (maskSecrets — the shapes it covers are listed there), then who and where
 //      (maskLocalIdentity, #73: the user name in a home-directory path, email addresses, account ids);

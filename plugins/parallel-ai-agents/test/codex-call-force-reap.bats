@@ -101,6 +101,16 @@ last_line() { tail -n 1 <<<"$output"; }
   [ "$(count '^KILL 42$')" -eq 1 ]
 }
 
+@test "#53 正式路徑接上的是 ps 自己的答案、真的等待，結論不好就 exit 2 並保留 run" {
+  # /bin/ps 換不掉，上面各案走的是劇本；這一案只看 doForceReap 怎麼接，舊的缺陷就是在這裡補了一個 `?? 舊清單`
+  local body; body="$(awk '/^func doForceReap\(/,/^}/' "$BIN")"
+  [ "$(grep -c 'workerPids(forRun: id)' <<<"$body")" -eq 2 ]
+  [[ "$body" == *"guard let found = workerPids(forRun: id) else { die("* ]]
+  [[ "$body" == *"reapWorkers(found, ps: { workerPids(forRun: id) },"* ]]
+  [[ "$body" == *"wait: { usleep(250_000) })"* ]]
+  [[ "$(tr -s '[:space:]' ' ' <<<"$body")" == *'if let why = reapProblem(left) { log('*'print("FAILED worker did not terminate"); exit(2) }'* ]]
+}
+
 @test "--_selftest-reap 的劇本寫錯 → exit 1，不當成空清單" {
   reap 'abc'
   [ "$status" -eq 1 ]

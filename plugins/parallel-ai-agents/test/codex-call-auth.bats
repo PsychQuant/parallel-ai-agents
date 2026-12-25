@@ -107,14 +107,18 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ "$output" = "https://chatgpt.com/backend-api/codex/responses chatgpt none" ]
 }
 
-@test "the request body is the same on both routes" {
+@test "the request bodies of the two routes differ in one field: api-key leaves out reasoning.summary" {
+  # 摘要本工具收到也不用；API 可能對沒有驗證過的組織拒絕這個欄位（#112）。
   run --separate-stderr payload --service-tier fast "hi"
   [ "$status" -eq 0 ]
   base="$output"
   run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload \
       --auth api-key --service-tier fast "hi"
   [ "$status" -eq 0 ]
-  [ "$output" = "$base" ]
+  api="$output"
+  run pyjson 'other = json.loads(sys.argv[1]); print(d["reasoning"].pop("summary"), "summary" in other["reasoning"], d == other)' "$api" <<<"$base"
+  [ "$output" = "auto False True" ]
+  output="$api"
   run pyjson 'print(d["store"], d["service_tier"])' <<<"$output"
   [ "$output" = "False priority" ]
 }
@@ -148,7 +152,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ "$output" = "False" ]
   # 真實呼叫沒有第二個拿憑證的地方，否則上面證明的就不是它
   run awk '/^func streamCodex\(/,/^}/' "$BIN"
-  [[ "$output" == *"try credentials(auth: authMode, signIn: chatGPTSignIn)"* ]]
+  [[ "$output" == *"try credentials(auth: authMode, signIn: SELFTEST_LOOPBACK == nil ? chatGPTSignIn : selftestSignIn)"* ]]
   [[ "$output" != *"loadAuthRaw"* ]]
   [[ "$output" != *"refreshIfNeeded"* ]]
 }
@@ -482,9 +486,54 @@ finished_run() {
 # ── 非 200 的訊息 ──────────────────────────────────────────────────────────────
 
 @test "http error, chatgpt route: the message is what it was before #112" {
-  run httperr 429 '{"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}'
+  run httperr 429 '{"error":{"code":"rate_limit_exceeded","type":"requests","message":"limit"}}'
   [ "$status" -eq 0 ]
-  [ "$output" = 'HTTP 429: {"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}' ]
+  [ "$output" = 'HTTP 429: {"error":{"code":"rate_limit_exceeded","type":"requests","message":"limit"}}' ]
+}
+
+# 印出 `<重置時間的 Unix 秒>|<時間以外的整句>`；訊息裡的時間是本機時區，所以換回 Unix 秒再比。
+quota_note() {
+  python3 -c 'import datetime, re, sys
+m = re.match(r"(.*); resets (\S+)( \(in \d+ h \d+ min\))?\. (.*)", sys.argv[1], re.S)
+t = datetime.datetime.fromisoformat(m[2].replace("Z", "+00:00"))
+print("%d|%s|%s|%s" % (t.timestamp(), m[1], (m[3] or "").strip(), m[4]))' "$1"
+}
+QUOTA_TAIL='--auth api-key uses an OpenAI API key instead (billed separately; codex-call never switches by itself). Backend: '
+
+@test "http error, chatgpt route: a used-up quota says when it resets and names --auth api-key (#112)" {
+  local at=4102444800 body                       # 2100-01-01T00:00:00Z
+  body='{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":4102444800,"resets_in_seconds":97200}}'
+  run httperr 429 "$body"
+  [ "$status" -eq 0 ]
+  run quota_note "$output"
+  [[ "$output" == "$at|HTTP 429: usage_limit_reached — ChatGPT quota used up|(in "*" min)|$QUOTA_TAIL$body" ]]
+  # 舊的後端在同一欄送 RFC 3339 字串，更早只有 resets_in_seconds
+  run httperr 429 '{"error":{"code":"usage_limit_reached","resets_at":"2100-01-01T00:00:00Z"}}'
+  run quota_note "$output"
+  [[ "$output" == "$at|"* ]]
+  run httperr 429 '{"error":{"type":"usage_limit_reached","resets_in_seconds":97230}}'
+  [[ "$output" == *"(in 27 h 0 min). "* ]]
+}
+
+@test "http error, chatgpt route: a used-up quota without a usable reset time says so; api-key gets no such note" {
+  local e
+  for e in '"x":1' '"resets_at":-5' '"resets_at":1e300' '"resets_at":"soon"' '"resets_in_seconds":-1' '"resets_at":null,"resets_in_seconds":1e300'; do
+    run httperr 429 '{"error":{"type":"usage_limit_reached",'"$e"'}}'
+    [ "$status" -eq 0 ]
+    [[ "$output" == "HTTP 429: usage_limit_reached — ChatGPT quota used up; the reply gave no reset time. $QUOTA_TAIL"* ]]
+  done
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 429 '{"error":{"type":"usage_limit_reached","resets_at":4102444800}}' --auth api-key
+  [[ "$output" == "HTTP 429 (error.code=none error.type=usage_limit_reached): {"* ]]
+}
+
+@test "stream error event, chatgpt route: a used-up quota gets the same note, and a background run keeps all of it" {
+  sse "$T/q.sse" '{"type":"response.failed","response":{"error":{"code":"usage_limit_reached","message":"The usage limit has been reached","resets_at":4102444800}}}'
+  run --separate-stderr stream "$T/q.sse" "hi"
+  [ "$status" -eq 1 ]
+  run quota_note "$stderr"
+  [[ "$output" == "4102444800|error: usage_limit_reached — ChatGPT quota used up|"*"|${QUOTA_TAIL}The usage limit has been reached" ]]
+  # status 行最多 300 bytes；提示本身要完整放得進去
+  [ "$(printf '%s' "429 ${stderr#error: }" | wc -c)" -le 300 ]
 }
 
 @test "http error, api-key 401: says the key was rejected and does not mention codex login" {
