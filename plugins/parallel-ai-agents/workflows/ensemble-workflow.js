@@ -39,7 +39,8 @@
  *                                                     length, when there is no file/diffFile. A line of the form
  *                                                     `artifact sha256: … inputs: …` (the resume check's) is not sent
  *                                                     to codex-call, and the account name in paths under your home
- *                                                     directory goes out as [REDACTED-USER]; contextFile likewise. The
+ *                                                     directory goes out as [REDACTED-USER]; contextFile likewise (not
+ *                                                     in codexMode 'repo': the paths Codex works in name the account). The
  *                                                     devil's-advocate does NOT receive it.
  *   srtFile      : string | null                     — transcript path (lecture completeness lens)
  *   diffFile     : string | null                     — diff path (code profile; read by agents). With a context, an EMPTY diff
@@ -195,7 +196,7 @@
  * plugin's install directory. Otherwise pass the whole file as `script`, or pass as `scriptPath` a
  * copy in the session's working directory (keep it out of git, delete it afterwards; the run's agents
  * can write there, so make a fresh copy for every run).
- * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the SEVEN
+ * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the
  * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
  * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), an invalid
  * codexServiceTier (#122), a malformed text arg (#117), a codex leg that is on without a well-formed
@@ -2166,7 +2167,7 @@ if (!argsReadable) A = {} // the unknown-profile guard below reports it
 const VALID_DISPATCH_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] // maintenance point: keep in sync with the runtime's Agent-tool enum
 if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includes(A.agentModel)) {
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
-  // The engine has seven out-of-band exits, all arg-CONTRACT violations that abort before any
+  // The engine's out-of-band exits are all arg-CONTRACT violations that abort before any
   // dispatch: this one, an invalid agentEffort (#115), a malformed checkpointDir / checkpointRun, a non-boolean
   // checkpoint, a malformed codexServiceTier (#122), a malformed text arg (#117), a codex leg without codexModel /
   // codexEffort (#49) and an invalid codexMode / codexRepoPath (#125) (below). Unknown-profile and
