@@ -455,7 +455,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     var streamError: Error?
     let done = DispatchSemaphore(value: 0)
     var firstBytes: Data?
-    // #92: recorded for --json-schema callers only. The default path does not act on them (that is #93).
+    // #92, #93: how the reply ended. finalizeOutput() decides what that means.
     var refusal = ""
     var terminalStatus: String?
     var incompleteReason: String?
@@ -761,29 +761,37 @@ func serializeRequestBody(_ body: [String: Any], jsonSchema: String?, sortedKeys
     return Data((parts[0] + schema + parts[1]).utf8)
 }
 
-// Why a structured result must not be written, or nil when it may be. Backend text quoted in the message
-// goes through the same sanitizer as the background path's status line: it reaches the caller's terminal,
-// and agents read this stderr.
-func structuredOutputProblem(text: String, refusal: String, terminalStatus: String?, incompleteReason: String?) -> String? {
-    func shown(_ s: String, _ bytes: Int) -> String { sanitizeBackendText(s, maxBytes: bytes, maxLines: 3) }
+// A piece of a reply, quoted in the reason it was refused.
+func quotedReplyText(_ s: String, _ bytes: Int) -> String { sanitizeBackendText(s, maxBytes: bytes, maxLines: 3) }
+
+// Why a reply must not be written whatever the mode, or nil (#92, #93). A refusal used to surface as "no text
+// output" in plain mode, and a response cut short was written with exit 0 — an ensemble that judges a leg by
+// exit status and file read the half as a complete review.
+func unfinishedReplyProblem(refusal: String, terminalStatus: String?, incompleteReason: String?) -> String? {
     let said = refusal.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !said.isEmpty { return "Codex refused to answer: \(shown(said, 500))" }
+    if !said.isEmpty { return "Codex refused to answer: \(quotedReplyText(said, 500))" }
+    if terminalStatus == "incomplete" {
+        return "Codex response ended incomplete (reason: \(quotedReplyText(incompleteReason ?? "not given", 80))) — the reply is cut short; refusing to write it"
+    }
+    return nil
+}
+
+// Why a structured result must not be written, or nil when it may be. Checked after unfinishedReplyProblem().
+func structuredOutputProblem(text: String, terminalStatus: String?) -> String? {
     switch terminalStatus {
     case "completed":
         break
-    case "incomplete":
-        return "Codex response ended incomplete (reason: \(shown(incompleteReason ?? "not given", 80))) — the structured output is cut short; refusing to write it"
     default:
         // Only a completed response is accepted. Syntactically complete JSON does not prove the stream
         // finished, and an event the stream never delivered can be the very one that would have said it did not.
-        return "Codex stream ended without a completion event (status: \(shown(terminalStatus ?? "none", 80))) — refusing to write a structured result that may be cut short"
+        return "Codex stream ended without a completion event (status: \(quotedReplyText(terminalStatus ?? "none", 80))) — refusing to write a structured result that may be cut short"
     }
     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
     guard let data = text.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
           !hasTrailingComma(text)
     else {
-        return "Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: \(shown(String(text.prefix(200)), 200)))"
+        return "Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: \(quotedReplyText(String(text.prefix(200)), 200)))"
     }
     guard obj is [String: Any] else {
         return "Codex output is valid JSON but not a JSON object despite --json-schema — refusing to write it"
@@ -882,11 +890,11 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
 func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool) throws {
     // #112: printed first, so a reply that is refused below still reports what it cost.
     log(usageSummary(collector.usage))
-    // #92: a --json-schema caller is about to parse the file as JSON, so a refusal, a truncated
-    // response or text that does not parse must fail here instead of being written.
-    if structured, let why = structuredOutputProblem(text: collector.accumulated, refusal: collector.refusal,
-                                                     terminalStatus: collector.terminalStatus,
-                                                     incompleteReason: collector.incompleteReason) {
+    // #93: a refusal or a truncated response is not a reply, in either mode. #92: a --json-schema caller
+    // is about to parse the file as JSON, so there text that does not parse must fail here too.
+    if let why = unfinishedReplyProblem(refusal: collector.refusal, terminalStatus: collector.terminalStatus,
+                                        incompleteReason: collector.incompleteReason)
+        ?? (structured ? structuredOutputProblem(text: collector.accumulated, terminalStatus: collector.terminalStatus) : nil) {
         throw NSError(domain: "codex-call", code: 422, userInfo: [NSLocalizedDescriptionKey: why])
     }
 

@@ -18,6 +18,11 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 
 - 阻塞直到回應完成或 `--max-time` 到期。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
 - exit `0` 且 `FILE` 非空 = 成功。**空輸出視為失敗**（exit 非零，不寫檔）——空檔會被 ensemble 誤讀成「通過」。
+- **拒答與未完成的回覆視為失敗，有沒有 `--json-schema` 都一樣（#93）**：exit 非零、不寫檔，也不寫出已收到的部分文字。
+  拒答的訊息是 `Codex refused to answer: <拒答原文>`；終止事件是 `response.incomplete`、或 `status` 是 `incomplete`
+  （例如 `max_output_tokens`、`content_filter`）時是 `Codex response ended incomplete (reason: <reason>) — …`，沒有 reason
+  就寫 `not given`。#93 之前，一般模式下拒答印成「沒有文字輸出」，未完成的部分文字照樣寫檔、exit `0`。
+  **一般模式沒收到完成事件**（或狀態是其他值）時仍照寫、exit `0`；`--json-schema` 下則拒收。
 - **exit `4` = 失敗，而且主請求的本體（prompt、圖片、schema）一個 byte 都沒送出（#89；只有同步模式）**：
   token 檔缺少或讀不了、沒有 token、token 更新失敗（含更新用的 lock）、或主請求在本體送出之前就失敗（離線、DNS、
   連不上、TLS）。「沒送出」指本體：header（含 bearer token）可能已經送出，token 更新的請求也不算在內。
@@ -61,8 +66,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   `--json-schema` 下仍可能通過驗證。這是刻意的取捨：以前同一情況是整個 chunk 被丟掉。仍未處理：同一個
   callback 內的 early bail、CRLF 分隔、多個終端事件時誰勝出（#100）。與 `--poll`／`--abort`／`--force-reap`
   並用 → exit `1`。
-  **不帶此旗標時**，請求的 `text` 仍是 `{"verbosity":"medium"}`，回覆端的行為也不變（拒答仍落到空輸出規則，
-  見 #93）。
+  **不帶此旗標時**，請求的 `text` 仍是 `{"verbosity":"medium"}`；回覆端只有上面「拒答與未完成的回覆」與空輸出兩條規則。
 - **不帶 `--image` 時請求結構不變**：仍是一則 user message、裡面恰好一個 `input_text`。「不變」指 JSON
   結構，不是位元組——request body 是 Swift `Dictionary` 經 `JSONSerialization` 序列化，key 順序本來就
   每次執行不同（實測同一份 body 連跑五次得到五種順序），所以位元組在 #87 之前就不是固定的。
@@ -342,6 +346,9 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
   被拒時經上面的非 200 訊息轉出；本工具不為這條路另組 body。
 - **`--auth api-key` 沒有對真實的 API 驗證過（#112）**：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。URL、header、
   key 的來源、訊息格式與用量行的解析有測試；「API 實際接受這個請求並回傳帶 `usage` 的結束事件」沒有。
+- **拒答與未完成的事件序列沒有對真後端量過（#93）**：判斷依據是 Responses API 的文件（`response.refusal.delta`、
+  `response.incomplete`、`status: "incomplete"`）；測試全部重播自己寫的事件檔。本後端若以別的事件表示截斷，部分文字仍會
+  寫檔、exit `0`。
 - **背景模式的用量只在 `DONE` 時由 `--poll` 重印（#112）**：來源是 `worker.log` 尾段（最後 12 行、1,200 bytes 內）
   形狀完全符合的那一行。`FAILED`／`TIMEOUT`／`ABORTED`／`REAPED` 不重印（非 `DONE` 的終態本來就會印 `worker.log`
   尾段，用量行若在其中會一起出現）；`meta.json` 不記用量數字，run 目錄在回報後即刪除。

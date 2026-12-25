@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`codex-call` 一般模式認得拒答與未完成的回覆（#93）**。原本只有 `--json-schema` 會處理：一般模式下拒答印成「completed with no text output」，看不出是拒答；以 `incomplete` 結束（`max_output_tokens`、`content_filter`）的回覆照樣把部分文字寫檔、exit 0，ensemble 的 codex 席次會把半份當成完整的審查。現在兩種模式一樣：exit 1、不寫檔，訊息附拒答原文或未完成的 reason，用量行照印。
+  - **既有呼叫端會看到的改變**：以 `incomplete` 結束的呼叫從 exit 0 變成 exit 1，部分文字不再寫出（背景模式從 `DONE` 變成 `FAILED 422 …`）。沒收到完成事件的一般模式回覆照舊寫出。
+  - 本後端拒答與截斷時實際送出的事件沒有量過；判斷照 Responses API 的文件（契約 §9）。
 - **`codex-call` 說得出「沒收到回應」的原因，並以 exit `4` 表示什麼都沒送出（#89）**。收到回應標頭之前的失敗原本一律印成 `HTTP 0: (no body)`：離線、DNS、TLS、送完才斷線、`--max-time` 到期都一樣，原本的錯誤被蓋掉。
   - **訊息**：`no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`（錯誤代碼、本體送出多少）；200 之後中斷是 `stream interrupted (<domain> <code>): …`；token 更新失敗以 `token refresh failed: ` 開頭。有收到回應時仍是 `HTTP <status>: …`。
   - **exit `4`（新）**：失敗，而且主請求的本體一個 byte 都沒送出——token 檔缺少、token 更新失敗、或連線在本體送出前就失敗。這些以前是 exit `1`。呼叫端要用狀態判斷，不要用訊息：訊息會引用後端的文字。`3` 沒有用，因為 `--poll` 已用它表示 `TIMEOUT`。`--help` 列出這個狀態。

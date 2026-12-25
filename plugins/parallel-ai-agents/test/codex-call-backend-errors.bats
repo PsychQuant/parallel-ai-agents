@@ -222,6 +222,64 @@ refusal: error: Codex refused to answer: 第一行 café 🎉
   [[ "$output" == *"4 "*"no byte of the request body"* ]]
 }
 
+# ── 一般模式的拒答與未完成的回覆（#93；--json-schema 那邊見 codex-call-json-schema.bats）──────
+
+# 把每個參數當成一個 SSE 事件的 data 寫進 $1
+sse() { local f="$1" e; shift; : >"$f"; for e in "$@"; do printf 'data: %s\n\n' "$e" >>"$f"; done; }
+TEXT='{"type":"response.output_text.delta","delta":"half of the review"}'
+REFUSAL='{"type":"response.refusal.delta","delta":"I cannot help with that request."}'
+COMPLETED='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":5}}}'
+
+@test "plain mode: a refusal is reported with its text; nothing is written" {
+  sse "$T/r.sse" "$REFUSAL" "$COMPLETED"
+  run --separate-stderr stream "$T/r.sse" -- hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"error: Codex refused to answer: I cannot help with that request." ]]
+  [[ "$stderr" == *"usage input=3 "* ]]     # 拒答也是付費的呼叫，用量行照印
+  [ ! -e "$T/out.md" ]
+}
+
+@test "plain mode: a refusal after some text is still a refusal; the text is not written" {
+  sse "$T/r.sse" "$TEXT" "$REFUSAL" "$COMPLETED"
+  run --separate-stderr stream "$T/r.sse" -- hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"Codex refused to answer: I cannot help with that request."* ]]
+  [ ! -e "$T/out.md" ]
+}
+
+@test "plain mode: an incomplete response fails with its reason; the partial text is not written" {
+  for reason in max_output_tokens content_filter; do
+    sse "$T/i.sse" "$TEXT" '{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"'"$reason"'"}}}'
+    run --separate-stderr stream "$T/i.sse" -- hi
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"ended incomplete (reason: $reason)"* ]]
+    [ ! -e "$T/out.md" ]
+  done
+}
+
+@test "plain mode: incomplete is recognised by the status and by the event type alike" {
+  sse "$T/i.sse" "$TEXT" '{"type":"response.completed","response":{"status":"incomplete"}}'
+  run --separate-stderr stream "$T/i.sse" -- hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"ended incomplete (reason: not given)"* ]]
+  sse "$T/i.sse" "$TEXT" '{"type":"response.incomplete"}'
+  run --separate-stderr stream "$T/i.sse" -- hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"ended incomplete (reason: not given)"* ]]
+}
+
+@test "plain mode: a completed reply, and one without a completion event, are written as before" {
+  sse "$T/c.sse" "$TEXT" "$COMPLETED"
+  run stream "$T/c.sse" -- hi
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "half of the review" ]
+  rm "$T/out.md"
+  sse "$T/n.sse" "$TEXT"
+  run stream "$T/n.sse" -- hi
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "half of the review" ]
+}
+
 # ── 鉤子本身 ───────────────────────────────────────────────────────────────────
 
 @test "--_selftest-no-response / --_selftest-refresh-failure: malformed numbers are refused" {
