@@ -10,6 +10,9 @@
 bats_require_minimum_version 1.5.0   # `run --separate-stderr`
 
 setup() {
+  # 先拿掉呼叫者環境裡 git 的 repo-local 變數，理由同 pai-build-diff.bats（#121）
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   BIN="${BATS_TEST_DIRNAME}/../bin/pai-codex-bundle"
   D="${BATS_TEST_TMPDIR}/proj"
   mkdir -p "$D/src" "$D/node_modules/pkg" "$D/dist"
@@ -742,7 +745,7 @@ PY
   printf 'NEW\n' > "$D/src/new_feature.py"
   run --separate-stderr bundle "$D"
   [ "$status" -eq 0 ]
-  [[ "$output" == *'# untracked, NOT sent (Claude reviewers may see them; you do not): "src/new_feature.py"'* ]]
+  [[ "$output" == *'# untracked, NOT sent (you do not see their content): "src/new_feature.py"'* ]]
   [[ "$stderr" == *"untracked=1"* ]]
   [[ "$stderr" != *"new_feature"* ]]
   for i in $(seq 1 24); do printf 'n\n' > "$D/src/u$i.py"; done
