@@ -2908,10 +2908,16 @@ args = sys.argv[1:]
 if args == ["--list"]:
     print(json.dumps([["grp", ["稱呼 組"], "一組檢查"], ["7", ["probe-seven"], "第七項：量超時"], ["8", [], "第八項"], ["9", ["--selftest-nine"], "第九項"]]))
     sys.exit(0)
+before = (td / "calls.log").read_text()
 with open(td / "calls.log", "a") as f:
     f.write(("突變 " if mut else "原樣 ") + (args[1] if args[:1] == ["--only"] else "整套") + "\n")
 rules = json.loads((td / "rules.json").read_text())
-red = [i for i in (args[1].split(",") if args[:1] == ["--only"] else ["grp", "7", "8", "9"]) if rules.get(i) == "mut" and mut]
+busy = mut or "突變" in before
+def is_red(rule):
+    return {"mut": mut, "busy": busy, "once": mut and before.count("突變") == 0, "stops": busy and before.count("突變") < 2}.get(rule, False)
+if is_red(rules.get("沒跑完")):
+    print("Traceback：沒跑完"); sys.exit(1)
+red = [i for i in (args[1].split(",") if args[:1] == ["--only"] else ["grp", "7", "8", "9"]) if is_red(rules.get(i))]
 for i in red:
     print("✗ 第 %s 項的失敗訊息" % i)
 if red:
@@ -2920,7 +2926,8 @@ sys.exit(1 if red else 0)
 """
 
     def _item_suite_harness(self, td, desc):
-        """`oracle-inverted` 守備單位的樁：一個靶（說明是 `desc`）、一支收 `--list`／`--only` 的假 selfcheck。`rules.json` 決定哪一項紅（`"mut"`＝突變時紅）。
+        """`oracle-inverted` 守備單位的樁：一個靶（說明是 `desc`）、一支收 `--list`／`--only` 的假 selfcheck。`rules.json` 決定哪一項紅：`"mut"` 突變時紅；
+        `"busy"` 前置檢查之後不論哪一棵樹都紅（負載上來了）；`"once"` 只在突變體的第一次執行紅；`"stops"` 同 `"busy"`，但突變體跑過第二次之後就不紅了；鍵是「沒跑完」時，那一次印不出紅的項目就結束。
         回 `(run, calls)`：`run(rules, *旗標)` 跑一輪 `main()`（快取檔每次都是新的），`calls()` 是前置檢查之後的每一次執行（哪一棵樹、哪些項目）。"""
         import contextlib, io, json
         sys.path.insert(0, str(HERE)); import mutation_check as M
@@ -2993,7 +3000,7 @@ sys.exit(1 if red else 0)
             rc, out = run({"9": "mut"})
             self.assertIn("殺掉 1 / 存活 0", out, "點名的項目沒紅、整套裡別的項目紅：照樣是殺掉")
             self.assertEqual(calls()[:2], ["突變 7,8", "突變 整套"])
-            self.assertIn("點名的 7、8 沒有紅，跑了整套", out, "說明點錯了要看得出來"); self.assertIn("第 9 項的失敗訊息", out)
+            self.assertIn("點名的 7、8 沒有殺掉它，跑了整套", out, "說明點錯了要看得出來"); self.assertIn("第 9 項的失敗訊息", out)
             rc, out = run({})
             self.assertIn("殺掉 0 / 存活 1", out, "整套全綠才是存活"); self.assertEqual(calls(), ["突變 7,8", "突變 整套"])
             for rules, want in (({"8": "mut", "9": "mut"}, "殺掉 1 / 存活 0"), ({"9": "mut"}, "殺掉 1 / 存活 0"), ({}, "殺掉 0 / 存活 1")):
@@ -3005,6 +3012,48 @@ sys.exit(1 if red else 0)
             run, calls = self._item_suite_harness(pathlib.Path(td), "沒有點名的靶（R40 → 同上）")
             rc, out = run({"9": "mut"})
             self.assertIn("殺掉 1 / 存活 0", out); self.assertEqual(calls()[0], "突變 整套", "沒有點名就照舊跑整套")
+
+    def test_mutation_kill_must_be_attributable_to_the_mutation(self):
+        """#120：selfcheck 有項目會因為環境（高負載時的步驟逾時）而紅，先前任何一項紅都記成殺掉。紅的項目要在未突變的樹上是綠的、在突變體上再跑一次仍然紅，才算殺；
+        環境造成的紅分不出來時是「靶壞」（rc=1、不進快取），重跑就綠的不算殺。旁邊有真的殺手時照樣是殺掉。證據列出全部紅的代號。"""
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            run, calls = self._item_suite_harness(td, "神諭的靶（R51 → selfcheck 8）")
+            def cached():
+                f = max(td.glob("cache-*.json"), key=lambda q: int(q.stem.split("-")[1]), default=None)
+                return list(json.loads(f.read_text())["results"].values()) if f else []
+            # 殺掉：突變體紅 → 未突變綠 → 突變體再跑仍紅；對照與重跑都只跑那一項
+            rc, out = run({"8": "mut"})
+            self.assertEqual((rc, calls()), (0, ["突變 8", "原樣 8", "突變 8"]), out)
+            self.assertIn("殺掉 1", out); self.assertIn("8 未突變時綠、突變後兩次都紅", out)
+            # 只有環境造成的紅：不是殺掉，也不說它存活
+            rc, out = run({"9": "busy"})
+            self.assertEqual((rc, calls()), (1, ["突變 8", "突變 整套", "原樣 9"]), out)
+            self.assertIn("殺掉 0 / 存活 0 / 預期存活 0 / 靶壞 1", out); self.assertIn("判不出來：9 在突變體上紅", out)
+            self.assertFalse((td / "cache-1.json").exists() and json.loads((td / "cache-1.json").read_text())["results"], "判不出來的結果不進快取")
+            # 點名的項目因環境而紅：不能直接判殺
+            rc, out = run({"8": "busy"})
+            self.assertEqual(calls(), ["突變 8", "原樣 8", "突變 整套", "原樣 8"]); self.assertIn("靶壞 1", out)
+            # 環境的紅旁邊有真的殺手：殺掉，歸因到真的那一項，全部紅的都列出來
+            for extra, head in (((), ["突變 8", "突變 整套"]), (("--no-cache",), ["突變 整套"])):
+                rc, out = run({"grp": "busy", "7": "busy", "9": "mut"}, *extra)
+                self.assertEqual((rc, calls()), (0, head + ["原樣 grp", "原樣 7", "原樣 9", "突變 9"]), out)
+                self.assertIn("殺掉 1", out); self.assertIn("紅 grp、7、9；9 未突變時綠", out); self.assertIn("第 9 項的失敗訊息", out)
+                self.assertEqual([k for k, _why in cached()], ["killed"]); self.assertIn("紅 grp、7、9；", cached()[0][1])
+            # 紅過一次、重跑就綠：每一項都在這個突變體上綠過，是存活
+            rc, out = run({"9": "once"}, "--no-cache")
+            self.assertEqual(calls(), ["突變 整套", "原樣 9", "突變 9"])
+            self.assertIn("殺掉 0 / 存活 1", out); self.assertIn("9 紅過一次，重跑就綠了", out)
+            # 負載要到對照跑完之後才下降：對照也紅，停在判不出來，不會因為那一項平常是綠的就算殺掉
+            rc, out = run({"9": "stops"}, "--no-cache")
+            self.assertIn("靶壞 1", out); self.assertEqual(calls(), ["突變 整套", "原樣 9"])
+            # 整套沒跑完、沒有列出紅的項目：以整套為單位做同一件事
+            rc, out = run({"沒跑完": "mut"}, "--no-cache")
+            self.assertEqual((rc, calls()), (0, ["突變 整套", "原樣 整套", "突變 整套"]), out); self.assertIn("殺掉 1", out)
+            rc, out = run({"沒跑完": "busy"})
+            self.assertEqual((rc, calls()), (1, ["突變 8", "突變 整套", "原樣 整套"]), "點名的項目沒跑完不是紅；整套在未突變的樹上也沒跑完是環境")
+            self.assertIn("靶壞 1", out)
 
     def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
         """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""

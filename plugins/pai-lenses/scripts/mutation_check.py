@@ -44,6 +44,9 @@
    基準驗證照樣是綠的。只被那幾項殺掉的靶在那個平台上會存活。前置檢查之後與收尾各印一次是哪個守備單位的第幾項被跳過；那些守備單位這一輪新量到的結果
    不寫進快取檔，也不能與有那個工具的平台的結果互相比較。
 
+5. **殺掉要是突變造成的，這一點只對 `oracle-inverted` 逐靶確認**（#120）。selfcheck 有項目在高負載下會紅。這個守備單位的靶，紅的項目要在未突變的樹上是綠的、
+   在突變體上再跑一次仍然紅才算殺；分不出來時報「靶壞」、不進快取、rc=1。其他守備單位仍然是「驗證指令的結束碼不是 0 就算殺」。
+
 ## 一個踩過的坑
 
 R7 有一個 mutation 一直沒轉紅，差點被判定成「那條測試是套套邏輯」。追下去發現是
@@ -2676,7 +2679,7 @@ def _mask_local_paths(s):
 
 # ── 先跑說明點名的項目（#119）──────────────────────────────────────────────────────────
 # `oracle-inverted` 的驗證指令是整套 `oracle_selfcheck.py`（一百多項，跑完才停），被殺的靶也要全部跑完，而靶的說明多半已經寫了是哪一項殺它。所以先只跑點名的項目，
-# 有紅就判殺；沒有紅才跑整套。**判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅時照舊由整套決定，所以說明點錯、點漏、點到在這個平台被跳過的項目，代價都只是慢，不會變成存活。
+# 有紅（而且歸因到突變，見下面的 `attribute_red`）就判殺；沒有才跑整套。**判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅時照舊由整套決定，所以說明點錯、點漏、點到在這個平台被跳過的項目，代價都只是慢，不會變成存活。
 # 前提是項目彼此獨立（單獨跑與在整套裡跑結果相同）：每一項各自起一個神諭行程、用自己的暫存目錄（`oracle_selfcheck.run_items`）。
 # 開著的時候，被殺的靶的證據只有點名的那幾項；要看整套有哪些項目紅，用 `--no-cache`（發版前的量測），它不先跑點名的項目。
 ITEM_SUITES = frozenset({"oracle-inverted"})   # 驗證指令收 `--list`（印項目表）與 `--only 代號,…` 的守備單位
@@ -2711,17 +2714,49 @@ def named_items(desc, rows):
             if key in nums or any(re.search(r"(?<![A-Za-z0-9-])%s(?![A-Za-z0-9-])" % re.escape(n), where) for n in names) or any(t in what for t in labels)]
 
 
-def judge_items(desc, rows, run, named_first=True):
-    """收 `--only` 的守備單位的一個靶：回 `(結果, 說明)`。`run(代號清單)` 在突變體上跑那幾項，空清單是整套。"""
+# ── 殺掉要歸因到突變（#120）────────────────────────────────────────────────────────────
+# selfcheck 有項目會因為環境而紅：神諭的步驟有 5 秒逾時（`oracle.TIMEOUT_S`），機器忙的時候第 71 項的深目錄樹建不完，那一格變成「量不到（逾時）」、可比的 step 不足、項目紅，與突變無關。
+# 基準驗證擋不到：它只在開跑時驗一次，負載是之後才上來的。所以一項在突變體上紅了之後，馬上在**未突變**的樹上單獨跑它（對照），綠了再在突變體上單獨跑一次，仍然紅才算是突變造成的。
+# 對照夾在兩次之間，不是排在最後：負載一路下降時，「紅、紅、對照綠」會把負載造成的紅算給突變。這裡不維護「已知會因環境而紅的項目」清單——那份清單要靠人補，漏一項就回到原樣。
+def attribute_red(item, run_mutant, run_original):
+    """突變體上紅了的一項是不是突變造成的：`"mutation"`（對照綠、突變體再跑一次仍紅）、`"transient"`（突變體再跑一次就綠了，那一次的紅與突變無關）、
+    `"environment"`（對照不是綠的，或再跑的那一次沒有跑完：現在分不出來）。`item` 是代號；`None` 是整套（整套沒跑完、沒有列出紅的項目時）。"""
+    ids = [] if item is None else [item]
+    if run_original(ids).returncode != 0:
+        return "environment", None
+    again = run_mutant(ids)
+    if again.returncode == 0:
+        return "transient", again
+    return ("mutation" if item is None or item in red_items(again.stdout) else "environment"), again
+
+
+def judge_items(desc, rows, run_mutant, run_original, named_first=True):
+    """收 `--only` 的守備單位的一個靶：回 `(結果, 說明)`。`run_mutant(代號清單)`、`run_original(代號清單)` 在突變體／未突變的樹上跑那幾項，空清單是整套。
+    先只跑點名的項目（#119），紅的項目裡有一項歸因到突變就是殺掉；沒有就跑整套，同樣逐項歸因。整套裡沒有任何一項歸因到突變時：每一個紅的項目重跑都綠了就是存活
+    （每一項都在這個突變體上綠過）；有項目分不出來就是「靶壞」，不寫進快取——既沒有證據說它被殺，也不能說它存活。
+    證據列出那一次**全部**紅的代號，不截斷（R70 的重跑比對只能從前三條猜）。"""
     named = named_items(desc, rows) if named_first else []
-    if named:
-        r = run(named)
-        if red_items(r.stdout):
-            return "killed", "只跑了點名的 %s ‖ %s" % ("、".join(named), _killer_evidence(r.stdout, r.stderr))
-    r = run([])
-    if r.returncode == 0:
-        return "survived", ""
-    return "killed", ("點名的 %s 沒有紅，跑了整套 ‖ " % "、".join(named) if named else "") + _killer_evidence(r.stdout, r.stderr)
+    for ids in ([named] if named else []) + [[]]:
+        r = run_mutant(ids)
+        if r.returncode == 0:
+            red = []
+        else:
+            red = red_items(r.stdout) or ([] if ids else [None])    # 點名的那幾項沒跑完：不採用，交給整套
+        verdicts = {}
+        for item in red:
+            verdicts[item], again = attribute_red(item, run_mutant, run_original)
+            if verdicts[item] == "mutation":
+                scope = "只跑了點名的 %s" % "、".join(named) if ids else ("點名的 %s 沒有殺掉它，跑了整套" % "、".join(named) if named else "跑了整套")
+                return "killed", "%s：紅 %s；%s未突變時綠、突變後兩次都紅 ‖ %s" % (
+                    scope, _item_label(red), "" if item is None else item + " ", _killer_evidence(again.stdout, again.stderr))
+    unclear = [k for k, v in verdicts.items() if v == "environment"]
+    if unclear:
+        return "broken", "判不出來：%s 在突變體上紅，但在未突變的樹上現在也不是綠的（環境，例如負載）；其餘項目都沒有因為突變而紅。環境恢復之後重跑這個靶" % _item_label(unclear)
+    return "survived", "%s 紅過一次，重跑就綠了，不是突變造成的" % _item_label(verdicts) if verdicts else ""
+
+
+def _item_label(items):
+    return "、".join("整套（沒有列出紅的項目）" if k is None else k for k in items)
 
 
 def run_serial(sel, emit, named_first=True):
@@ -2755,7 +2790,7 @@ def run_serial(sel, emit, named_first=True):
                     if where in ITEM_SUITES:
                         if where not in rows:
                             rows[where] = suite_items(cmd(), cwd)
-                        results[i] = judge_items(name, rows[where], run, named_first)
+                        results[i] = judge_items(name, rows[where], run, lambda ids: run(ids, original), named_first)
                     else:
                         r = run([])
                         results[i] = ("survived", "") if r.returncode == 0 else ("killed", _killer_evidence(r.stdout, r.stderr))
@@ -2860,7 +2895,7 @@ def report(killed, survived, broken, elapsed, jobs, n_rerun=None):
         for n in unexpected_kill:
             print("  -", n)
     if broken:
-        print("\n靶壞（mutation 定義與現行程式碼對不上，先修這裡）：")
+        print("\n靶壞（mutation 定義與現行程式碼對不上，或這一輪判不出結果——原因寫在每一條後面；先處理這裡）：")
         for n, why in broken:
             print(f"  - {n} | {why}")
     # 靶壞是這支自己的缺陷，必須 fail-loud；存活留給人判讀，不當成失敗。
