@@ -2042,7 +2042,7 @@ MUTATIONS += [
      'if j > 0 and re.match(r"^ {%d}-\\s*(#.*)?$" % dash_col, all_lines[j - 1]):', 'if j > 0 and re.match(r"^ {%d}-\\s*$" % dash_col, all_lines[j - 1]):', 'oracle-inverted'),
     ('oracle: 往上走既不用欄位錨定、也不在鍵已在 dash 行時跳過（R52 第一版的回歸：內容行長得像 dash 被當成下一個 step 的 dash；宣稱查核 D 組 → selfcheck 97（R54 實測：兩道同時拿掉時 92、93、94 都不變，只有 plain scalar 探針翻色）。兩道防線各自單獨拿掉都不會變，只有同時拿掉才回到第一版——那個形狀的註解比 dash 深，第三道縮排條件失效）',
      '                    if not re.match(r"^ {%d}-(\\s|$)" % dash_col, all_lines[st0]):\n                        j = st0\n                        while j > 0 and re.match(r"^\\s*(#.*)?$", all_lines[j - 1]):\n                            j -= 1\n                        if j > 0 and re.match(r"^ {%d}-\\s*(#.*)?$" % dash_col, all_lines[j - 1]):\n                            st0 = j - 1\n', '                    j = st0\n                    while j > 0 and re.match(r"^\\s*(#.*)?$", all_lines[j - 1]):\n                        j -= 1\n                    if j > 0 and re.match(r"^\\s*-\\s*(#.*)?$", all_lines[j - 1]):\n                        st0 = j - 1\n', 'oracle-inverted'),
-    ('oracle: `yaml_declaration` 不要求註解行縮排比 dash 更深（宣稱查核 D 組；#96 起範圍尾端先修掉，殺手由 selfcheck 94 改成 118 的 TD11——兩個鍵之間、與 dash 同欄的註解）',
+    ('oracle: `yaml_declaration` 不要求註解行縮排比 dash 更深（宣稱查核 D 組；#96 起範圍尾端先修掉，殺手換過一次 → selfcheck 118 的 TD11：兩個鍵之間、與 dash 同欄的註解）',
      'LOGFILTER_RE.match(l) and (dash_col is None or len(l) - len(l.lstrip()) > dash_col):', 'LOGFILTER_RE.match(l):', 'oracle-inverted'),
     ('oracle: step 範圍尾端的註解行不修掉（#96 → selfcheck 118 的 TD1）',
      'while end > starts[idx] and (not line_at(end).strip()', 'while False and (not line_at(end).strip()', 'oracle-inverted'),
