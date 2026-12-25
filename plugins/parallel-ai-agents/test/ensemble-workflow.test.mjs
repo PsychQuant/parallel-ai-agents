@@ -180,6 +180,20 @@ test('unknown profile → HIGH harness finding, agents=0', async () => {
   assert.match(out.findings[0].title, /unknown ensemble profile/)
 })
 
+test('args 是壞掉的 JSON 字串，或解出來不是物件：HIGH harness finding 說的是 args 讀不懂，不是 profile 寫錯；不派發、不丟例外', async () => {
+  for (const bad of ['{"profile":"code",', 'null', '[]', '"code"', '5', [], 'x']) {
+    let calls = 0
+    const out = await runEnsemble(bad, async () => { calls++; return { findings: [] } })
+    assert.equal(out.verdict, 'FINDINGS', bad)
+    assert.equal(calls, 0)
+    assert.deepEqual([out.findings.length, out.findings[0].severity, out.findings[0].title], [1, 'HIGH', 'unknown ensemble profile (args could not be read)'], JSON.stringify(bad))
+    assert.equal(out.stats.agents, 0)
+  }
+  // 沒給 args 是另一回事：照舊只說 profile。字串形式的正常 args 照跑
+  assert.equal((await runEnsemble(undefined, allPass)).findings[0].title, 'unknown ensemble profile "undefined"')
+  assert.equal((await runEnsemble(JSON.stringify({ profile: 'code', file: '/x', codexEnabled: false }), allPass)).verdict, 'PASS')
+})
+
 test('early-return 的 stats 也帶 retriedSeats（空陣列）與 codexServiceTier（null）：照檔頭讀 stats 的呼叫端不會先撞到 undefined（#122、#124）', async () => {
   for (const args of [{ profile: 'nope', file: '/x' }, { profile: 'custom', file: '/x' }]) {
     const { stats } = await runEnsemble({ ...args, codexEnabled: true, ...CODEX_ARGS, codexServiceTier: 'flex' }, allPass)

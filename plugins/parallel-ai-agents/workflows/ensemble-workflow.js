@@ -1980,8 +1980,10 @@ let A
 try {
   A = typeof args === 'string' ? JSON.parse(args) : args || {}
 } catch {
-  A = {}
+  A = null
 }
+const argsReadable = !!A && typeof A === 'object' && !Array.isArray(A)
+if (!argsReadable) A = {} // the unknown-profile guard below reports it
 
 // Dispatch model (#20; mirrors issue-driven-development#205): explicit on every agent()
 // call so the ensemble never inherits the session's main-loop model. The whitelist mirrors
@@ -2099,7 +2101,9 @@ const SCRATCH = scratchFor(DIR_KEY, A.checkpointDir, A.checkpointRun)
 const profile = PROFILES[A.profile]
 if (!profile) {
   return {
-    findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. Fix args.profile and start a new run.` }],
+    findings: [!argsReadable
+      ? { lens: 'harness', severity: 'HIGH', title: 'unknown ensemble profile (args could not be read)', file: null, body: 'pai-ensemble got args that are not a JSON object (a string that does not parse, or another type), so nothing was reviewed. Pass args as an object and start a new run.' }
+      : { lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. Fix args.profile and start a new run.` }],
     verdict: 'FINDINGS',
     stats: { profile: A.profile || null, agents: 0, codexServiceTier: null, retriedSeats: [], dispatchModel: AGENT_MODEL, dispatchEffort: AGENT_EFFORT, checkpoint: ckStats(null) },
   }
