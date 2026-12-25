@@ -307,6 +307,57 @@ func usageSummary(_ usage: [String: Any]?) -> String {
     return "usage input=\(input) cached_input=\(cached) output=\(output) reasoning=\(reasoning)"
 }
 
+// MARK: - Service tier: requested and served (#111)
+
+// Friendly names → the values that go on the wire. Mirrors codex-rs ServiceTier::request_value():
+// Fast→priority, Flex→flex. Backend rejects "fast" with HTTP 400; codex CLI does this translation internally.
+func wireServiceTier(_ tier: String) -> String {
+    switch tier.lowercased() {
+    case "fast", "priority": return "priority"
+    case "flex":             return "flex"
+    default:                 return tier  // "" = none; unknown values pass through
+    }
+}
+
+// The tier a reply says it was served with: one plain token (letters, digits, `_`, `.`, `-`, at most 64).
+// An absent field, or anything else in it, is nil — reported as `unknown`, never guessed and never quoted.
+func servedTierToken(_ value: Any?) -> String? {
+    guard let s = value as? String, s.unicodeScalars.count <= 64, s != "unknown", errorFieldToken(s) == s else { return nil }
+    return s
+}
+
+// The line printed after the usage line when the call asked for a tier. It starts with `warning:` when
+// the served tier is known and is not the requested one (compared as wire values, so fast = priority);
+// the exit code does not change — whether that counts as a failure is the caller's decision.
+func serviceTierSummary(requested: String, served: Any?) -> String {
+    let token = servedTierToken(served)
+    let line = "service_tier requested=\(errorFieldToken(requested)) served=\(token ?? "unknown")"
+    guard let t = token, wireServiceTier(t) != wireServiceTier(requested) else { return line }
+    return "warning: " + line
+}
+
+// What a finished reply cost, and with which tier it was served. `runDir` is set in the background
+// worker only: there the served tier also goes into meta.json, where --poll reads it.
+func logReplySummary(usage: [String: Any]?, served: Any?, requestedTier: String, runDir: String?) {
+    log(usageSummary(usage))
+    guard !requestedTier.isEmpty else { return }
+    log(serviceTierSummary(requested: requestedTier, served: served))
+    if let dir = runDir { recordServedTier(servedTierToken(served) ?? "unknown", in: dir) }
+}
+
+// Adds `service_tier_served` to the run's meta.json (atomic replace, so a concurrent --poll reads either
+// version whole). No field is read from the file here, everything in it goes back as it was. A failure
+// costs the tier line of --poll (`served=unknown`), never the result.
+func recordServedTier(_ served: String, in dir: String) {
+    let path = dir + "/meta.json"
+    do {
+        guard var m = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any]
+        else { log("worker: meta.json is not an object — served service tier not recorded"); return }
+        m["service_tier_served"] = served
+        try JSONSerialization.data(withJSONObject: m).write(to: URL(fileURLWithPath: path), options: .atomic)
+    } catch { log("worker: could not record the served service tier: \(error.localizedDescription)") }
+}
+
 // MARK: - SSE error message extraction
 
 /// The information-free fallback, named rather than inlined so the terminal-event work (#100) can key off it.
@@ -410,6 +461,8 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     var incompleteReason: String?
     // #112: `response.usage` of the terminal event, if it carried one.
     var usage: [String: Any]?
+    // #111: `response.service_tier` of the terminal event, unchecked (see servedTierToken).
+    var servedTier: Any?
     // #112: which route this stream belongs to, and the key to keep out of error text. Both stay at
     // their defaults for --auth chatgpt, where the non-200 message is unchanged.
     var auth = AUTH_CHATGPT
@@ -528,6 +581,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             terminalStatus = (r?["status"] as? String) ?? (type == "response.incomplete" ? "incomplete" : "completed")
             incompleteReason = (r?["incomplete_details"] as? [String: Any])?["reason"] as? String
             usage = r?["usage"] as? [String: Any]
+            servedTier = r?["service_tier"]   // not response.created's: that one echoes the request
         case "error", "response.failed":
             // Unconditional assignment — same as before #25. Which terminal event should
             // win when several arrive is a policy question that two attempts (#25 R1
@@ -736,17 +790,7 @@ func buildRequestBody(prompt: String, model: String, effort: String, serviceTier
         body["text"] = ["verbosity": "medium",
                         "format": ["type": "json_schema", "name": JSON_SCHEMA_NAME, "schema": JSON_SCHEMA_SLOT, "strict": true]]
     }
-    // Translate legacy/friendly names to backend wire values.
-    // Mirrors codex-rs ServiceTier::request_value(): Fast→priority, Flex→flex.
-    // Backend rejects "fast" with HTTP 400; codex CLI does this translation internally.
-    let wireTier: String = {
-        switch serviceTier.lowercased() {
-        case "fast", "priority": return "priority"
-        case "flex":             return "flex"
-        case "":                 return ""
-        default:                 return serviceTier  // pass through unknown values
-        }
-    }()
+    let wireTier = wireServiceTier(serviceTier)
     if !wireTier.isEmpty { body["service_tier"] = wireTier }
     return body
 }
@@ -754,7 +798,7 @@ func buildRequestBody(prompt: String, model: String, effort: String, serviceTier
 func streamCodex(prompt: String, outputFile: String, model: String, effort: String,
                  serviceTier: String, maxTime: Int, instructions: String,
                  images: [[String: Any]] = [], jsonSchema: String? = nil,
-                 authMode: String = AUTH_CHATGPT) throws {
+                 authMode: String = AUTH_CHATGPT, runDir: String? = nil) throws {
     let bearer: String
     let accountId: String
     if authMode == AUTH_API_KEY {
@@ -796,13 +840,15 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
                       userInfo: [NSLocalizedDescriptionKey: "Hard timeout after \(maxTime)s"])
     }
     if let err = collector.streamError { throw err }
-    try finalizeOutput(collector, outputFile: outputFile, structured: jsonSchema != nil)
+    try finalizeOutput(collector, outputFile: outputFile, structured: jsonSchema != nil,
+                       serviceTier: serviceTier, runDir: runDir)
 }
 
 // What happens after the stream ends, shared by a live call and `--_selftest-stream` (#92).
-func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool) throws {
-    // #112: printed first, so a reply that is refused below still reports what it cost.
-    log(usageSummary(collector.usage))
+func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool,
+                    serviceTier: String, runDir: String? = nil) throws {
+    // #112, #111: printed first, so a reply that is refused below still reports what it cost.
+    logReplySummary(usage: collector.usage, served: collector.servedTier, requestedTier: serviceTier, runDir: runDir)
     // #92: a --json-schema caller is about to parse the file as JSON, so a refusal, a truncated
     // response or text that does not parse must fail here instead of being written.
     if structured, let why = structuredOutputProblem(text: collector.accumulated, refusal: collector.refusal,
@@ -1163,6 +1209,8 @@ func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -
     }
     // #112: a finished run's token usage, read before the run directory is removed below.
     let usageLine = t.isDone ? usageLineFromWorkerLog(done) : nil
+    // #111: read again — `meta` was read when this poll started, before the worker recorded the served tier.
+    let tierLine = t.isDone ? tierLineFromMeta(readMeta(done)) : nil
     switch markReported(done, line: t.line) {
     case .alreadyReported:
         _ = removeRun(done)   // a leftover of an interrupted cleanup; we hold the claim, so removing it is ours to do
@@ -1176,6 +1224,7 @@ func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -
         log("run \(id) is finalized (\(t.line)) but its directory could not be removed — a later poll removes the leftover without reporting it again")
     }
     if let u = usageLine { log(u) }
+    if let l = tierLine { log(l) }
     print(t.line); exit(t.code)
 }
 
@@ -1256,6 +1305,12 @@ func usageLineFromWorkerLog(_ dir: String) -> String? {
                       options: .regularExpression) != nil { return rest }
     }
     return nil
+}
+
+/// #111: the tier line for --poll to print when it reports DONE; nil when the run asked for no tier.
+func tierLineFromMeta(_ meta: [String: Any]?) -> String? {
+    guard let requested = meta?["service_tier"] as? String, !requested.isEmpty else { return nil }
+    return serviceTierSummary(requested: requested, served: meta?["service_tier_served"])
 }
 
 /// R4-L1: TIMEOUT is decided by (domain, code), never by a bare code number. URLSession's own
@@ -1345,10 +1400,11 @@ func runWorker(id: String) -> Never {
         var remaining = UInt32(max(0, s))
         while remaining > 0 { remaining = sleep(remaining) }   // EINTR: sleep the rest back, until the deadline
         if meta["selftest_fail"] as? Bool == true { finish("9 selftest failure") }
-        if meta["selftest_usage"] as? Bool == true {   // #112 hook: a usage line for --poll to repeat
-            log(usageSummary(["input_tokens": 11, "output_tokens": 13,
-                              "input_tokens_details": ["cached_tokens": 5],
-                              "output_tokens_details": ["reasoning_tokens": 7]]))
+        if meta["selftest_usage"] as? Bool == true {   // #112 hook: a usage line for --poll to repeat; #111: and a served tier
+            logReplySummary(usage: ["input_tokens": 11, "output_tokens": 13,
+                                    "input_tokens_details": ["cached_tokens": 5],
+                                    "output_tokens_details": ["reasoning_tokens": 7]],
+                            served: "priority", requestedTier: meta["service_tier"] as? String ?? "", runDir: dir)
         }
         do { try writeText("SELFTEST\n", to: output) } catch { finish("1 cannot write output") }
         finish("0")
@@ -1362,7 +1418,7 @@ func runWorker(id: String) -> Never {
                         serviceTier: meta["service_tier"] as? String ?? "",
                         maxTime: meta["max_time"] as? Int ?? 600,
                         instructions: meta["instructions"] as? String ?? "",
-                        jsonSchema: jsonSchema, authMode: authMode)
+                        jsonSchema: jsonSchema, authMode: authMode, runDir: dir)
         finish("0")
     } catch let e as NSError {
         finish(statusToken(for: e))   // R3-L3 / R4-L1: token by (domain, code), see statusToken
@@ -1901,7 +1957,10 @@ func parseArgs() -> Args {
             Auth: --auth chatgpt reads ~/.codex/auth.json (auto-refreshes if expired);
                   --auth api-key reads CODEX_API_KEY or OPENAI_API_KEY and no file.
             Every finished call ends with a `usage input=… cached_input=… output=… reasoning=…`
-            line on stderr (`usage unknown` when the reply carried no usage).
+            line on stderr (`usage unknown` when the reply carried no usage). With --service-tier,
+            a `service_tier requested=… served=…` line follows: served is what the reply says it was
+            served with (`unknown` when it does not say); the line starts with `warning:` when that
+            is not the requested tier. The exit code does not change.
             """)
             exit(0)
         case "--":
@@ -2118,7 +2177,7 @@ if let capture = a.selftestStream {
     }
     let collector = replay(cuts)
     if let err = collector.streamError { die(err.localizedDescription) }
-    do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil) }
+    do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil, serviceTier: a.serviceTier) }
     catch { die(error.localizedDescription) }
     exit(0)
 }
