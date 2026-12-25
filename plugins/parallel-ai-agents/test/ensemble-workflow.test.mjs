@@ -9,7 +9,7 @@
 // orchestration 並斷言。鎖死 fail-closed 不變式（含 null-skip fail-open 的修正）。
 // 載入的是本 repo 自己的 source（被測碼本身），信任等級等同 import 任何模組。
 
-import { readFileSync, writeFileSync, rmSync, mkdtempSync, mkdirSync, existsSync, readdirSync, appendFileSync, statSync, chmodSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync, mkdtempSync, mkdirSync, existsSync, readdirSync, appendFileSync, statSync, chmodSync, symlinkSync, utimesSync, lstatSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -91,8 +91,9 @@ test('explicitly invalid agentModel throws BEFORE any dispatch (#20)', async () 
   assert.equal(dispatched, 0, 'no agent may be dispatched on an invalid model')
 })
 
-// #115：agentEffort 只套到 lens reviewer 與 devil's-advocate；codex 的包裝 agent 與 checkpoint-init 維持原設定。
-test('#115 agentEffort 套到每個 lens（含 replica）與 DA，codex 包裝 agent 與 checkpoint-init 不變；stats 回報', async () => {
+// #115：agentEffort 只套到 lens reviewer 與 devil's-advocate；codex 的包裝 agent、checkpoint-init 與 scratch-cleanup（#137）維持原設定。
+const MECHANICAL_SEATS = new Set(['checkpoint-init', 'scratch-cleanup']) // engine 自己派的雜務席次，effort 固定 'low'
+test('#115 agentEffort 套到每個 lens（含 replica）與 DA，codex 包裝 agent、checkpoint-init 與 scratch-cleanup 不變；stats 回報', async () => {
   const opts = []
   const capture = async (_p, o) => { opts.push(o); return { findings: [], saved: true } }
   const out = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', replicas: 2, agentEffort: 'medium' }, capture)
@@ -102,7 +103,7 @@ test('#115 agentEffort 套到每個 lens（含 replica）與 DA，codex 包裝 a
   assert.ok(reviewers.every((o) => o.effort === 'medium'), JSON.stringify(reviewers.map((o) => [o.label, o.effort])))
   assert.equal(by((l) => l === 'devils-advocate')[0].effort, 'medium')
   assert.ok(!('effort' in by((l) => l === 'codex')[0]), 'codex 包裝 agent 被套上 effort')
-  assert.equal(by((l) => l === 'checkpoint-init')[0].effort, 'low', 'checkpoint-init 的 effort 被改掉')
+  for (const seat of MECHANICAL_SEATS) assert.equal(by((l) => l === seat)[0].effort, 'low', `${seat} 的 effort 被改掉`)
   assert.equal(out.stats.dispatchEffort, 'medium')
   for (const v of ['low', 'high', 'xhigh', 'max']) {
     const r = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false, agentEffort: v }, allPass)
@@ -119,7 +120,7 @@ test('#115 沒給 agentEffort（含 null、\'\'）：reviewer 與 DA 的 opts �
   }
   const base = await run({})
   for (const [label, o] of base.opts) {
-    if (label !== 'checkpoint-init') assert.ok(!('effort' in o), `${label} 沒給 agentEffort 卻帶了 effort`)
+    if (!MECHANICAL_SEATS.has(label)) assert.ok(!('effort' in o), `${label} 沒給 agentEffort 卻帶了 effort`)
   }
   assert.equal(base.out.stats.dispatchEffort, null)
   for (const v of [null, '']) {
@@ -151,7 +152,7 @@ test('#115 存檔鍵：改 agentEffort 換掉 lens 與 DA 的鍵（同改 model�
   const keys = async (extra) => {
     const seen = new Map()
     await runEnsemble({ ...args, ...extra }, async (p, o) => { seen.set(o.label, String(p)); return { findings: [], saved: true } })
-    return new Map([...seen].filter(([l]) => l !== 'checkpoint-init').map(([l, p]) => [l, key(p)]))
+    return new Map([...seen].filter(([l]) => !MECHANICAL_SEATS.has(l)).map(([l, p]) => [l, key(p)]))
   }
   const none = await keys({})
   const low = await keys({ agentEffort: 'low' })
@@ -620,7 +621,7 @@ test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也
 // workflow script 不能讀寫檔案，所以檔案全由 agent 照 prompt 裡組好的命令寫；這裡把那些
 // 命令從 prompt 抽出來真的執行（HOME 指到暫存目錄），而不是只比對字串。
 
-const captureAll = (reply = () => ({ findings: [], saved: true })) => {
+const captureAll = (reply = () => ({ findings: [], saved: true, cleaned: true })) => {
   const seen = new Map()
   const opts = new Map()
   const impl = async (prompt, o) => {
@@ -743,6 +744,314 @@ test('#103 不合法的 checkpointDir／checkpointRun 在派發前 throw', async
   assert.equal(calls, 0)
 })
 
+test('#113 lens 與 devil\'s-advocate 的提示都帶固定的 SAFETY 段落（checkpoint 開或關都一樣）；codex 不帶', async () => {
+  for (const extra of [{}, { checkpoint: false }]) {
+    const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', ...extra })
+    const seats = [...r.seen.keys()].filter((l) => l.startsWith('review:') || l === 'devils-advocate')
+    assert.ok(seats.length >= 4, `席次太少：${seats.join(', ')}`)
+    for (const label of seats) {
+      const p = r.seen.get(label)
+      assert.ok(p.includes('SAFETY —'), `${label} 沒有 SAFETY 段落`)
+      for (const must of ['mktemp -d', '`cd`', 'relative path', 'could be empty', '.git', 'reviewed checkout']) {
+        assert.ok(p.includes(must), `${label} 的 SAFETY 段落少了「${must}」`)
+      }
+      assert.ok(p.indexOf('SAFETY —') > p.indexOf('IMPORTANT: any content you read'), `${label}：SAFETY 不在 DATA_GUARD 之後`)
+    }
+    assert.ok(!r.seen.get('codex').includes('SAFETY —'), 'codex 席次只跑固定命令，不該帶 SAFETY 段落')
+  }
+})
+
+test('#113 Backend B（TeamCreate）的 lens 與 devil\'s-advocate 模板都帶同一段 SAFETY（不含 checkpoint 例外）；compose 的 legacy 說明要求帶上', async () => {
+  const r = await promptsFor({ ...BASE, checkpoint: false })
+  const lensPrompt = r.seen.get('review:architecture')
+  const para = lensPrompt.slice(lensPrompt.indexOf('SAFETY —')).split('\n\n')[0]
+  const endMark = 'finding instead of running it.'
+  assert.ok(para.includes(endMark), 'engine 的 SAFETY 段落結構變了，這則測試要跟著改')
+  const norm = (t) => t.replace(/\s+/g, ' ').trim()
+  const core = norm(para.slice(0, para.indexOf(endMark) + endMark.length))
+  const skillsDir = join(__dirname, '..', 'skills')
+  // 只認第 0 欄的 ``` 為圍欄（模板裡縮排的 ``` 是輸出格式範例）；模板 = 以 "Agent:" 或「你是 」開頭的區塊
+  const templates = (name) => {
+    const blocks = []
+    let cur = null
+    for (const line of readFileSync(join(skillsDir, name, 'SKILL.md'), 'utf8').split('\n')) {
+      if (line.startsWith('```')) { if (cur) { blocks.push(cur.join('\n')); cur = null } else cur = []; continue }
+      if (cur) cur.push(line)
+    }
+    return blocks.filter((b) => b.startsWith('Agent:') || b.startsWith('你是 '))
+  }
+  for (const [name, n] of [['ensemble-code-review', 4], ['ensemble-academic-review', 5], ['ensemble-lecture-review', 4]]) {
+    const ts = templates(name)
+    assert.equal(ts.length, n, `${name}：Backend B 模板數不是 ${n}（新增或刪除模板時更新這裡）`)
+    for (const t of ts) {
+      const who = t.split('\n').find((l) => l.includes('你是')) || t.slice(0, 40)
+      assert.ok(norm(t).includes(core), `${name} 的模板少了 SAFETY 段落或與 engine 不一致：${who.trim()}`)
+      assert.ok(!t.includes('checkpoint command given in this prompt'), `${name} 的模板不該帶 checkpoint 例外：${who.trim()}`)
+    }
+  }
+  const compose = readFileSync(join(skillsDir, 'ensemble-compose', 'SKILL.md'), 'utf8')
+  const legacy = compose.slice(compose.indexOf('## Legacy fallback'))
+  assert.match(legacy.split('\n## ')[0], /SAFETY 段落/, 'compose 的 legacy fallback 沒有要求帶 SAFETY 段落')
+})
+
+// ── #137：席次的暫存目錄由引擎指定，席次自己刪、run 結束再清一次 ──
+const scratchTmp = () => mkdtempSync(join(tmpdir(), 'pai-scratch-test-'))
+const rmTree = (d) => spawnSync('rm', ['-rf', '--', d]) // 超長路徑交給 rm（逐層 chdir），不用 rmSync
+const scratchCmds = (p) => ({ setup: fenced(p, 'mkdir -p -m 700 "$b"'), remove: fenced(p, 'PAI_SCRATCH REMOVED') })
+const sweepOf = (p) => fenced(p, 'PAI_SCRATCH CLEAN')
+const UID = process.getuid()
+// 重現 #137 的資料夾：每層 200 字元、逐層以 dir_fd 建，canonical path 超過 PATH_MAX（Linux 4096、macOS 1024），
+// 最底層再放一個連結迴圈與一個唯讀目錄。
+const buildLongTree = (dir) => {
+  const r = spawnSync('python3', ['-I', '-c', [
+    'import os, sys',
+    'fd = os.open(sys.argv[1], os.O_RDONLY)',
+    'for i in range(22):',
+    '    name = chr(97 + i % 26) * 200',
+    '    os.mkdir(name, dir_fd=fd)',
+    '    nfd = os.open(name, os.O_RDONLY, dir_fd=fd)',
+    '    os.close(fd)',
+    '    fd = nfd',
+    'os.symlink(".", "loop", dir_fd=fd)',
+    'os.symlink("loop", "loop2", dir_fd=fd)',
+    'os.mkdir("locked", dir_fd=fd)',
+    'lfd = os.open("locked", os.O_RDONLY, dir_fd=fd)',
+    'os.close(os.open("f", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=lfd))',
+    'os.chmod("locked", 0o500, dir_fd=fd)',
+  ].join('\n'), dir], { encoding: 'utf8' })
+  assert.equal(r.status, 0, `建不出超長路徑的測試資料夾：${r.stderr}`)
+}
+
+test('#137 lens 與 devil\'s-advocate 的提示都帶 CLEANUP 與 SCRATCH 段落（checkpoint 開或關都一樣），各席次的目錄不同；codex、init、cleanup 不帶', async () => {
+  for (const extra of [{}, { checkpoint: false }]) {
+    const r = await promptsFor({ ...BASE, replicas: 2, codexEnabled: true, codexCallPath: '/bin/codex-call', ...extra })
+    const seats = [...r.seen.keys()].filter((l) => l.startsWith('review:') || l === 'devils-advocate')
+    assert.ok(seats.length >= 7, `席次太少：${seats.join(', ')}`)
+    const dirs = new Set()
+    for (const label of seats) {
+      const p = r.seen.get(label)
+      for (const must of ['CLEANUP —', 'SCRATCH —', 'longer than the system limit', 'symlink', 'as soon as the check', 'Before you return your findings', 'do not call `mktemp`', '|| exit 1', 'PAI_SCRATCH UNAVAILABLE']) {
+        assert.ok(p.includes(must), `${label} 的提示少了「${must}」`)
+      }
+      assert.ok(p.indexOf('CLEANUP —') > p.indexOf('SAFETY —') && p.indexOf('SCRATCH —') > p.indexOf('CLEANUP —'), `${label}：段落順序不是 SAFETY → CLEANUP → SCRATCH`)
+      if (!extra.checkpoint && extra.checkpoint !== false) assert.ok(p.indexOf('SCRATCH —') < p.indexOf('PAI_CHECKPOINT'), `${label}：SCRATCH 應在 checkpoint 段之前`)
+      const { setup, remove } = scratchCmds(p)
+      const dir = setup.match(/s="\$b\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)"/)
+      assert.ok(dir, `${label} 的建立命令沒有引擎指定的目錄：${setup}`)
+      assert.ok(remove.includes(`s="$b/${dir[1]}"`), `${label} 的刪除命令與建立命令不是同一個目錄`)
+      dirs.add(dir[1])
+    }
+    assert.equal(dirs.size, seats.length, '有兩個席次共用同一個暫存目錄')
+    assert.equal(new Set([...dirs].map((d) => d.split('/')[0])).size, 1, '同一個 run 的席次不在同一個 run 目錄底下')
+    for (const label of ['codex', 'checkpoint-init', 'scratch-cleanup']) {
+      if (!r.seen.has(label)) continue
+      assert.ok(!r.seen.get(label).includes('SCRATCH —') && !r.seen.get(label).includes('CLEANUP —'), `${label} 不該帶席次的暫存段落`)
+    }
+    assert.ok(sweepOf(r.seen.get('scratch-cleanup')).includes(`r="$b/${[...dirs][0].split('/')[0]}"`), 'cleanup 清的不是席次用的那個 run 目錄')
+  }
+})
+
+test('#137 run 目錄只看席次共用的輸入、checkpointDir 與 checkpointRun：改 codexModel 不動 lens 的提示；換 artifact、checkpointDir 或 checkpointRun 就換目錄', async () => {
+  const runOf = async (args) => sweepOf((await promptsFor(args)).seen.get('scratch-cleanup')).match(/r="\$b\/([^"]+)"/)[1]
+  const base = { ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call' }
+  const a = await promptsFor(base)
+  const b = await promptsFor({ ...base, codexModel: 'other-model' })
+  assert.equal(a.seen.get('review:security'), b.seen.get('review:security'), '只到 codex 的參數改變了 lens 的提示（checkpoint 鍵會跟著變）')
+  const k0 = await runOf(base)
+  assert.match(k0, /^[0-9a-f]{16}$/)
+  assert.equal(await runOf({ ...base, checkpoint: false }), k0, 'checkpoint 開關不該換暫存目錄')
+  assert.notEqual(await runOf({ ...base, diffFile: '/tmp/other.diff' }), k0)
+  const k1 = await runOf({ ...base, checkpointRun: 'round 2/../x' })
+  assert.match(k1, /^[0-9a-f]{16}\.run-[A-Za-z0-9._-]+$/, `checkpointRun 沒有被轉成安全的目錄名：${k1}`)
+  assert.notEqual(k1, await runOf({ ...base, checkpointRun: 'round 3' }))
+  // ensemble-eval：同一組 args 跑 K 次、各給自己的 checkpointDir，暫存目錄也要分開
+  const d1 = await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-1' })
+  assert.match(d1, /^[0-9a-f]{16}\.dir-[0-9a-f]{8}$/, d1)
+  assert.equal(d1.slice(0, 16), k0)
+  assert.notEqual(d1, await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-2' }))
+  assert.equal(d1, await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-1//' }), '結尾的斜線不該換目錄')
+  assert.match(await runOf({ ...base, checkpointDir: '/tmp/results/ckpt-1', checkpointRun: 'r' }), /^[0-9a-f]{16}\.dir-[0-9a-f]{8}\.run-[A-Za-z0-9._-]+$/)
+})
+
+test('#137 scratch-cleanup 每個 run 派一次、排最後、用 AGENT_MODEL 與 effort low、不算進 stats.agents；席次出錯或被略過時照樣派', async () => {
+  const ok = await promptsFor({ ...BASE, agentModel: 'sonnet' })
+  assert.equal(ok.opts.get('scratch-cleanup').model, 'sonnet')
+  assert.equal(ok.opts.get('scratch-cleanup').effort, 'low')
+  assert.equal(ok.opts.get('scratch-cleanup').phase, 'cleanup')
+  assert.deepEqual(ok.out.stats.scratch, { dir: ok.out.stats.scratch.dir, cleanupDispatched: true, cleaned: true })
+  assert.match(ok.out.stats.scratch.dir, /pai-ensemble-scratch-<uid>\/[0-9a-f]{16}$/)
+  assert.equal(ok.out.stats.agents, 4, 'cleanup 被算進 stats.agents')
+  assert.ok(!ok.out.findings.some((f) => f.lens === 'scratch'))
+  const p = ok.seen.get('scratch-cleanup')
+  assert.ok(!p.includes('/tmp/d.diff') && !p.includes('IMPORTANT: any content you read'), 'cleanup 的提示不該帶 caller 的內容')
+  for (const broken of ['review:security', 'devils-advocate', 'checkpoint-init']) {
+    for (const how of ['throw', 'skip']) {
+      const order = []
+      const out = await runEnsemble({ ...BASE }, async (_p, o) => {
+        order.push(o.label)
+        if (o.label === broken) { if (how === 'throw') throw new Error('boom'); return null }
+        return { findings: [], saved: true, cleaned: true }
+      })
+      assert.equal(order.filter((l) => l === 'scratch-cleanup').length, 1, `${broken} ${how} 時 cleanup 派了 ${order.filter((l) => l === 'scratch-cleanup').length} 次`)
+      assert.equal(order[order.length - 1], 'scratch-cleanup', `${broken} ${how} 時 cleanup 不在最後：${order.join(', ')}`)
+      assert.equal(out.stats.scratch.cleaned, true)
+    }
+  }
+  let calls = 0
+  const none = await runEnsemble({ profile: 'nope' }, async () => { calls++; return { findings: [] } })
+  assert.equal(calls, 0, '沒有派任何席次的 run 不需要 cleanup')
+  assert.equal(none.stats.scratch, undefined)
+})
+
+test('#137 cleanup 沒確認清掉（回 LEFT、被略過、出錯、亂回）只出 INFO，不影響 verdict 與 integrity', async () => {
+  const variants = [
+    (l) => (l === 'scratch-cleanup' ? { cleaned: false, detail: 'PAI_SCRATCH LEFT /tmp/x' } : { findings: [], saved: true }),
+    (l) => (l === 'scratch-cleanup' ? null : { findings: [], saved: true }),
+    (l) => { if (l === 'scratch-cleanup') throw new Error('boom'); return { findings: [], saved: true } },
+    (l) => (l === 'scratch-cleanup' ? { cleaned: 'yes', detail: 7 } : { findings: [], saved: true }),
+  ]
+  for (const v of variants) {
+    const r = await promptsFor(BASE, v)
+    assert.equal(r.out.verdict, 'PASS', 'cleanup 失敗不應影響 verdict')
+    assert.equal(r.out.stats.integrity, 0)
+    assert.equal(r.out.stats.scratch.cleaned, false)
+    const note = r.out.findings.filter((f) => f.lens === 'scratch')
+    assert.equal(note.length, 1)
+    assert.equal(note[0].severity, 'INFO')
+    assert.match(note[0].body, /pai-ensemble-scratch-<uid>\/[0-9a-f]{16}/)
+  }
+})
+
+test('#137 席次的建立與刪除命令實跑：建在 TMPDIR 底下引擎指定的位置、base 是 0700；超長路徑、連結迴圈、唯讀目錄都刪得掉；重跑建立命令會清空上次留下的', async () => {
+  const tmp = scratchTmp()
+  try {
+    const r = await promptsFor({ ...BASE })
+    const { setup, remove } = scratchCmds(r.seen.get('review:security'))
+    const env = { env: { TMPDIR: tmp + '/' } } // 結尾的斜線（macOS 的 TMPDIR 就有）不該變成 //
+    const s1 = sh(setup, tmp, env)
+    const dir = s1.out.match(/^PAI_SCRATCH (\/.+)$/m)
+    assert.ok(dir, `建立命令沒有印出目錄：${s1.out}`)
+    const base = join(tmp, `pai-ensemble-scratch-${UID}`)
+    assert.ok(dir[1].startsWith(base + '/') && !dir[1].includes('//'), `目錄不在指定位置：${dir[1]}`)
+    assert.equal(statSync(base).mode & 0o777, 0o700)
+    assert.ok(statSync(dir[1]).isDirectory())
+    buildLongTree(dir[1])
+    writeFileSync(join(dir[1], 'leftover'), 'x')
+    const s2 = sh(setup, tmp, env) // 被切斷後重跑的席次：清空再建
+    assert.match(s2.out, /^PAI_SCRATCH \//m, s2.out)
+    assert.deepEqual(readdirSync(dir[1]), [], '重跑建立命令沒有清空上次留下的東西')
+    buildLongTree(dir[1])
+    const s3 = sh(remove, tmp, env)
+    assert.match(s3.out, /^PAI_SCRATCH REMOVED$/m, s3.out)
+    assert.ok(!existsSync(dir[1]), '刪除命令之後目錄還在')
+    assert.match(sh(remove, tmp, env).out, /^PAI_SCRATCH REMOVED$/m, '沒建過目錄時刪除命令也該回 REMOVED')
+    // 另一個席次的目錄不受影響
+    const other = scratchCmds(r.seen.get('review:correctness'))
+    const od = sh(other.setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+    sh(setup, tmp, env)
+    sh(remove, tmp, env)
+    assert.ok(existsSync(od), '一個席次的刪除命令刪到別的席次的目錄')
+  } finally {
+    rmTree(tmp)
+  }
+})
+
+test('#137 cleanup 的命令實跑：被切斷的席次留下的超長路徑清得掉；超過期限的舊 run 目錄一併清；別的 run 剛建的目錄不動；base 空了就移除', async () => {
+  const tmp = scratchTmp()
+  try {
+    const env = { env: { TMPDIR: tmp } }
+    const r = await promptsFor({ ...BASE })
+    const sweep = sweepOf(r.seen.get('scratch-cleanup'))
+    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH CLEAN$/m, '沒有任何席次建過目錄時也該回 CLEAN')
+    const base = join(tmp, `pai-ensemble-scratch-${UID}`)
+    assert.ok(!existsSync(base), 'cleanup 不該自己建 base')
+    for (const lens of ['review:security', 'review:architecture']) {
+      const d = sh(scratchCmds(r.seen.get(lens)).setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+      buildLongTree(d) // 席次寫完 finding 就結束或被切斷，沒有跑刪除命令
+    }
+    const stale = join(base, '00000000deadbeef')
+    const fresh = join(base, '11111111deadbeef')
+    mkdirSync(join(stale, 'review_x-1'), { recursive: true })
+    buildLongTree(join(stale, 'review_x-1'))
+    mkdirSync(join(fresh, 'review_y-1'), { recursive: true })
+    const old = new Date(Date.now() - 3 * 86400 * 1000)
+    utimesSync(stale, old, old)
+    const out = sh(sweep, tmp, env).out
+    assert.match(out, /^PAI_SCRATCH CLEAN$/m, out)
+    assert.deepEqual(readdirSync(base), ['11111111deadbeef'], '只該留下別的 run 剛建的目錄')
+    rmSync(fresh, { recursive: true })
+    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH CLEAN$/m)
+    assert.ok(!existsSync(base), 'base 空了沒有移除')
+  } finally {
+    rmTree(tmp)
+  }
+})
+
+test('#137 base 不是自己的真目錄（symlink）時：建立命令回 UNAVAILABLE，刪除與 cleanup 都不穿過它刪東西', async () => {
+  const tmp = scratchTmp()
+  try {
+    const env = { env: { TMPDIR: tmp } }
+    const r = await promptsFor({ ...BASE })
+    const { setup, remove } = scratchCmds(r.seen.get('review:security'))
+    const sweep = sweepOf(r.seen.get('scratch-cleanup'))
+    const run = sweep.match(/r="\$b\/([^"]+)"/)[1]
+    const seat = setup.match(/s="\$b\/[^/]+\/([^"]+)"/)[1]
+    const elsewhere = join(tmp, 'elsewhere')
+    mkdirSync(join(elsewhere, run, seat), { recursive: true })
+    writeFileSync(join(elsewhere, run, seat, 'keep'), 'x')
+    symlinkSync(elsewhere, join(tmp, `pai-ensemble-scratch-${UID}`))
+    assert.match(sh(setup, tmp, env).out, /^PAI_SCRATCH UNAVAILABLE$/m)
+    assert.match(sh(remove, tmp, env).out, /^PAI_SCRATCH LEFT /m)
+    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH LEFT /m)
+    assert.ok(existsSync(join(elsewhere, run, seat, 'keep')), '命令穿過 symlink 刪了別處的檔案')
+    assert.ok(lstatSync(join(tmp, `pai-ensemble-scratch-${UID}`)).isSymbolicLink())
+  } finally {
+    rmTree(tmp)
+  }
+})
+
+test('#137 TMPDIR 沒設、是空的或是相對路徑時 base 落在 /tmp；任何情況下要刪的路徑都是絕對路徑、結尾是引擎寫的名稱', async () => {
+  const r = await promptsFor({ ...BASE })
+  const { setup, remove } = scratchCmds(r.seen.get('review:security'))
+  const sweep = sweepOf(r.seen.get('scratch-cleanup'))
+  for (const cmd of [setup, remove, sweep]) {
+    const head = cmd.split('\n').slice(0, 2).join('\n') // 只跑算路徑的兩行，不碰檔案系統
+    assert.ok(/^b="/m.test(head), `命令開頭不是算路徑的兩行：${head}`)
+    const target = /; ([sr])="\$b\//.exec(head)[1]
+    for (const [tmpdir_, want] of [[undefined, `/tmp/pai-ensemble-scratch-${UID}`], ['', `/tmp/pai-ensemble-scratch-${UID}`], ['rel/dir', `/tmp/pai-ensemble-scratch-${UID}`], ['/', `/pai-ensemble-scratch-${UID}`], ['/a b/c/', `/a b/c/pai-ensemble-scratch-${UID}`]]) {
+      const o = sh(head + `\nprintf '%s\\n%s\\n' "$b" "$${target}"`, '/nonexistent', { env: { TMPDIR: tmpdir_ } }).out.split('\n')
+      assert.equal(o[0], want, `TMPDIR=${JSON.stringify(tmpdir_)}`)
+      assert.match(o[1], /^(\/.*)?\/pai-ensemble-scratch-\d+\/[0-9a-f]{16}(\/[A-Za-z0-9._-]+)?$/, `要刪的路徑不對：${o[1]}`)
+    }
+    // rm -rf 只出現在引擎算出的 "$s"／"$r" 與 find 找到的項目上
+    for (const line of cmd.split('\n').filter((l) => l.includes('rm -rf'))) {
+      assert.match(line, /rm -rf -- ("\$[sr]"|\{\} \+)/, `rm -rf 的對象不是引擎指定的路徑：${line}`)
+    }
+  }
+})
+
+test('#137 Backend B（TeamCreate）的 lens 與 devil\'s-advocate 模板都帶同一段 CLEANUP，緊接在 SAFETY 之後；compose 的 legacy 說明要求帶上', async () => {
+  const r = await promptsFor({ ...BASE, checkpoint: false })
+  const lensPrompt = r.seen.get('review:architecture')
+  const norm = (t) => t.replace(/\s+/g, ' ').trim()
+  const para = norm(lensPrompt.slice(lensPrompt.indexOf('CLEANUP —')).split('\n\n')[0])
+  assert.ok(para.endsWith('with its absolute path.'), 'engine 的 CLEANUP 段落結構變了，這則測試要跟著改')
+  const skillsDir = join(__dirname, '..', 'skills')
+  let n = 0
+  for (const [name, want] of [['ensemble-code-review', 4], ['ensemble-academic-review', 5], ['ensemble-lecture-review', 4]]) {
+    const text = norm(readFileSync(join(skillsDir, name, 'SKILL.md'), 'utf8'))
+    const count = text.split(para).length - 1
+    assert.equal(count, want, `${name}：帶 CLEANUP 段落的模板數是 ${count}，應為 ${want}（或文字與 engine 不一致）`)
+    assert.equal(text.split('finding instead of running it. ' + para).length - 1, want, `${name}：CLEANUP 沒有緊接在 SAFETY 之後`)
+    assert.ok(!text.includes('SCRATCH —'), `${name} 的模板不該帶引擎才有的 SCRATCH 段落`)
+    n += count
+  }
+  assert.equal(n, 13)
+  const compose = readFileSync(join(skillsDir, 'ensemble-compose', 'SKILL.md'), 'utf8')
+  const legacy = compose.slice(compose.indexOf('## Legacy fallback'))
+  assert.match(legacy.split('\n## ')[0], /CLEANUP 段落/, 'compose 的 legacy fallback 沒有要求帶 CLEANUP 段落')
+})
+
 test('#103 checkpoint:false → 沒有 checkpoint 段、不派 init、stats 標 disabled；early-return 也帶 stats.checkpoint', async () => {
   const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', checkpoint: false })
   assert.ok(!r.seen.has('checkpoint-init'), '關閉時仍派了 checkpoint-init')
@@ -764,8 +1073,9 @@ test('#103 轉換後會撞名的 lens key 仍得到不同的檔名', async () =>
 test('#103 init 在 barrier 裡最後派發（快取鍵依派發順序串接）、只派一次、用 AGENT_MODEL、effort low；三種失敗都只出 INFO', async () => {
   const order = []
   await runEnsemble({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call' }, async (_p, o) => { order.push(o.label); return { findings: [], saved: true } })
-  assert.deepEqual(order.slice(-3), ['codex', 'checkpoint-init', 'devils-advocate'], `派發順序：${order.join(', ')}`)
-  assert.ok(order.slice(0, -3).every((l) => l.startsWith('review:')))
+  // #137：devil's-advocate 之後多一個 scratch-cleanup，排在最後，不影響前面的串接快取
+  assert.deepEqual(order.slice(-4), ['codex', 'checkpoint-init', 'devils-advocate', 'scratch-cleanup'], `派發順序：${order.join(', ')}`)
+  assert.ok(order.slice(0, -4).every((l) => l.startsWith('review:')))
   const ok = await promptsFor({ ...BASE, agentModel: 'sonnet' })
   assert.equal(ok.opts.get('checkpoint-init').model, 'sonnet')
   assert.equal(ok.opts.get('checkpoint-init').effort, 'low')
@@ -930,7 +1240,8 @@ test('#103 每個 python 命令都帶 -I；沒有 PAI_CHECKPOINT 行時 prompt �
   const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call' })
   for (const [label, p] of r.seen) {
     assert.ok(!/python3 (?!-I |is )/.test(p), `${label} 有沒帶 -I 的 python3`)
-    if (label !== 'checkpoint-init') assert.ok(/prints no line starting with `PAI_CHECKPOINT`/.test(p), `${label} 沒有交代沒有輸出時怎麼辦`)
+    // scratch-cleanup（#137）與 init 一樣不是存檔席次，沒有 PAI_CHECKPOINT 段
+    if (label !== 'checkpoint-init' && label !== 'scratch-cleanup') assert.ok(/prints no line starting with `PAI_CHECKPOINT`/.test(p), `${label} 沒有交代沒有輸出時怎麼辦`)
   }
 })
 
