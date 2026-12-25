@@ -128,7 +128,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 > - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR"` 的輸出。工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對。
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存。都沒有就不必提。
 
-1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。
+1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。
 2. 把 flag 解析成 args：
    - `--base` → `profile`（預設 `"custom"`）
    - `--include code.security` → `includeLenses: ["code.security", ...]`
@@ -156,7 +156,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
    ```
 
    - harness 組裝順序：base profile lens → include（跨 profile）→ custom，**key 去重預設 first-wins，標了 `override` 的後來者原位取代**（#29），再砍到 `maxAgents − codex − DA`、replicas 依剩餘 budget clamp。**組合自由但成本始終有 ceiling。**
-4. Workflow 回 `{ findings, verdict, stats }`，已 merge+dedup。`stats.reviewers` 列出實際跑了哪些 lens；`stats.lensProvenance` 列出每個 lens 的處置（`added` / `overridden` / `ignored`）供 provenance 行使用。
+4. 啟動後、採用結果之前，先核對載入的 script（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果、不改跑 legacy，告訴使用者；沒有回傳這個路徑時，在報告裡寫明沒有核對。細節見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。Workflow 回 `{ findings, verdict, stats }`，已 merge+dedup。`stats.reviewers` 列出實際跑了哪些 lens；`stats.lensProvenance` 列出每個 lens 的處置（`added` / `overridden` / `ignored`）供 provenance 行使用。
 
 ### Phase 3: 渲染比較表
 
@@ -166,7 +166,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 ## Legacy fallback（workflow backend 不可用）
 
-workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）時走這裡，不要停下來，並在報告裡寫出錯誤原文。參數寫錯、接回被拒、被權限擋下都不算不可用，處置見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）時走這裡，不要停下來，並在報告裡寫出錯誤訊息。先讀 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)，照它的做法改走。**不算不可用、不得改走的**：被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒，處置也在那份文件。
 
 用 TeamCreate 把組裝後的 lens 各開一個 `general-purpose` Agent（role prompt = lens focus）、一個 devil's-advocate、可選 Codex Bash，同其他 skill 的 legacy 流程。所有 tool calls 同一 message 送出。每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 

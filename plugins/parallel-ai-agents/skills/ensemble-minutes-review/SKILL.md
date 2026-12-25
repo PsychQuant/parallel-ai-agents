@@ -86,6 +86,8 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 }})
 ```
 
+> ⚠️ **啟動後、採用結果之前，先核對載入的 script（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，告訴使用者；沒有回傳這個路徑時，在報告裡寫明沒有核對。** 呼叫不成時（被擋下、被拒、參數寫錯）照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md) 處理；本 skill 沒有 legacy 流程，workflow backend 不可用時停下來告訴使用者。
+
 > ⚠️ **`args` 是物件，不是字串。** 傳字串時 `profile` 解析為 `undefined`，harness 回
 > `unknown ensemble profile` 且 **0 個 agent 被派出**——workflow 會「成功」結束，
 > 只在 findings 裡留一條 harness 層級的 HIGH。看到 `agents: 0` 就是踩到這個。

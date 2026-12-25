@@ -125,7 +125,7 @@ esac
 先選 backend：
 
 - **`Workflow` tool 可用（預設、推薦）** → Backend A（workflow）。可大量 agent fan-out，Codex 是 barrier 內一個成員。
-- **workflow backend 不可用**（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）→ fallback 到 Backend B（legacy TeamCreate + Codex Bash，下方 2a/2b），不要停在這裡，並在報告裡寫出錯誤原文。參數寫錯、接回被拒、被權限擋下都不算不可用，處置見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+- **workflow backend 不可用**（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）→ fallback 到 Backend B（legacy TeamCreate + Codex Bash，下方 2a/2b），不要停在這裡，並在報告裡寫出錯誤訊息。先讀 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)，照它的做法改走。**不算不可用、不得改走的**：被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒，處置也在那份文件。
 
 兩個 backend 產出**相同的 findings 形狀**，Phase 4 報表完全一致。
 
@@ -136,7 +136,7 @@ esac
 > - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <來源>`。路徑模式：hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR"` 的輸出，`inputs:` 寫那個路徑。diff 模式：hash 是同一個工具對 `"$DIFF_FILE"` 的輸出，`inputs:` 寫 `pai-build-diff -C <repo 的絕對路徑> <mode> <ref 或 N>`；重算時以這些參數把 diff 建到新的 `mktemp` 暫存檔（權限也算在 hash 裡）、算它的 hash、刪掉它（exit 3 表示現在沒有變更，算不同）；`$DIFF_FILE` 已經刪掉時不能接回。工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對。
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存。都沒有就不必提。
 
-1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（Workflow 會拒絕，#154）。
+1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。
 2. **解析 codex 治理**（#23，codexEnabled=true 必經）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`（缺席 fail-fast + 安裝指令）。
 3. 解析 wrapper 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/bin/codex-call`（**用絕對路徑**，不賭 workflow agent shell 的 PATH —— install-time PATH 注入是 version-pinned、可能 stale/不存在）。
 4. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" code` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"code"`，不可改成 `"custom"`** —— 理由（`profile.title` 無 args 覆寫路徑）在該文件。
@@ -164,7 +164,7 @@ esac
 
    - `codexEnabled: true` → Codex（gpt-5.x）作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast = 2.5× credit）。
-6. Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
+6. 啟動後、採用結果之前，先核對載入的 script（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果、不改跑 legacy，告訴使用者；沒有回傳這個路徑時，在報告裡寫明沒有核對。細節見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
 
 > 跨模型獨立性由 harness 保證：codexPrompt **不**提及 Claude reviewers、**不**餵 Codex 他們的 findings；DA 則**會**讀 Claude reviewers 的完稿 findings（兩者 prompt builder 分開）。DA 為 downstream node（讀完稿，非 live SendMessage）。
 

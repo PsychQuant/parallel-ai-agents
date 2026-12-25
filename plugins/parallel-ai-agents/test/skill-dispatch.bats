@@ -8,6 +8,7 @@ setup() {
   ROOT="${BATS_TEST_DIRNAME}/.."
   SKILLS="$ROOT/skills"
   ENGINE="$ROOT/workflows/ensemble-workflow.js"
+  DISPATCH="$ROOT/references/engine-dispatch.md"
   PLUGIN_NAME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "$ROOT/.claude-plugin/plugin.json")"
   META_NAME="$(sed -n "/^export const meta = {/,/^}/s/^  name: '\([^']*\)',\$/\1/p" "$ENGINE")"
   NAME="$PLUGIN_NAME:$META_NAME"
@@ -28,31 +29,60 @@ setup() {
   [ "$n" -eq 6 ]
 }
 
-@test "有 legacy 流程的四個 skill：開新的 run 被拒時改走 legacy，不停住，也指到處置表（#154）" {
-  local s f line
+# row <表格第一欄的粗體開頭>：印出 engine-dispatch.md 那一列
+row() { grep -F "| **$1" "$DISPATCH"; }
+
+@test "六個 skill 都核對載入的 script、不符就停掉 run，也都指到 engine-dispatch.md（#154）" {
+  local f text
+  for f in "$SKILLS"/ensemble-*/SKILL.md; do
+    text="$(tr -d '\n' < "$f")"
+    [[ "$text" == *'cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"'*'`TaskStop` 停掉那個 run'*'不採用結果'* ]] || { echo "沒有核對 script：$f"; return 1; }
+    [[ "$text" == *'(../../references/engine-dispatch.md)'* ]] || { echo "沒有指到處置表：$f"; return 1; }
+  done
+}
+
+@test "有 legacy 流程的四個 skill：開新的 run 被拒時改走 legacy，不停住；被擋下、參數寫錯、接回被拒不改走（#154）" {
+  local s f line rest='*不算不可用、不得改走的*被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒*'
   for s in code-review lecture-review academic-review; do
     f="$SKILLS/ensemble-$s/SKILL.md"
-    line="$(grep 'workflow backend 不可用' "$f")"
-    [[ "$line" == *'開新的 run 被拒'*'fallback 到 Backend B'*'不要停在這裡'*'被權限擋下都不算不可用'*'references/engine-dispatch.md'* ]] || { echo "處置不完整：$f"; return 1; }
+    line="$(grep 'fallback 到 Backend B' "$f")"
+    [[ "$line" == *'`Workflow` tool 不存在，或開新的 run 被拒'*'不要停在這裡'* ]] || { echo "改走的條件不完整：$f"; return 1; }
+    # shellcheck disable=SC2053
+    [[ "$line" == $rest ]] || { echo "沒有排除其他情形：$f"; return 1; }
   done
   f="$SKILLS/ensemble-compose/SKILL.md"
-  line="$(grep '開新的 run 被拒' "$f")"
-  [[ "$line" == *'時走這裡，不要停下來'*'被權限擋下都不算不可用'*'references/engine-dispatch.md'* ]] || { echo "處置不完整：$f"; return 1; }
+  line="$(grep '時走這裡' "$f")"
+  [[ "$line" == *'`Workflow` tool 不存在，或開新的 run 被拒'*'不要停下來'* ]] || { echo "改走的條件不完整：$f"; return 1; }
+  # shellcheck disable=SC2053
+  [[ "$line" == $rest ]] || { echo "沒有排除其他情形：$f"; return 1; }
 }
 
-@test "ensemble-eval 沒有 legacy 流程：backend 不可用時停下來、不評分（#154）" {
-  local f="$SKILLS/ensemble-eval/SKILL.md"
-  grep -q 'workflow backend 不可用時不評分' "$f"
-  grep -q '第一次被拒就停，跳過 Phase 2 與 3' "$f"
+@test "ensemble-eval 沒有 legacy 流程：不可用、被擋下、script 不符都停下來、不評分（#154）" {
+  local text
+  text="$(tr -d '\n' < "$SKILLS/ensemble-eval/SKILL.md")"
+  [[ "$text" == *'都不評分'*'或開新的 run 被拒'*'被擋下'*'核對 script 不符'*'第一次遇到就停，跳過 Phase 2 與 3'*'K 次裡跑完幾次'*'留著 results 目錄'* ]]
 }
 
-@test "engine-dispatch.md：以 name 呼叫，被權限擋下與接回被拒都不改跑 legacy（#154）" {
-  local f="$ROOT/references/engine-dispatch.md" line
-  grep -qF "Workflow({name: \"$NAME\", args})" "$f"
-  line="$(grep '^| 被權限擋下' "$f")"
-  [[ "$line" == *'停下來告訴使用者，不改跑 legacy 流程'* ]]
-  line="$(grep '^| 接回' "$f")"
-  [[ "$line" == *'還在跑時，不得改跑 legacy 流程'* ]]
+@test "engine-dispatch.md 的處置表：每一列的情形與做法都在，被擋下排第一（#154）" {
+  grep -qF "Workflow({name: \"$NAME\", args})" "$DISPATCH"
+  [[ "$(grep -A2 '^| 情形' "$DISPATCH" | tail -1)" == '| **被擋下**'*'PreToolUse hook'*'auto mode'*'停下來告訴使用者，不改跑 legacy 流程'* ]]
+  [[ "$(row '沒有 `Workflow` tool')" == *'| workflow backend 不可用 |' ]]
+  [[ "$(row '接回')" == *'還在跑時，不得改跑 legacy 流程'* ]]
+  [[ "$(row '參數寫錯，沒有啟動')" == *'改好再呼叫，不改跑 legacy 流程'* ]]
+  [[ "$(row '參數寫錯，但拿到了 Run ID')" == *'開新的 run；不用同一組參數接回，不改跑 legacy 流程'* ]]
+  [[ "$(row '開新的 run 被拒')" == *"$NAME\" not found"*'| workflow backend 不可用 |' ]]
+  [[ "$(row '有 Run ID，席次跑到一半')" == *'不是 backend 不可用'* ]]
+}
+
+@test "engine-dispatch.md：backend 不可用時四個 skill 改走 legacy、eval 不評分、minutes 停下來（#154）" {
+  local text
+  text="$(sed -n '/^## workflow backend 不可用時/,$p' "$DISPATCH" | tr -d '\n')"
+  [[ "$text" == *'code、lecture、academic'*'compose'*'改走 legacy 流程，不要停在這裡'*'拿掉 `team_name`'*'外部 lens'*'**eval**'*'第一次被拒就停'*'**minutes**'*'停下來告訴使用者'*'`Available:` 清單'* ]]
+}
+
+@test "engine 對參數寫錯的說明不再叫呼叫端改走 legacy（#154）" {
+  run grep -nE "fall back to the legacy backend" "$ENGINE"
+  [ "$status" -eq 1 ]
 }
 
 @test "接回的寫法也以 name 呼叫（checkpoint-protocol.md，#154）" {

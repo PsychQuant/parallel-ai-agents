@@ -4,11 +4,14 @@
  * Shipped as a plain version-controlled file in the plugin's `workflows/` directory. Claude Code
  * registers it under the plugin's namespace, so every ensemble-* skill calls the Workflow tool with
  * `name: "parallel-ai-agents:pai-ensemble"` (<plugin name>:<meta.name>) and supplies inputs via
- * `args`. Do not pass this file's path as `scriptPath`: Workflow loads only a script path it
- * returned itself or a file the session may already read (such as one in its working directory), so
- * it refuses one in the plugin directory (#154; references/engine-dispatch.md). The legacy TeamCreate + single-message fan-out backend emits the SAME
- * findings shape, so everything downstream (the comparison-table report, the next-step menu)
- * is backend-agnostic — the skill renders identically whichever backend ran.
+ * `args`. A project workflow can claim the same name, so callers compare the returned script file
+ * with this one before using the result. Do not pass this file's path as `scriptPath`: under default
+ * permissions Workflow refuses a path in the plugin directory. Dispatch, the comparison and what to
+ * do on each kind of failure: references/engine-dispatch.md (#154).
+ *
+ * The legacy TeamCreate + single-message fan-out backend emits the SAME findings shape, so
+ * everything downstream (the comparison-table report, the next-step menu) is backend-agnostic — the
+ * skill renders identically whichever backend ran.
  *
  * "大量 agents": the reviewer COUNT is data, not prose. A profile's `lenses` array × the
  * `args.replicas` knob drives `parallel()` fan-out, so scaling 3 → many reviewers is a data
@@ -85,6 +88,9 @@
  * require a major version bump + a migration note in CHANGELOG.md. profile:'custom' +
  * customLenses/includeLenses + contextBlock (pre-sentinel-wrapped by the consumer if the
  * content is untrusted) + diffFile + agentModel is the supported composition surface.
+ * Loading it from another plugin: with this plugin enabled, call it by the name above and compare
+ * the returned script file the same way. Otherwise pass the whole file as `script`, or pass as
+ * `scriptPath` a copy in the session's working directory (keep it out of git, delete it afterwards).
  * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the THREE
  * exceptions are an invalid agentModel, an invalid checkpointDir / checkpointRun, and a checkpoint
  * that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), which THROW before
@@ -1128,7 +1134,7 @@ const ckStats = (initResult, resumedSeats = [], disabledSeats = []) =>
 const profile = PROFILES[A.profile]
 if (!profile) {
   return {
-    findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. The skill must fall back to the legacy backend.` }],
+    findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. Fix args.profile (args must be an object, not a string) and start a new run.` }],
     verdict: 'FINDINGS',
     stats: { profile: A.profile || null, agents: 0, dispatchModel: AGENT_MODEL, checkpoint: ckStats(null) },
   }
@@ -1187,7 +1193,7 @@ for (const [origin, group] of [['builtin', profile.lenses], ['include', included
 // Empty after composition → bail (covers profile:"custom" with no include/custom, or disabling all).
 if (assembled.length === 0) {
   return {
-    findings: [{ lens: 'harness', severity: 'HIGH', title: 'no active lenses after composition', file: null, body: `profile "${A.profile}" + includeLenses + customLenses − disableLenses resolved to zero reviewers. Supply at least one lens, or fall back to the legacy backend.` }],
+    findings: [{ lens: 'harness', severity: 'HIGH', title: 'no active lenses after composition', file: null, body: `profile "${A.profile}" + includeLenses + customLenses − disableLenses resolved to zero reviewers. Supply at least one lens and start a new run.` }],
     verdict: 'FINDINGS',
     // Carry provenance even here — it is exactly what tells the caller WHY the set is empty
     // (everything disabled? every layer ignored as an unmarked clash?).
