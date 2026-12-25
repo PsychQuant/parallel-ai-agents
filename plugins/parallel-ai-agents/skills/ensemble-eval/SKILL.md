@@ -106,6 +106,10 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/pai-eval-grade" detect \
 run integrity: [0, 0, 1] ⚠ run-3 有 1 個 lens 沒跑完
 ```
 
+`--codex` 時，表格前面印一行 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見
+[`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」。K 次 run 用同一組設定，
+值取自任一份 `results/run-<i>.json` 的 `stats`，只印一次。換了設定的兩次 eval，命中數不能直接比較。
+
 ### Phase 3（`--apply-fix`）: 修稿品質驗證
 
 1. **複製** fixture 到 temp：`cp -R "$FIX" "$WORK"`（**絕不**改 fixture 本體）。
