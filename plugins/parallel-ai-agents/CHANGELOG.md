@@ -420,6 +420,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 
+- **契約 lint 補上幾種會默默放行的情形（#71 的 verify）**，`test/lint-contract-enumerations.sh`：
+  - 檢查 B 以前把契約片語的兩段字拿去整個檔案裡接，隔幾十行、分屬不同函式也算對得到，所以放過了一個程式從來不印的 exit `1` 答案。現在要整個落在同一則訊息裡。`finalize` 的訊息、換行寫的 `die(`、`log(…); exit(1)` 也開始檢查。
+  - 檢查 A 找不到函式、抽不到 token、印的不是字面字串、或改用 `FileHandle.standardOutput` 時報錯；`--poll` 的終態 token 也納入。
+  - 檢查 F 遇到帶型別的 closure 參數、把 `readMeta` 當值傳、在別處自己開 `meta.json` 時報錯。
+  - `--selftest` 改成從現行的契約與 `codex-call` 當場各改壞一處，要求恰好被自己那一項檢查抓到。拿掉 `fixtures/contract-enum-bad/` 八個整份副本：契約每加一個欄位它們就過時。
 - **契約 §6 第 (5) 項的「本工具從 meta 讀的欄位共十六個」改由 lint 核對（#71）**：這個數字與後面的欄位清單原本是
   手動清點，`bin/codex-call` 多讀或少讀一個 meta 欄位時這一句會安靜地變成假的。寫這條檢查時是十三個；加上
   `json_schema`（#92，2.25.0）、`auth` 與 `selftest_usage`（#112）之後是十六個。`test/lint-contract-enumerations.sh` 新增檢查 F：從 `bin/codex-call` 機械
