@@ -220,7 +220,8 @@ TaskCreate: "Final: merge all rounds"
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
    - **`priors`（hybrid 輪才填 —— 這是資訊不對稱的控制點）**：`{"reference-verifier": "<前輪可疑文獻 watch-list>", "da": "<所有前輪完整結果>"}`。**methodology / writing / number-verifier / codex 一律不放進 map** → 它們看不到前輪（避免 anchoring bias；number-verifier 每輪必從 ground-truth 重跑）。**independent 輪 `priors: {}`**。
    - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。
-3. 啟動後、採用結果之前，先核對載入的 script（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果、不改跑 legacy，告訴使用者；沒有回傳這個路徑時，在報告裡寫明沒有核對。細節見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
+4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
 
 > 跨模型獨立性 + DA 資訊不對稱由 harness 保證：codexPrompt 不提及 Claude reviewers；DA 收 `priors.da`（全部前輪完整結果），ref-verifier 只收自己的 watch-list，其餘 lens 收不到任何前輪。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
@@ -230,7 +231,7 @@ TaskCreate: "Final: merge all rounds"
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 
-**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**
+**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
 **啟用的 reviewer 數依設定變動**：預設 5（含 number+reference verifier），加 `--no-numeric` 變 4，再加 `--no-references` 變 3。Codex 永遠跑。一個 message 內 = (啟用 reviewer 數) Agent + 1 Bash。
 
@@ -768,7 +769,7 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 
 ### 所有模式共用
 
-- **（Backend B legacy）所有 tool calls 在同一個 message 送出**（N Agent + 1 Bash codex；N ∈ {3,4,5} 視啟用設定）。不可分步驟。（Backend A workflow 由 harness 處理平行 + Codex barrier + DA-downstream，不適用此條。）
+- **（Backend B legacy）所有 tool calls 在同一個 message 送出**（N Agent + 1 Bash codex；N ∈ {3,4,5} 視啟用設定）。不可分步驟，沒有 `TeamCreate` 時例外。（Backend A workflow 由 harness 處理平行 + Codex barrier + DA-downstream，不適用此條。）
 - **Codex 看不到 Claude Team 的討論**。完全獨立的盲驗。
 - **Codex 的審稿結果原封不動呈現**，不要修改或摘要。
 - **reference-verifier 必須逐一查每筆文獻**。不可跳過或抽樣。

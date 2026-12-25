@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # ensemble-* skill 怎麼把 engine 交給 Workflow tool（#154）。
-# Workflow 只收它自己回傳過的 script 路徑，或 session 的工作目錄與 /add-dir 目錄裡的檔；plugin 目錄裡的
-# 路徑會被拒。Claude Code 會把 plugin 的 workflows/ 以「<plugin 名稱>:<meta.name>」註冊成具名 workflow，
+# Workflow 只收它自己回傳過的 script 路徑，或 session 本來就讀得到的檔；預設權限下 plugin 目錄裡的路徑
+# 會被拒。Claude Code 會把 plugin 的 workflows/ 以「<plugin 名稱>:<meta.name>」註冊成具名 workflow，
 # 所以 skill 一律以名字呼叫。名字從 plugin.json 與 engine 的 meta 讀出來組，兩邊任一改名這裡就紅。
 
 setup() {
@@ -36,7 +36,7 @@ row() { grep -F "| **$1" "$DISPATCH"; }
   local f text
   for f in "$SKILLS"/ensemble-*/SKILL.md; do
     text="$(tr -d '\n' < "$f")"
-    [[ "$text" == *'cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"'*'`TaskStop` 停掉那個 run'*'不採用結果'* ]] || { echo "沒有核對 script：$f"; return 1; }
+    [[ "$text" == *'下一個動作就是核對載入的 script，不要等完成通知'*'cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"'*'不同或檔案讀不到，'*'就以 `TaskStop` 停掉那個 run、不採用結果'*'旁邊寫明沒有核對'* ]] || { echo "沒有核對 script：$f"; return 1; }
     [[ "$text" == *'(../../references/engine-dispatch.md)'* ]] || { echo "沒有指到處置表：$f"; return 1; }
   done
 }
@@ -49,12 +49,16 @@ row() { grep -F "| **$1" "$DISPATCH"; }
     [[ "$line" == *'`Workflow` tool 不存在，或開新的 run 被拒'*'不要停在這裡'* ]] || { echo "改走的條件不完整：$f"; return 1; }
     # shellcheck disable=SC2053
     [[ "$line" == $rest ]] || { echo "沒有排除其他情形：$f"; return 1; }
+    grep '下一個動作就是核對' "$f" | grep -q '停下來，不改跑 legacy' || { echo "script 不符時沒有停下來：$f"; return 1; }
+    [ "$(grep -c '沒有 `TeamCreate` 時例外' "$f")" -eq 2 ] || { echo "同一個 message 的規定沒有寫例外：$f"; return 1; }
   done
   f="$SKILLS/ensemble-compose/SKILL.md"
   line="$(grep '時走這裡' "$f")"
   [[ "$line" == *'`Workflow` tool 不存在，或開新的 run 被拒'*'不要停下來'* ]] || { echo "改走的條件不完整：$f"; return 1; }
   # shellcheck disable=SC2053
   [[ "$line" == $rest ]] || { echo "沒有排除其他情形：$f"; return 1; }
+  grep '下一個動作就是核對' "$f" | grep -q '停下來，不改跑 legacy' || { echo "script 不符時沒有停下來：$f"; return 1; }
+  grep -q '沒有 `TeamCreate` 時例外' "$f" || { echo "同一個 message 的規定沒有寫例外：$f"; return 1; }
 }
 
 @test "ensemble-eval 沒有 legacy 流程：不可用、被擋下、script 不符都停下來、不評分（#154）" {
@@ -65,8 +69,9 @@ row() { grep -F "| **$1" "$DISPATCH"; }
 
 @test "engine-dispatch.md 的處置表：每一列的情形與做法都在，被擋下排第一（#154）" {
   grep -qF "Workflow({name: \"$NAME\", args})" "$DISPATCH"
-  [[ "$(grep -A2 '^| 情形' "$DISPATCH" | tail -1)" == '| **被擋下**'*'PreToolUse hook'*'auto mode'*'停下來告訴使用者，不改跑 legacy 流程'* ]]
-  [[ "$(row '沒有 `Workflow` tool')" == *'| workflow backend 不可用 |' ]]
+  [[ "$(grep -A2 '^| 情形' "$DISPATCH" | tail -1)" == '| **被擋下**'*'PreToolUse hook'*'auto mode'*'| 停下來 |' ]]
+  [[ "$(sed -n '/^## 呼叫不成時/,/^|/p' "$DISPATCH" | tr -d '\n')" == *'用第一個符合的'*'停下來，但不刪檔'* ]]
+  [[ "$(row '沒有 `Workflow` tool')" == *'deny 規則'*'| workflow backend 不可用；報告裡寫出'* ]]
   [[ "$(row '接回')" == *'還在跑時，不得改跑 legacy 流程'* ]]
   [[ "$(row '參數寫錯，沒有啟動')" == *'改好再呼叫，不改跑 legacy 流程'* ]]
   [[ "$(row '參數寫錯，但拿到了 Run ID')" == *'開新的 run；不用同一組參數接回，不改跑 legacy 流程'* ]]
@@ -74,10 +79,18 @@ row() { grep -F "| **$1" "$DISPATCH"; }
   [[ "$(row '有 Run ID，席次跑到一半')" == *'不是 backend 不可用'* ]]
 }
 
+@test "engine-dispatch.md：拿到 Run ID 就核對；停下來時只有開新的 run 才刪暫存檔（#154）" {
+  local text
+  text="$(sed -n '/^## 啟動後先核對/,/^## 停下來時/p' "$DISPATCH" | tr -d '\n')"
+  [[ "$text" == *'拿到 Run ID 後，下一個動作就是核對，不要等完成通知'*'cmp "<回傳的 Script file>"'*'**相同**：照常進行'*'**不同，或檔案讀不到**：以 `TaskStop` 停掉那個 run，不採用它的結果，然後停下來'*'plugin 剛升級過'*'**沒有回傳 `Script file`**'*'verdict 旁邊'* ]]
+  text="$(sed -n '/^## 停下來時/,/^## 呼叫不成時/p' "$DISPATCH" | tr -d '\n')"
+  [[ "$text" == *'不改跑 legacy 流程，也不重試'*'開新的 run 時刪掉；接回時保留'*'多輪審閱'*'整個停止'* ]]
+}
+
 @test "engine-dispatch.md：backend 不可用時四個 skill 改走 legacy、eval 不評分、minutes 停下來（#154）" {
   local text
   text="$(sed -n '/^## workflow backend 不可用時/,$p' "$DISPATCH" | tr -d '\n')"
-  [[ "$text" == *'code、lecture、academic'*'compose'*'改走 legacy 流程，不要停在這裡'*'拿掉 `team_name`'*'外部 lens'*'**eval**'*'第一次被拒就停'*'**minutes**'*'停下來告訴使用者'*'`Available:` 清單'* ]]
+  [[ "$text" == *'code、lecture、academic'*'compose'*'改走 legacy 流程，不要停在這裡'*'拿掉 `team_name`'*'優先於 skill 裡'*'不派外部 lens'*'compose 例外'*'**eval**'*'第一次被拒就停，不跑評分'*'**minutes**'*'停下來'*'`Available:` 清單'*'略去'*'寫成 `~`'* ]]
 }
 
 @test "engine 對參數寫錯的說明不再叫呼叫端改走 legacy（#154）" {

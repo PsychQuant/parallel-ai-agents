@@ -80,7 +80,8 @@ Arguments:
    ```
 
    - `replicas` 預設 `1`（= 3 reviewer + DA = 4 agents，與 legacy 等價）。要「大量 agents」就調高：每個 base lens 複製 K 份獨立實例，harness 自動封頂 `MAX_AGENTS=16`，跨 replica 由 mergeDedup 去重 → 共識訊號更強。
-3. 啟動後、採用結果之前，先核對載入的 script（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果、不改跑 legacy，告訴使用者；沒有回傳這個路徑時，在報告裡寫明沒有核對。細節見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。Workflow 回 `{ findings, verdict, stats }`。`findings` 已 merge+dedup（severity 高者勝）。直接進 Phase 4 render，**不要**自己再跑一次 dedup。
+4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+5. run 完成後，Workflow 回 `{ findings, verdict, stats }`。`findings` 已 merge+dedup（severity 高者勝）。直接進 Phase 4 render，**不要**自己再跑一次 dedup。
 
 > harness 把三個 reviewer（content-accuracy / student-readability / completeness）的角色 checklist 內建在 `PROFILES.lecture`；devil's-advocate 是 downstream node（讀同儕**完稿** findings，非 live SendMessage）。這是相對 legacy 唯一的行為差異 —— 更穩（無 idle-teammate / SendMessage 不觸發失敗），但 DA 看的是定稿而非即時對話。
 
@@ -88,7 +89,7 @@ Arguments:
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 
-**CRITICAL: 所有 4 個 Agent tool calls 必須在同一個 message 送出。**
+**CRITICAL: 所有 4 個 Agent tool calls 必須在同一個 message 送出。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
 **CRITICAL: Teammates 必須用 `subagent_type: "general-purpose"`，且每個 Agent call 帶 `model: "<PAI_AGENT_MODEL 解析值（預設 opus，#20）>"`。**
 
@@ -245,7 +246,7 @@ SRT instruction（有 SRT 時注入）：
 
 ## 鐵律
 
-- **（Backend B legacy）4 個 tool calls 在同一個 message 送出**。不可分步驟。（Backend A workflow 由 harness 處理平行，不適用此條。）
+- **（Backend B legacy）4 個 tool calls 在同一個 message 送出**。不可分步驟，沒有 `TeamCreate` 時例外。（Backend A workflow 由 harness 處理平行，不適用此條。）
 - **completeness reviewer 必須讀逐字稿**（如果有提供）。不可跳過。
 - **共識問題 > 單方問題**：多個 reviewer 都指出的問題最需要修。
 - **Devil's Advocate 是必要的**。防止群體盲點。

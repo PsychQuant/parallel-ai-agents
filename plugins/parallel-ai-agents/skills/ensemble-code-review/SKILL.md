@@ -164,7 +164,8 @@ esac
 
    - `codexEnabled: true` → Codex（gpt-5.x）作為 barrier 內第 4 個 agent，shell 出去呼 `codexCallPath`（**絕不** `codex exec`），fail-soft：timeout/error 只回 1 個 INFO finding（不阻擋 Claude-lens verdict）。
    - `replicas` 預設 1（3 Claude lens + Codex + DA = 5，與 legacy 等價）。調高即大量 fan-out；harness 封頂 `MAX_AGENTS=16`（建議 Codex replica ≤2，fast = 2.5× credit）。
-6. 啟動後、採用結果之前，先核對載入的 script（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果、不改跑 legacy，告訴使用者；沒有回傳這個路徑時，在報告裡寫明沒有核對。細節見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
+6. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+7. run 完成後，Workflow 回 `{ findings, verdict, stats }`，`findings` 已 merge+dedup（severity 高者勝、跨 lens 不誤併）。Codex 的 finding `lens="codex"`、DA 的 `lens="devils-advocate"`。直接進 Phase 4 render，**不要**自己再 dedup。`stats.lensProvenance` 供 Phase 4 的 provenance 行使用。
 
 > 跨模型獨立性由 harness 保證：codexPrompt **不**提及 Claude reviewers、**不**餵 Codex 他們的 findings；DA 則**會**讀 Claude reviewers 的完稿 findings（兩者 prompt builder 分開）。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
@@ -174,7 +175,7 @@ esac
 
 > **diff 模式時**（不只換路徑字串）：① 把下方 prompt 的 `審閱範圍：{FILE_OR_DIR}` 換成 `審閱範圍（diff）：$DIFF_FILE`；② **在每個 reviewer prompt 開頭加一句框架引導**：「以下是一份 diff，只審變更行、評估**變更的影響面與回歸風險**；需要時自行 Read 周邊原始碼補 context」——否則 teammate 會用『審整棵原始碼樹』的 mental model 看 diff（如 architecture 的『檔案組織/死碼』對著一份 diff 語意走樣）；③ TeamCreate 的 `description` 不要塞 temp 檔路徑，用「diff review」之類描述。devil's-advocate 走 SendMessage 不受影響。
 
-**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**
+**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
 **CRITICAL: Teammates 必須用 `subagent_type: "general-purpose"`。不可用 `Explore`（Explore 不會主動 SendMessage 回報結果，會直接 idle）。**
 
@@ -436,6 +437,8 @@ Phase 4 報表 render 完、確定所有 reviewer/Codex/DA 都已讀過 diff 之
 [ -n "${DIFF_FILE:-}" ] && rm -f "$DIFF_FILE"   # 路徑模式沒這個變數 → 條件自動跳過
 ```
 
+沒有走到報表就結束、而且不接回時，也要刪掉它；要接回就留著。
+
 > 為何不在 Phase 1 用 `trap … EXIT` 提前刪：workflow / teammate agent 是**非同步**讀 `$DIFF_FILE`，Phase 1 的 shell 一結束 trap 就觸發，會在 agent 還沒讀到前刪掉檔案。所以刪除排在「報表 render 完」這個確定下游都讀完的時點。
 
 ### Phase 5: 詢問下一步
@@ -483,7 +486,7 @@ node "$CODEX_SCRIPT" result $JOB_ID
 - **`git -C "$REPO"` 的 `$REPO` 先定義**（`git rev-parse --show-toplevel`），不可裸用未定義變數。
 - **`--commits N` 的 `N≥commit 總數` 用 empty tree 當 base**（`git hash-object -t tree /dev/null`），**不可** clamp 成 `HEAD~TOT`（= root 的 parent、不存在 → fatal）。`N` 排除 0。
 - **DIFF_FILE 在 ensemble 跑完後刪**（含 changed-line 祕密，別累積在 /tmp）。**不要**用 `trap ... EXIT` 提前刪 —— workflow agent 還沒讀就被刪掉。
-- **（Backend B legacy）5 個 tool calls 在同一個 message 送出**（4 Agent + 1 Bash codex）。不可分步驟。（Backend A workflow 由 harness 處理平行 + Codex barrier，不適用此條。）
+- **（Backend B legacy）5 個 tool calls 在同一個 message 送出**（4 Agent + 1 Bash codex）。不可分步驟，沒有 `TeamCreate` 時例外。（Backend A workflow 由 harness 處理平行 + Codex barrier，不適用此條。）
 - **Codex 看不到 Claude Team 的討論**。它是完全獨立的盲驗。
 - **Codex 的審稿結果原封不動呈現**，不要修改或摘要。
 - **交叉比對由主 session 的 Claude 做**，因為主 session 有完整 context。

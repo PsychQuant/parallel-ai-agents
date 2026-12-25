@@ -5,7 +5,7 @@
  * registers it under the plugin's namespace, so every ensemble-* skill calls the Workflow tool with
  * `name: "parallel-ai-agents:pai-ensemble"` (<plugin name>:<meta.name>) and supplies inputs via
  * `args`. A project workflow can claim the same name, so callers compare the returned script file
- * with this one before using the result. Do not pass this file's path as `scriptPath`: under default
+ * with this one as soon as the run starts. Do not pass this file's path as `scriptPath`: under default
  * permissions Workflow refuses a path in the plugin directory. Dispatch, the comparison and what to
  * do on each kind of failure: references/engine-dispatch.md (#154).
  *
@@ -88,9 +88,11 @@
  * require a major version bump + a migration note in CHANGELOG.md. profile:'custom' +
  * customLenses/includeLenses + contextBlock (pre-sentinel-wrapped by the consumer if the
  * content is untrusted) + diffFile + agentModel is the supported composition surface.
- * Loading it from another plugin: with this plugin enabled, call it by the name above and compare
- * the returned script file the same way. Otherwise pass the whole file as `script`, or pass as
- * `scriptPath` a copy in the session's working directory (keep it out of git, delete it afterwards).
+ * Loading it from another plugin: with this plugin enabled, call it by the name above and, as soon as
+ * the run starts, compare the returned script file with workflows/ensemble-workflow.js in THIS
+ * plugin's install directory. Otherwise pass the whole file as `script`, or pass as `scriptPath` a
+ * copy in the session's working directory (keep it out of git, delete it afterwards; the run's agents
+ * can write there, so make a fresh copy for every run).
  * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the THREE
  * exceptions are an invalid agentModel, an invalid checkpointDir / checkpointRun, and a checkpoint
  * that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), which THROW before
@@ -1134,7 +1136,7 @@ const ckStats = (initResult, resumedSeats = [], disabledSeats = []) =>
 const profile = PROFILES[A.profile]
 if (!profile) {
   return {
-    findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. Fix args.profile (args must be an object, not a string) and start a new run.` }],
+    findings: [{ lens: 'harness', severity: 'HIGH', title: `unknown ensemble profile "${A.profile}"`, file: null, body: `pai-ensemble was invoked with no matching PROFILES entry; available: ${Object.keys(PROFILES).join(', ')}. Fix args.profile and start a new run.` }],
     verdict: 'FINDINGS',
     stats: { profile: A.profile || null, agents: 0, dispatchModel: AGENT_MODEL, checkpoint: ckStats(null) },
   }
