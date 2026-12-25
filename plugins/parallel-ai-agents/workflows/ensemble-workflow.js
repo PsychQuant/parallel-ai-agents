@@ -26,7 +26,10 @@
  *
  * args (object), supplied by the skill (may arrive JSON-stringified — see defensive parse):
  *   profile      : 'lecture' | 'code' | 'academic'   — selects the reviewer set (PROFILES)
- *   file         : string                            — primary artifact path (handout / file / dir)
+ *   file         : string                            — primary artifact path (handout / file / dir). Give file, srtFile, diffFile and
+ *                                                     contextFile as ABSOLUTE paths: seats work in their own scratch
+ *                                                     directory, and a relative path also makes the checkpoint keys
+ *                                                     depend on where the command runs. Not checked here.
  *   contextBlock : string                            — first-party context (student_info, focus, etc.)
  *                                                     Seats that receive it (#116): every reviewer lens, and the codex
  *                                                     seat's wrapper prompt. codex-call itself gets it, framed as the
@@ -39,7 +42,9 @@
  *                                                     directory goes out as [REDACTED-USER]; contextFile likewise. The
  *                                                     devil's-advocate does NOT receive it.
  *   srtFile      : string | null                     — transcript path (lecture completeness lens)
- *   diffFile     : string | null                     — diff path (code profile; read by agents)
+ *   diffFile     : string | null                     — diff path (code profile; read by agents). With a context, an EMPTY diff
+ *                                                     file ends the codex leg with its INFO finding before codex-call
+ *                                                     starts: there is nothing to review beside the context.
  *   contextFile  : string | null                     — path of a file holding the context, instead of or beside contextBlock (#117).
  *                                                     Reviewer lenses get the PATH and read the file with their file-read
  *                                                     tool as DATA. codex-call gets its CONTENT, at any length, framed like
@@ -51,7 +56,7 @@
  *                                                     line in contextBlock, since args hold only this path, not the bytes.
  *                                                     Not validated beyond "is it set" (like diffFile); a missing or
  *                                                     unreadable file ends the codex leg with its INFO finding, before
- *                                                     codex-call starts. Checkpoint: the path is in dirKey and the file's
+ *                                                     codex-call starts; so does one that is not UTF-8, inside codex-call. Checkpoint: the path is in dirKey and the file's
  *                                                     bytes in the artifact hash of every seat.
  *   replicas     : integer                           — independent instances per base lens (default 1)
  *   codexEnabled : boolean                           — run the cross-model Codex lens (code/academic)
@@ -137,6 +142,8 @@
  * recovered = the second call returned a result. null is also what a seat the USER skipped returns, and
  * the script cannot tell the two apart, so a skipped seat is asked once more and listed here too.
  * Those extra dispatches are not counted in stats.agents or maxAgents.
+ * stats.scratch (#137) = { dir, cleanupDispatched, cleaned }: this run's scratch directory and whether the
+ * scratch-cleanup agent confirmed it is gone. Absent when no seat was dispatched (unknown profile, no lens).
  *
  * MODEL-ROUTING CONFIRMED LIVE (#20, 2026-07-02): two 6-agent ensemble runs on this same
  * Workflow runtime + opts contract — wf_6c1d8ee6-5f3 and wf_d44fa55e-65a (the verify run of
