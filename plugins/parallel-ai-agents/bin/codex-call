@@ -1578,23 +1578,28 @@ func reapProblem(_ left: [pid_t]?) -> String? {
 }
 
 /// `--_selftest-reap SPEC` (#53): reapWorkers() against scripted `ps` answers, one line per step. Looks up
-/// and signals no process. SPEC: answers separated by `;`, the last one repeating — pids joined by `,`,
-/// empty = no worker left, `x` = ps failed. The first is the answer doForceReap has before any signal.
+/// and signals no process, and prints `wait` where doForceReap sleeps 250 ms. SPEC: answers separated by
+/// `;`, the last one repeating — pids joined by `,`, empty = no worker left, `x` = ps failed. The first is
+/// the answer doForceReap has before any signal. All of SPEC is parsed up front: a typo in an answer the
+/// run never reaches must not pass for a script.
 func selftestReap(_ spec: String) -> Never {
-    let script = spec.components(separatedBy: ";")
-    var calls = 0
-    func ps() -> [pid_t]? {
-        let answer = script[min(calls, script.count - 1)]; calls += 1
-        if answer == "x" { print("ps failed"); return nil }
-        let pids = answer.split(separator: ",").map { f -> pid_t in
+    let script = spec.components(separatedBy: ";").map { answer -> [pid_t]? in
+        if answer == "x" { return nil }
+        return answer.isEmpty ? [] : answer.components(separatedBy: ",").map { f -> pid_t in
             guard let pid = pid_t(f) else { die("--_selftest-reap: '\(f)' is not a pid") }
             return pid
         }
+    }
+    var calls = 0
+    func ps() -> [pid_t]? {
+        let answer = script[min(calls, script.count - 1)]; calls += 1
+        guard let pids = answer else { print("ps failed"); return nil }
         print("ps " + (pids.isEmpty ? "none" : pids.map { String($0) }.joined(separator: " ")))
         return pids
     }
     guard let found = ps(), !found.isEmpty else { die("--_selftest-reap: the first answer must name a pid") }
-    let left = reapWorkers(found, ps: ps, send: { pid, sig in print((sig == SIGKILL ? "KILL " : "TERM ") + String(pid)) }, wait: {})
+    let left = reapWorkers(found, ps: ps, send: { pid, sig in print((sig == SIGKILL ? "KILL " : "TERM ") + String(pid)) },
+                           wait: { print("wait") })
     print(reapProblem(left) ?? "gone"); exit(0)
 }
 

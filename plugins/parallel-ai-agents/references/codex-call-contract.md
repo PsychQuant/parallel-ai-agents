@@ -254,7 +254,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - `--_selftest-claim-age N`：**已於 round 7 移除**（接手不再有時間門檻，沒有東西可覆寫）；給了就 exit 1、零副作用。
 - `--_selftest-ignore-term`：與 `--_selftest-sleep` 並用，selftest worker **活過** SIGTERM：安裝 handler，收到訊號時 touch `<run>/term-seen`（測試錨點，round 10）並把被中斷的 `sleep()` 睡回剩餘秒數直到期限（round 11）。這個前提由 `R11-HOOK` 斷言——round 10 換掉 `SIG_IGN` 時 `sleep()` 被 EINTR 提早返回、worker 0 秒內結束，4/91 個 case 綠的理由靜默變了而沒有任何測試發現。用途：測「kill 等待中 lock 變不可信不得視為已釋放」、「逾時瞬間 status 已落地」與 SIGKILL 升級輪。
 - `--_selftest-gc-age N`：與 `--_selftest-sleep` 並用，覆寫 24 h 的 GC 門檻——**只對 meta 含 `selftest_sleep` 的 run 生效**（只看 key 在不在；round 6 RC5），沒帶 `--_selftest-sleep` 啟動的正式 run 不受影響——前提是它的 meta 沒被改寫：`selftest_sleep` 是從 meta 讀的，寫得到 base 者在正式 run 的 meta 加上它，該 run 就落入覆寫範圍（§6 第 (5) 項的測試鉤子面）。
-- `--_selftest-reap SPEC`（#53）：以照劇本給的 `ps` 答案跑 `--force-reap` 的送訊號順序（`reapWorkers`），每一步印一行，exit `0`；不查、不等、不對任何程序送訊號。`SPEC` 以 `;` 分隔，一格是一次 `ps` 的答案（pid 以 `,` 分隔、空＝沒有 worker 了、`x`＝`ps` 失敗），最後一格重複；第一格必須有 pid，寫錯 → exit `1`。
+- `--_selftest-reap SPEC`（#53）：以照劇本給的 `ps` 答案跑 `--force-reap` 的送訊號順序（`reapWorkers`），每一步印一行，exit `0`；不查、不等（正式路徑等 250 ms 的地方印 `wait`）、不對任何程序送訊號。`SPEC` 以 `;` 分隔，一格是一次 `ps` 的答案（pid 以 `,` 分隔、空＝沒有 worker 了、`x`＝`ps` 失敗），最後一格重複；第一格必須有 pid；整份先解析，任何一格寫錯（包括走不到的）→ exit `1`。
 - `--_selftest-classify DOMAIN CODE`：印出該 NSError 會寫成的 status token，無副作用（測 catch 分支的 (domain, code) 分類）。
 - **隱藏旗標同 uid 皆可達**：它們是測試鉤子不是安全邊界，契約 §6 第一列已把同 uid 排除。worker 端的 `selftest_*` 鉤子讀的是 `meta.json` 而不是旗標，所以寫得到 base 者不需要呼叫本工具就能對正式 run 開啟它們（§6 第 (5) 項的測試鉤子面）。
 - `--selftest-error-extract`（#25，既有）。
@@ -301,7 +301,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **`reported` 落地與 `print` 之間被 SIGKILL**：終態永久遺失（下一個 caller 得到 `already reported`）。這是 at-most-once 的方向，round 6 DA Q5 選擇了它而不是重報。
 - **`FAILED worker did not terminate` 之後的第二個 token**：worker 後來自然死亡 → 下一次 poll 走 `.unlocked` 路徑，得到 `FAILED status missing`；仍持鎖且再逾時 → `TIMEOUT`。兩者都是第二個 stdout token（上一條所述的例外）。
 - **`reported` 與 `claim` 的偽造面（同 uid）**：在活的 `<id>` 內預放一個 `reported` 檔，claimer 會把它讀成「已回報」而只清不報——**一個 `touch` 就讓已付費的成功結果被清掉**；把 `claim` 換成 symlink 會讓 claim `.failed`、run 永久保留（人工、GC 24 h 或 `--force-reap`）。兩者都在 §6 第一列（同 uid）之外，但比 round 6 的 `meta.output` 遞迴刪更容易觸發；本工具不宣稱防禦，只在此揭露。
-- **`FAILED worker did not terminate` 之後 run 保留、不落地 `reported`**：到這一格有**兩條路**——SIGKILL 都殺不掉的 worker（kernel 層異常），或 lock 在 kill 等待中變得**不可判定**（`lockReleasedForSure` 的三態：不可判定永遠不是「已釋放」）——後者 worker 可能**從未被送過任何訊號**（`killHolder` 只對 `.held` 發訊號；`R7-M05` 正是這一格，round 10 這裡寫「只有 kernel 層異常才會到這裡」，Logic 抓到）。此時下一次 poll 的 TIMEOUT 是同一 run 的第二個 stdout token——§2 性質 (2) 在這一格有明寫的例外。
+- **`FAILED worker did not terminate` 之後 run 保留、不落地 `reported`**：`--poll` 與 `--abort` 到這一格，是 SIGKILL 都殺不掉的 worker（kernel 層異常），或 lock 在 kill 等待中變得**不可判定**（`lockReleasedForSure` 的三態：不可判定永遠不是「已釋放」）——後者 worker 可能**從未被送過任何訊號**（`killHolder` 只對 `.held` 發訊號；`R7-M05` 正是這一格，round 10 這裡寫「只有 kernel 層異常才會到這裡」，Logic 抓到）。`--force-reap` 不看 lock，它到這一格是 SIGKILL 殺不掉，或送出訊號之後 `ps` 連續失敗到期限（§2，#53）——後者不知道 worker 停了沒有，worker 也可能**從未收到 SIGKILL**，不是 kernel 層異常。此時下一次 poll 的 TIMEOUT 是同一 run 的第二個 stdout token——§2 性質 (2) 在這一格有明寫的例外。
 - **claim 檔不在時的 2 s 有界重查把任何 `lstat` 錯誤摺成 `gone`**（不只 ENOENT；EACCES／EIO 也是），且最後一次觀測在 1.95 s、之後的 50 ms 沒看——與 round 9 的單次 lstat 同一語意，只是觀測窗放大 40 倍。誠實邊界：訊息說「waited 2 s — it is not being torn down」證明的只是「2 s 內目錄仍可見」（round 10 Logic L-R10-8／Codex）。
 - **`.done` 這個名字與接手（adoption）分支已於 round 9 Stage B 移除**；它們的失敗史保存在 `bin/codex-call` 的 `ClaimResult` doc-comment 與 §2 的「為什麼不是前三種設計」，不是隨程式碼一起消失（round 8 DA 的遷移完整性要求：被刪機制的失敗史不得淨損失）。
 - **`--auth api-key`：key 在環境裡，同 uid 的程序讀得到（#112）**。worker 從 `--detach` 繼承整份環境，執行期間

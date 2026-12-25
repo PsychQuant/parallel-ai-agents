@@ -4,28 +4,33 @@
 # 修之前，等待迴圈寫 `left = workerPids(forRun: id) ?? left`：ps 失敗一次就沿用最多 2 s 前的清單，
 # 然後對它送 SIGKILL——那時 pid 可能已經退出、被別的程序拿去用。
 #
-# /bin/ps 沒辦法從 bats 弄壞，所以每一則都走 `--_selftest-reap`：同一個 reapWorkers()，ps 的答案照劇本給，
+# /bin/ps 沒辦法從 bats 弄壞，所以送訊號的每一則都走 `--_selftest-reap`：同一個 reapWorkers()，ps 的答案照劇本給，
 # 不查、不等、也不對任何程序送訊號。真的終止 worker 的路徑在 codex-call-detach.bats（R10-FR1、R11-HOOK）。
 #
 # 劇本：`;` 分隔、一格是一次 ps 的答案，最後一格重複。`41,42`＝還有這兩個 worker，空＝沒有了，`x`＝ps 失敗。
-# 第一格是送任何訊號之前的那一次。輸出每一步一行：`ps …`、`TERM <pid>`、`KILL <pid>`，最後一行是結論。
+# 第一格是送任何訊號之前的那一次。輸出每一步一行：`ps …`、`wait`（正式路徑在這裡等 250 ms，鉤子不等）、
+# `TERM <pid>`、`KILL <pid>`，最後一行是結論。
 
 setup() {
-  BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
+  CONTRACT="${BATS_TEST_DIRNAME}/../references/codex-call-contract.md"
+  CODE="${BATS_TEST_DIRNAME}/../bin/codex-call"
+  BIN="$CODE"
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
     || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
 }
 
 reap() { run env HOME="$BATS_TEST_TMPDIR" "$BIN" --_selftest-reap "$1"; echo "$output"; }
 
-# 不變式：每個訊號的前一次 ps 答案必須列出那個 pid
+# 不變式：每個訊號的前一次 ps 答案必須列出那個 pid，而且那次 ps 之後沒有再等待過
 every_signal_was_just_verified() {
   awk '/^ps /{last=" " substr($0, 4) " "; next}
+       /^wait$/{last=" "; next}
        /^(TERM|KILL) /{if (index(last, " " $2 " ") == 0) {print "sent without a fresh ps answer: " $0; bad = 1}}
        END{exit bad}' <<<"$output"
 }
 
 count() { grep -c -- "$1" <<<"$output" || true; }
+count_until_kill() { sed '/^KILL/,$d' <<<"$output" | grep -c -- "$1" || true; }
 last_line() { tail -n 1 <<<"$output"; }
 
 @test "#53 worker 在 SIGTERM 之後退出 → 結論 gone，沒有 SIGKILL" {
@@ -37,12 +42,15 @@ last_line() { tail -n 1 <<<"$output"; }
   [ "$(last_line)" = "gone" ]
 }
 
-@test "#53 worker 不理 SIGTERM → 問過 8 次 ps（2 s）才 SIGKILL，仍在就說 survived" {
+@test "#53 worker 不理 SIGTERM → 等 8 輪、問過 8 次 ps（2 s）才 SIGKILL；再等 8 輪仍在就說 survived" {
   reap '41'
   [ "$status" -eq 0 ]
   every_signal_was_just_verified
-  [ "$(sed -n '/^TERM 41$/,/^KILL 41$/p' <<<"$output" | grep -c '^ps 41$')" -eq 8 ]
+  [ "$(count_until_kill '^wait$')" -eq 8 ]                # worker 收尾的 2 s：少了它，SIGTERM 之後立刻 SIGKILL
+  [ "$(count_until_kill '^ps 41$')" -eq 9 ]               # 送訊號之前一次，加上這 8 輪
   [ "$(count '^KILL 41$')" -eq 1 ]
+  [ "$(count '^wait$')" -eq 16 ]                          # SIGKILL 之後同樣等過 8 輪，才說得出 survived
+  [ "$(count '^ps 41$')" -eq 17 ]
   [[ "$(last_line)" == *"[41] survived SIGKILL"* ]]
 }
 
@@ -69,6 +77,7 @@ last_line() { tail -n 1 <<<"$output"; }
   every_signal_was_just_verified
   [ "$(count '^KILL')" -eq 0 ]
   [ "$(count '^ps failed$')" -eq 16 ]                     # 2 s 的等待，再加至多 2 s 等 ps 恢復
+  [ "$(count '^wait$')" -eq 16 ]
   [[ "$(last_line)" == *"is not known"* ]]
   [[ "$(last_line)" != *"survived"* ]]
 }
@@ -78,6 +87,8 @@ last_line() { tail -n 1 <<<"$output"; }
   [ "$status" -eq 0 ]
   every_signal_was_just_verified
   [ "$(count '^KILL 41$')" -eq 1 ]
+  [ "$(count '^ps failed$')" -eq 16 ]                     # 和 SIGTERM 之後同一個上限
+  [ "$(count '^wait$')" -eq 24 ]                          # SIGKILL 之前 8，之後 16
   [[ "$(last_line)" == *"is not known"* ]]
 }
 
@@ -96,4 +107,17 @@ last_line() { tail -n 1 <<<"$output"; }
   [[ "$output" == *"is not a pid"* ]]
   reap ';41'                                              # 第一格必須有 pid：沒有 worker 就沒有訊號可測
   [ "$status" -eq 1 ]
+  reap '41;;abc'                                          # 走不到的格子也檢查：打錯的尾段不能當成有效的劇本
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"'abc' is not a pid"* ]]
+}
+
+# 契約 §9 說明「怎麼會走到這個 token」的那一條，要提到每一個會印它的命令；#53 讓 --force-reap 多了一條路而 §9 沒跟上
+@test "#53 契約 §9 的 FAILED worker did not terminate 提到每一個會印它的命令" {
+  row=$(grep -F -- '- **`FAILED worker did not terminate` 之後 run 保留' "$CONTRACT")
+  [ "$(grep -c . <<<"$row")" -eq 1 ]
+  [ "$(grep -c 'print("FAILED worker did not terminate")' "$CODE")" -eq 3 ]   # doPoll、doAbort、doForceReap
+  for cmd in --poll --abort --force-reap; do
+    [[ "$row" == *"\`$cmd\`"* ]] || { echo "§9 沒有提到 $cmd"; false; }
+  done
 }
