@@ -166,7 +166,7 @@ lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集�
 被切的層 ②③ lens 記為 `✂`，並在 provenance 行下方印
 `⚠️ 上限 maxAgents=<m> 切掉了 <k> 條層 ②③ lens：<key>←<_layer>, …（本次審閱不含）`。
 
-**findings 表之前先印 provenance 行**（#29、#40）：lens 來源一行 + `warnings` 逐條，格式見
+**findings 表之前先印 provenance 行**（#29、#40）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41），格式見
 [`references/lens-layers.md`](../../references/lens-layers.md) §4–5；本 skill 在每層的 `+/⊕` 後多一欄
 `✂<e>`（有被切才印）。每個數字的來源：
 
@@ -188,7 +188,7 @@ lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集�
 所以 `C === N` 才配對。`N > 0` 且 `C === 0` 印上面的「未進入 harness」警告（**不是**歸屬問題，
 不要印成 `+0/⊕0`）；`0 < C ≠ N` 時**不要硬配**，改印
 `層 ②③ 合計 +<added>/⊕<overridden>/✂<cut>（無法歸屬 pack／user：collector <N> 條、harness 收到 <C> 條，多半是空白 key／focus 被丟掉）`。
-`action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）在 `warnings` 之後逐條列出。
+`action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）在 `warnings` 之後逐條列出；`warnings` 的「提示：」已經點名的個人 lens 不重複列。
 
 **built-in 被取代要出聲。** 對每一個有 `action === "overridden"` 且 `overrodeFrom === "builtin"` 條目的 key，
 在 provenance 行下方印一行警告：`⚠️ built-in lens「<key>」已被 <_layer> 層取代（override）——

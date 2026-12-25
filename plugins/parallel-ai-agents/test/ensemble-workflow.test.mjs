@@ -3110,6 +3110,66 @@ test('#36 文件：講 lens 信任模型的三處都寫出決定，不再說待�
   }
 })
 
+// ── #41：個人 lens 撞名的提示 ──
+// collector 為了提示自己疊了一遍三層；疊加的真源是 harness。逐一放一條個人 lens，兩邊的結論要一致。
+test('#41 collector 的撞名提示與 harness 實際的疊加結果一致', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pai-lens-hints-'))
+  const firstLines = async (customLenses) => {
+    const { seen, impl } = captureLenses()
+    const out = await runEnsemble({ profile: 'code', file: '/x', codexEnabled: false, customLenses }, impl)
+    return { lines: seen.map((s) => s.prompt.split('\n')[0]), provenance: out.stats.lensProvenance }
+  }
+  const quote = (s) => `"${s.replace(/"/g, '""')}"`
+  const writeCsv = (file, rows) =>
+    writeFileSync(file, ['key,focus,needsSrt,override', ...rows.map(([k, f, o]) => `${k},${quote(f)},,${o ? 'true' : ''}`)].join('\n') + '\n')
+  const collect = () => {
+    const r = spawnSync('python3', [join(__dirname, '..', 'bin', 'pai-collect-lens-layers'), 'code'], {
+      encoding: 'utf8',
+      env: { ...process.env, PAI_LENS_CACHE_ROOT: join(dir, 'cache'), PAI_USER_LENS_DIR: join(dir, 'user') },
+    })
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  try {
+    const packDir = join(dir, 'cache', 'm', 'pai-lenses', '1.0.0', 'lenses')
+    mkdirSync(packDir, { recursive: true })
+    mkdirSync(join(dir, 'user'))
+    // 內建的 focus 從 harness 自己的 prompt 取，不從 builtin-lenses.csv 取
+    const builtin = {}
+    for (const line of (await firstLines([])).lines) {
+      const m = line.match(/\*\*(.+?)\*\* reviewer .* through your lens: (.*)$/)
+      builtin[m[1]] = m[2]
+    }
+    // security：pack 取代內建；correctness：pack 撞名被忽略；docs：只有 pack 有；architecture：只有內建有；mine：都沒有
+    writeCsv(join(packDir, 'code.csv'), [['security', 'PACK', true], ['correctness', 'PACK', false], ['docs', 'PACK', false]])
+    const without = await firstLines(collect().lenses)
+    const kinds = new Set()
+    for (const key of ['security', 'correctness', 'docs', 'architecture', 'mine']) {
+      for (const focus of [builtin[key], 'PACK', 'MINE'].filter(Boolean)) {
+        for (const override of [false, true]) {
+          writeCsv(join(dir, 'user', 'code.csv'), [[key, focus, override]])
+          const { lenses, warnings } = collect()
+          const withUser = await firstLines(lenses)
+          const label = `${key}/${focus.slice(0, 8)}/${override}: ${warnings}`
+          const running = without.lines.find((l) => l.includes(`**${key}**`))
+          const want =
+            running && running.endsWith(`through your lens: ${focus}`) ? '已收錄，本機可刪'
+            : withUser.provenance[withUser.provenance.length - 1].action === 'ignored' ? '沒生效，要取代請標 override'
+            : ''
+          assert.equal(warnings.length, want ? 1 : 0, label)
+          if (want) assert.ok(warnings[0].startsWith(`提示：個人 lens「${key}」${want}`), label)
+          if (want) assert.deepEqual(withUser.lines, without.lines, label) // 刪掉或留著，跑的 lens 都一樣
+          else assert.ok(withUser.lines.some((l) => l.endsWith(`through your lens: ${focus}`)), label)
+          kinds.add(want)
+        }
+      }
+    }
+    assert.equal(kinds.size, 3, '三種結果都要走到')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // ── runner ── 新案請加在這條線之上；迴圈之後註冊的 test() 不會執行。
 let pass = 0
 let fail = 0

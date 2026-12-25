@@ -158,6 +158,26 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | `unversioned` | 裝了 `pai-lenses` 但無 semver 目錄（`plugin.json` 缺 `version`） | ✅ |
 | `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
+**個人 lens 撞名的提示（#41）**也走 `warnings`，以「提示：」開頭，五個 skill 都照上面的規則原文逐條印。它與層的 `status`
+無關（`ok` 也會有），不是損壞：
+
+| 層 ③ 的一條 lens，與內建清單或已安裝的 pack 同 key，而且 | 提示 |
+|---|---|
+| 內容相同（標不標 `override` 都一樣） | 已收錄，本機可刪 |
+| 內容不同、沒標 `override` | 沒生效，要取代請標 override |
+| 內容不同、標了 `override` | 不提示（它正在取代那一條） |
+
+- **只提示。** collector 不刪、不改任何檔案，`lenses` 也照舊原樣輸出。
+- **「內容相同」比 `key`、`override` 以外的每一個欄位**，也就是 `focus` 與 `needsSrt`。`needsSrt` 不同就是不同：
+  它決定 reviewer 拿不拿得到逐字稿。`override` 不算，它決定要不要取代，不決定 reviewer 收到什麼。
+  比的是 CSV 解析後的值，所以引號寫法、欄位順序、BOM、換行符號（CRLF／LF）、整段文字頭尾的空白與換行都不算差異；
+  其餘逐字比，差一個標點、全形半形或中間某一行的行尾空白就是不同。
+- **比的對象是實際在跑的那一條**：同一個 key 在內建與 pack 都有時，pack 標了 `override` 就和 pack 的比，沒標就和內建的比。
+  所以「已收錄」表示刪掉本機那條之後，跑的 lens 不變；和 pack 相同、但 pack 那條自己也被內建擋下時，說的是「沒生效」。
+- **沒有比的**：`ensemble-compose` 的 `--include`、`--lens`、`--lens-file`（collector 不知道這些參數，所以用了 `--include`
+  時上一條不保證成立）；同一個個人檔裡自己重複的 key；`ambiguous`／`unversioned` 而沒載入的 pack。內建清單讀的是
+  `references/builtin-lenses.csv`，讀不到時多一條警告，只和 pack 比。
+
 `empty` 與 `unversioned` 是刻意加的防安靜失敗：前者會讓一個存在的檔案什麼都不貢獻，
 後者會讓「裝了但定位不到」看起來像「沒裝」。
 `ambiguous` 則是不讓排序替使用者決定載入哪一份 pack（修法前：同 marketplace 內的打平由 readdir 順序決定，
@@ -238,7 +258,8 @@ security,"（取代內建的 security lens）……",,true
 
 - `key` / `focus` 必填，其餘可選
 - `needsSrt` / `override` 用同一套 truthy 判準：`1` / `true` / `yes`（不分大小寫）
-- **一個 profile 一個檔**，profile 由檔名決定（`lenses/code.csv`）
+- **一個 profile 一個檔**，profile 由檔名決定（`lenses/code.csv`）。層 ③ 也一樣，不合併成單一檔（#41 的決定）：
+  兩層同格式，個人的檔可以整檔搬進 pack；代價是要寫好幾個 profile 時得分開編幾個檔
 - 解析一律走 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats 覆蓋），**不可** naive split ——
   focus 是含逗號與中文標點的長 prose
 
@@ -248,7 +269,7 @@ security,"（取代內建的 security lens）……",,true
 ## 相關
 
 - `references/builtin-lenses.csv` — 層 ① 的唯讀 catalog（**編它不改變任何行為**；真源是 `PROFILES`）
-- `bin/pai-collect-lens-layers` — 層 ②③ 的蒐集器
+- `bin/pai-collect-lens-layers` — 層 ②③ 的蒐集器，也產生個人 lens 撞名的提示（#41）
 - `bin/pai-parse-lens-csv` — CSV 解析的單一真相源
 - 設計 spec（**歷史紀錄**）：`docs/superpowers/specs/2026-07-29-lens-pack-externalization-design.md`
   —— **D1／D7（獨立 repo、平行 repo）與 D7 反駁欄的「不應吃真實 lens repo」已於 #33 推翻**，

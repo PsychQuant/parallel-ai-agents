@@ -299,7 +299,7 @@ in a finding (severity INFO) with its absolute path.
 - **Backend A（workflow）**：`findings` 已由 harness merge+dedup（severity 高者勝、跨 lens 不誤併），直接把 array render 成下表（一 finding 一列：嚴重性 / title—body / lens·file:line）。**不要**再跑一次 dedup。
 - **Backend B（legacy）**：主 session Claude 讀取 4 個 teammate 結果，手動合併去重。
 
-產出比較表。**表之前先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條，格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
+產出比較表。**表之前先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41），格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
 
 ```markdown
 ## Ensemble Lecture Review: {FILE}

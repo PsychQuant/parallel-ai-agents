@@ -163,7 +163,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 ### Phase 3: 渲染比較表
 
-**先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條，格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
+**先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41），格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
 
 接著依 `lens` 分組 render（同其他 ensemble skill 的比較表：# / 嚴重性 / title—body / lens·file:line）。**不要**再 dedup。附 `stats`（實際 agent 數、被砍掉的 lens 若有）。
 
