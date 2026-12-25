@@ -109,7 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 每個訊號只送給剛剛那一次 `ps` 列出的 pid。2 s 到時 `ps` 剛好失敗，就再等至多 2 s，有新的答案才送 SIGKILL；瞬時失敗不會讓這個命令失效。
   - `ps` 一直不回答時不再送訊號：印 `FAILED worker did not terminate`、exit 2、run 保留（token 與 exit code 沒有新增），stderr 說不知道 worker 停了沒有，不再說 `survived SIGKILL`。
   - `ps` 正常時的行為與時間不變；`ps` 失敗時整個命令最多多等約 4 s（SIGTERM、SIGKILL 之後各 2 s）。第一次 `ps` 就失敗仍是 exit 1、不動手。
-  - 測試：新增 `test/codex-call-force-reap.bats`（macOS-only），8 個 case（`grep -c "^@test" test/codex-call-force-reap.bats`），用新的測試鉤子 `--_selftest-reap` 照劇本給 `ps` 的答案，不動任何程序。
+  - 測試：新增 `test/codex-call-force-reap.bats`（macOS-only），9 個 case（`grep -c "^@test" test/codex-call-force-reap.bats`），用新的測試鉤子 `--_selftest-reap` 照劇本給 `ps` 的答案，不動任何程序。鉤子在正式路徑等待的地方印 `wait`，所以 SIGTERM 與 SIGKILL 之間的 2 s、SIGKILL 之後的等待被拿掉也會紅；另有一案比對契約 §9 提到每一個會印那個 token 的命令。
 
 ## [2.26.0] - 2026-11-02
 
