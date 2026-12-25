@@ -511,17 +511,17 @@ selftest() {
   plan "$PLUGIN_DIR" 2>/dev/null || { st_fail "plan 在本 checkout 上失敗"; return 1; }
   [ -n "$PLAN_SELF" ] || { st_fail "plan 給出空的自我路徑"; return 1; }
   got="$(records_of "$PLAN_ROOT" "$PLAN_SRC")" || { st_fail "真實列舉失敗"; return 1; }
-  printf '%s\n' "$got" | grep -qxF "sh:ext	${PLAN_SELF}" \
+  grep -qxF "sh:ext	${PLAN_SELF}" <<<"$got" \
     || { st_fail "真實列舉（${PLAN_SRC}，${PLAN_ROOT}）裡沒有 ${PLAN_SELF}"; return 1; }
   out="$("$BASH" "$SELF_ABS" --list 2>/dev/null)" || { st_fail "--list 在本 checkout 上紅了"; return 1; }
-  printf '%s\n' "$out" | grep -qxF "sh:ext	${PLAN_SELF}" || { st_fail "--list 沒印出 ${PLAN_SELF}"; return 1; }
+  grep -qxF "sh:ext	${PLAN_SELF}" <<<"$out" || { st_fail "--list 沒印出 ${PLAN_SELF}"; return 1; }
   #     `--python` 真的切到 python（#30 verify R2 row 2(a)：先前沒有任何東西以 --python 跑 main）——
   #     每一行都是 py:* 或 skip:*、兩條規則各至少一行、沒有任何 sh:。
   out="$("$BASH" "$SELF_ABS" --python --list 2>/dev/null)" || { st_fail "--python --list 在本 checkout 上紅了"; return 1; }
   d="$(printf '%s\n' "$out" | grep -vE '^(py:(ext|shebang)|skip:[^	]+)	' || true)"
   [ -z "$d" ] || { st_fail_with "--python --list 印出非 python 的受檢行：" "$(printf '%s\n' "$d" | head -3)"; return 1; }
-  printf '%s\n' "$out" | grep -q '^py:ext	' || { st_fail "--python --list 沒有 py:ext"; return 1; }
-  printf '%s\n' "$out" | grep -q '^py:shebang	' || { st_fail "--python --list 沒有 py:shebang"; return 1; }
+  grep -q '^py:ext	' <<<"$out" || { st_fail "--python --list 沒有 py:ext"; return 1; }
+  grep -q '^py:shebang	' <<<"$out" || { st_fail "--python --list 沒有 py:shebang"; return 1; }
 
   # ── 5b. 排除清單真的印出來（row 2(b)：先前沒有斷言看 run_check 的輸出，`skip:*` 那一支可以整個拿掉）──
   #       git fixture（case 2）：list 與 check 兩種輸出都要逐行帶著 skip:<理由>。
@@ -539,7 +539,7 @@ selftest() {
     printf '#!/usr/bin/env bash\necho ok\n' > "$t/unr/ok.sh"; printf '#!/bin/sh\necho ok\n' > "$t/unr/bin/ok"
     printf '#!/bin/sh\necho ok\n' > "$t/unr/bin/secret"; chmod 000 "$t/unr/bin/secret"
     out="$(run_check "$t/unr" find sh list ok.sh 2>&1)"; chmod 644 "$t/unr/bin/secret"
-    printf '%s\n' "$out" | grep -qxF "skip:unreadable	bin/secret" || { st_fail "讀不到的檔沒有以 skip:unreadable 列出"; return 1; }
+    grep -qxF "skip:unreadable	bin/secret" <<<"$out" || { st_fail "讀不到的檔沒有以 skip:unreadable 列出"; return 1; }
   else
     echo "shellcheck-all selftest: 以 root 執行——略過 skip:unreadable 子案例（root 構造不出讀不到的檔）" >&2
   fi

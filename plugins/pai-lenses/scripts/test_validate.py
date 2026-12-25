@@ -757,6 +757,13 @@ class ValidateTest(unittest.TestCase):
                 rc, out = fx.run()
                 self.assertEqual(rc, 1, out); self.assertIn(want, out)
                 self.assertIn("沒有指向它的 entry", out, "反向檢查要照跑")
+        with self.subTest(want="symlink 迴圈"):
+            fx = Fixture(); self.addCleanup(fx.cleanup)
+            (fx.repo / "plugins/loop").symlink_to("loop")
+            fx.drop_entry("pai-lenses"); fx.add_entry("evil", "./plugins/loop")
+            rc, out = fx.run()
+            self.assertEqual(rc, 1, out); self.assertIn("無法解析", out)
+            self.assertIn("沒有指向它的 entry", out, "反向檢查要照跑")
 
     def test_missing_required_manifest_fields_are_errors(self):
         """plugin.json 缺 name、marketplace.json 頂層缺 name／owner：Claude Code 都拒絕，先前全綠還印「版本一致 ✓」。"""
