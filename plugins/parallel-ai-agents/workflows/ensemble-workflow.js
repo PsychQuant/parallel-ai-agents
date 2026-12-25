@@ -125,7 +125,8 @@
  *
  * The text args (file, diffFile, srtFile, contextFile, contextBlock, daFocus, codexInstructions, codexCallPath,
  * codexBundlePath and each value of priors) go into the prompts and commands as they are. One given as an object
- * or an array, or a priors that is not an object, THROWS before any dispatch (#117).
+ * or an array, or a priors that is not an object, THROWS before any dispatch (#117). So does a file, diffFile,
+ * srtFile or contextFile with a line break or another control character in it.
  *
  * Returns: { findings: Finding[], verdict: 'PASS' | 'FINDINGS', stats: {...} }
  * conforming to references/ensemble-findings-schema.json. stats.checkpoint (#103) =
@@ -163,9 +164,9 @@
  * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the SEVEN
  * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
  * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), an invalid
- * codexServiceTier (#122), a text arg given as an object or an array (#117), and a codex leg that is on without
- * a well-formed codexModel and codexEffort (#49), which THROW before any dispatch (arg-contract violations — callers wanting a soft failure must validate before
- * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent agentEffort mean
+ * codexServiceTier (#122), a malformed text arg (#117), and a codex leg that is on without a well-formed
+ * codexModel and codexEffort (#49), which THROW before any dispatch (arg-contract violations — callers
+ * wanting a soft failure must validate before calling). null/''/absent agentModel all mean "default" (opus); null/''/absent agentEffort mean
  * "send no effort"; null/''/absent checkpointDir mean the default location; null/''/absent
  * codexServiceTier mean 'fast'.
  * MIGRATION (#49): a codex leg without codexModel / codexEffort used to run on built-in values. Now it throws.
@@ -1997,7 +1998,7 @@ if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includ
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
   // The engine has seven out-of-band exits, all arg-CONTRACT violations that abort before any
   // dispatch: this one, an invalid agentEffort (#115), a malformed checkpointDir / checkpointRun, a non-boolean
-  // checkpoint, a malformed codexServiceTier (#122), a text arg given as an object or an array (#117) and a codex leg without codexModel / codexEffort (#49) (below). Unknown-profile and
+  // checkpoint, a malformed codexServiceTier (#122), a malformed text arg (#117) and a codex leg without codexModel / codexEffort (#49) (below). Unknown-profile and
   // empty-lens return findings-shaped guards instead.
   throw new Error(
     `invalid agentModel ${JSON.stringify(A.agentModel)} — accepted: ${VALID_DISPATCH_MODELS.join(' | ')} (unset/null/'' = opus)`
@@ -2060,6 +2061,11 @@ for (const [name, v] of [
   ...Object.entries(A.priors || {}).map(([k, v]) => [`priors.${k}`, v]),
 ]) {
   if (typeof v === 'object' && v !== null) throw new Error(`invalid ${name} ${JSON.stringify(v).slice(0, 80)} — must be a string, not ${Array.isArray(v) ? 'an array' : 'an object'}`)
+}
+// The paths stand in the prompts as inline code, and a file name can come from the pull request under review:
+// a line break in one would open a paragraph that reads like the engine's own.
+for (const k of ['file', 'diffFile', 'srtFile', 'contextFile']) {
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(A[k] || '')) throw new Error(`invalid ${k} — the path has a line break or another control character; rename the file or pass a copy`)
 }
 const CK_KEYS = new Set(['checkpointDir', 'checkpoint', 'checkpointRun'])
 const ARGS_DIGEST = fnv1a64Hex(canonicalJSON(Object.fromEntries(Object.entries(A).filter(([k]) => !CK_KEYS.has(k)))))
