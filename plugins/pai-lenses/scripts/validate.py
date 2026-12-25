@@ -1519,8 +1519,7 @@ def check_csvs(root, errs, files):
                         "那會讓 focus 被截斷、後面的欄位整個錯位")
             continue
         for r in rows:      # 先照解析器去頭尾再檢查：key 前面的 BOM 會讓撞名看不出來，那條 lens 卻一個 agent 都不會派
-            for col in ("key", "focus"):
-                r[col] = (r.get(col) or "").strip(_BLANK)
+            r["key"], r["focus"] = ((r.get(c) or "").strip(_BLANK) for c in ("key", "focus"))
         # #33 verify R5：先前這裡對「任一欄是 None」（列比 header 短）一律 error —— 那是
         # **假陽性，而且擋掉的正是本 PR 想鋪的貢獻路徑**。`perf,"a, b, c"` 這種省略尾端
         # 可選欄的寫法：pack README 明文允許（「空白**或省略** = false」）、生產端

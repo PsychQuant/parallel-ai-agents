@@ -529,7 +529,7 @@ MUTATIONS = [
     ("collector_wiring 只認命令形狀，不認佔位符裡的名字",
      'any(ln.lstrip().startswith("python3 ") and "bin/pai-collect-lens-layers" in ln for ln in lines)',
      'any("pai-collect-lens-layers" in ln for ln in lines)'),
-    ("key 頭尾的 BOM 照解析器去掉", 'r[col] = (r.get(col) or "").strip(_BLANK)', 'r[col] = (r.get(col) or "").strip()'),
+    ("key 頭尾的 BOM 照解析器去掉", '((r.get(c) or "").strip(_BLANK) for c in ("key", "focus"))', '((r.get(c) or "").strip() for c in ("key", "focus"))'),
     ("key 不能含看不見的字元", 'if not r["key"].isprintable():', 'if False:'),
     ("TRUTHY 與 pai-parse-lens-csv 同一組值", 'TRUTHY = ("1", "true", "yes")', 'TRUTHY = ("1", "true")'),
     ("entry name 登記在所有 continue 之前",
