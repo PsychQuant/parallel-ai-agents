@@ -10,8 +10,8 @@
     兩道防線（列檔時的 unsafe_rel() 與 Opener 本身）合起來才是「不讀根目錄外的檔」；
   - UTF-8 用 `bytes.decode('utf-8')` strict 驗證**實際送出的 bytes**（拒 surrogate／overlong）；
   - 上限套在**整份 bundle**（header + manifest + 邊界行 + 內容），不只內容；
-  - 每個 git 子程序都有逾時（PAI_CODEX_BUNDLE_GIT_TIMEOUT，預設 30 秒）：`.git/info/exclude` 是 FIFO
-    之類的情況下失敗退出，不會卡住；git 的任何失敗（非零退出、root 或上層有 `.git` 但 git 拒絕讀）也是
+  - 每個 git 子程序都有逾時（PAI_CODEX_BUNDLE_GIT_TIMEOUT，預設 30 秒），到時把它啟動的程式一起殺掉，
+    讀它的輸出也有同一個期限：`.git/info/exclude` 是 FIFO 之類的情況下失敗退出，不會卡住；git 的任何失敗（非零退出、root 或上層有 `.git` 但 git 拒絕讀）也是
     失敗退出，**不退回 find**（#45 verify round 3 #1）；
   - 列舉上限（PAI_CODEX_BUNDLE_SCAN_LIMIT，預設 50000）計算**每一個看過的目錄項目**（檔案與目錄都算），
     單一目錄也是邊讀邊數、到上限就停——指到 $HOME 之類的巨大樹不會走不完。
@@ -25,29 +25,37 @@ python3 已是本 plugin 的 runtime 依賴（pai-collect-lens-layers、pai-pars
 stderr：錯誤訊息，或有**覆蓋缺口**時一行 `PAI-BUNDLE-TRUNCATED: gaps: … ; not-sent-by-policy: … ; …`
 （只含數字，不含檔名）。只有「依政策不送」（二進位、疑似憑證、symlink、特殊檔、build/vendor 目錄…）
 不算缺口、不印這行——它們只在 bundle 的 header 與 manifest 裡（#45 verify round 2 #10）。
+root 本身被 .gitignore 排除、因而當一般目錄送出時，另印一行 `PAI-BUNDLE-IGNORED-ROOT: …`。
 規則的人類版說明在 bin/pai-codex-bundle 開頭；兩處要一起改。
 """
 import collections
 import errno
 import json
 import os
+import re
+import select
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import threading
+import time
 import unicodedata
 
 # ── 規則（改這裡要同步 bin/pai-codex-bundle 的註解與 SKILL.md） ──
 
 # find 模式不進入這些目錄（計數並在 manifest 各列一行）。git 模式下被追蹤的檔**不**因目錄名剪掉，
 # 只排到最後一層（見 tier()）——被 commit 的東西就是 repo 的一部分，悄悄丟掉不對（#45 verify R7）。
-# `.git` 不在這裡：root 自己的 `.git` 記成 git-dir，子目錄裡有 `.git` 則整個子目錄記成巢狀 repo。
+# `.git` 不在這裡：root 自己的 `.git` 記成 vcs-dir，子目錄裡有 `.git` 則整個子目錄記成巢狀 repo。
 PRUNE_DIRS = {
     b'node_modules', b'bower_components', b'__pycache__', b'.venv', b'venv', b'.tox',
     b'.mypy_cache', b'.pytest_cache', b'dist', b'build', b'target', b'out', b'.build', b'.next',
     b'.nuxt', b'coverage', b'.gradle', b'.idea', b'DerivedData', b'Pods',
 }
+
+# 版控自己的目錄：不進入、不能當 root（設定裡的 remote URL 可能帶 token）。bare repo 與分離的 gitdir
+# 沒有固定的名字，由 is_git_dir() 以內容判斷。
+VCS_DIRS = {b'.git', b'.hg', b'.svn', b'.bzr', b'.jj'}
 
 # 疑似憑證的檔名（小寫比對）。這**不是**祕密偵測：內容裡寫死的金鑰照樣會送出。
 # `.env` 開頭的**任何**檔名都算（.env、.env.local、.env-prod、.env_local、.envs、.envrc、.env.example…）
@@ -61,14 +69,18 @@ SECRET_NAMES = {
     b'.credentials.json', b'credentials.toml', b'credentials.tfrc.json',
     b'application_default_credentials.json', b'msal_token_cache.json', b'msal_token_cache.bin',
     b'.vault-token',
+    b'credentials.yml', b'credentials.yaml', b'kubeconfig', b'.my.cnf', b'.mylogin.cnf', b'.s3cfg', b'.boto',
+    b'rclone.conf', b'service-account.json', b'service_account.json',
 }
 SECRET_PREFIXES = (b'.env', b'id_rsa', b'id_dsa', b'id_ecdsa', b'id_ed25519', b'client_secret')
 SECRET_SUFFIXES = (
     b'.env', b'.pem', b'.key', b'.p12', b'.pfx', b'.p8', b'.jks', b'.keystore', b'.ppk', b'.kdbx',
-    b'.tfstate', b'.tfstate.backup', b'.tfvars',
+    b'.tfstate', b'.tfvars', b'.tfvars.json', b'.kubeconfig',
     b'_history',   # shell／REPL 歷史（.zsh_history .bash_history .python_history .psql_history…）常含貼上的 token
 )
-# 這些目錄底下的任何檔都當憑證（~/.ssh、~/.aws/credentials、~/.docker/config.json、~/.kube/config、
+# 編輯器與工具留下的備份字尾：server.key.bak、.netrc~、terraform.tfstate.1700.backup 剝掉之後再比對。
+BACKUP_TAIL = re.compile(br'(?:~|\.(?:bak|old|orig|save|backup|[0-9]+))+$')
+# 這些目錄、以及 `.env` 開頭的目錄（.env.d/、.envs/）底下的任何檔都當憑證（~/.ssh、~/.aws/credentials、~/.docker/config.json、~/.kube/config、
 # ~/.codex/auth.json、~/.azure/msal_token_cache.json、~/.terraform.d/credentials.tfrc.json）。
 # root 自己的路徑段也算：直接把 ~/.aws 當 root 時，裡面每個檔都不送（#45 verify round 2 #2）。
 SECRET_DIRS = {b'.ssh', b'.gnupg', b'.aws', b'.docker', b'.kube', b'.codex', b'.azure', b'.terraform.d'}
@@ -148,7 +160,7 @@ DISP = {
     'unsafe-path': 'excluded: unsafe path in git index (.., ., .git or absolute; not read)',
     'untracked': 'excluded: untracked (not sent)',
     'nested': 'excluded: nested git repository (not descended)',
-    'git-dir': 'excluded: git metadata (not descended)',
+    'vcs-dir': 'excluded: version-control metadata (not descended)',
     'pruned-dir': 'excluded: build/vendor directory (not descended)',
     'unreadable-dir': 'excluded: unreadable directory (not descended)',
 }
@@ -159,7 +171,7 @@ MAX_DISP = max(max(len(v) for v in DISP.values()), len(TRUNC_CAP_DISP % BIG))
 # 每種「沒送出」屬於哪一類（#45 verify round 2 #10）：
 #   gap    = Codex 沒看到、而 reviewer 可能想看的內容 → 印 PAI-BUNDLE-TRUNCATED，報告要有 coverage INFO
 #   policy = 依規則本來就不送（二進位、疑似憑證、symlink、特殊檔、工作樹裡已刪掉的檔、build/vendor 目錄、
-#            git metadata）→ 只在 header 與 manifest，不觸發 coverage INFO
+#            版控的 metadata）→ 只在 header 與 manifest，不觸發 coverage INFO
 CATEGORY = {
     'untracked': ('gap', 'untracked'),
     'utf8': ('gap', 'not_utf8'),
@@ -174,7 +186,7 @@ CATEGORY = {
     'special': ('policy', 'special'),
     'missing': ('policy', 'missing'),
     'pruned-dir': ('policy', 'pruned'),
-    'git-dir': ('policy', 'pruned'),
+    'vcs-dir': ('policy', 'pruned'),
 }
 GAP_KEYS = (('truncated', 'truncated'), ('omitted', 'omitted'), ('over', 'over-file-cap'),
             ('untracked', 'untracked'), ('not_utf8', 'not-utf8'), ('unreadable', 'unreadable'),
@@ -234,14 +246,24 @@ def has_secret_pair(segs):
     return any((a, b) in SECRET_DIR_PAIRS for a, b in zip(segs, segs[1:]))
 
 
+def secret_name(name):
+    """name 是小寫的檔名。"""
+    return name in SECRET_NAMES or name.startswith(SECRET_PREFIXES) or name.endswith(SECRET_SUFFIXES)
+
+
+def secret_dir(seg):
+    """seg 是小寫的目錄名。"""
+    return seg in SECRET_DIRS or seg.startswith(b'.env')
+
+
 def secret_like(rel, root_tails=(b'',)):
     """root_tails：root 路徑最後一段（小寫；原樣與解析 symlink 後各一）——root 是 ~/.config 時，
     `gh/hosts.yml` 也要湊得成 (.config, gh) 這一對。"""
     name = base_of(rel).lower()
-    if name in SECRET_NAMES or name.startswith(SECRET_PREFIXES) or name.endswith(SECRET_SUFFIXES):
+    if secret_name(name) or secret_name(BACKUP_TAIL.sub(b'', name)):
         return True
     dirs = [d.lower() for d in dirs_of(rel)]
-    if any(d in SECRET_DIRS for d in dirs):
+    if any(secret_dir(d) for d in dirs):
         return True
     return any(has_secret_pair([t] + dirs) for t in root_tails)
 
@@ -255,19 +277,40 @@ def root_tails(root):
 
 
 def root_in_secret_dir(root):
-    """root 本身（原樣與解析 symlink 後）的任何一段是 .ssh／.aws／…、或含 .config/gh 這類成對的段
+    """root 本身（原樣與解析 symlink 後）的任何一段是 .ssh／.aws／.env…、或含 .config/gh 這類成對的段
     → 整棵都當憑證。"""
     for p in root_paths(root):
         segs = [seg.lower() for seg in p.split(b'/')]
-        if any(seg in SECRET_DIRS for seg in segs) or has_secret_pair(segs):
+        if any(secret_dir(seg) for seg in segs) or has_secret_pair(segs):
             return True
     return False
+
+
+def dirs_up(path):
+    """path 與它的每一層上層目錄，由近到遠。"""
+    while True:
+        yield path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return
+        path = parent
+
+
+def same_dir(path):
+    """→ (device, inode)，或 None。同一個目錄經 bind mount、或在不分大小寫的檔案系統上換個寫法，路徑字串
+    不同而這一對相同。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
 
 
 def refused_root(root):
     """→ 拒絕的理由，或 None（#45 verify round 3 #4）。
     `/`、$HOME 與它的任何上層：一整個家目錄（shell 歷史、各種 CLI 的 token、瀏覽器設定…）不是審閱對象，
-    denylist 也不可能列全。`.git` 本身或裡面的路徑：config 的 remote URL 可以帶 token。"""
+    denylist 也不可能列全。比對的是目錄本身（same_dir），不是路徑字串。版控的目錄（`.git`、`.hg`…）本身或
+    裡面的路徑：config 的 remote URL 可以帶 token。"""
     homes = set()
     for h in (os.environ.get('HOME', ''), os.path.expanduser('~')):
         if h and os.path.isabs(h):
@@ -277,14 +320,14 @@ def refused_root(root):
         homes.add(os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir))
     except (ImportError, KeyError, OSError):
         pass
-    for p in set((os.path.abspath(root), os.path.realpath(root))):
-        if p == os.sep:
-            return 'root is / (the whole filesystem)'
-        for h in homes:
-            if p == h or h.startswith(p.rstrip(os.sep) + os.sep):
-                return 'root is $HOME or one of its parent directories'
-        if any(seg.lower() == '.git' for seg in p.split(os.sep)):
-            return 'root is a .git directory or inside one (git metadata; config may hold credentials)'
+    here = same_dir(root)
+    if here is not None and here == same_dir(os.sep):
+        return 'root is / (the whole filesystem)'
+    if here is not None and any(here == same_dir(d) for h in homes for d in dirs_up(h)):
+        return 'root is $HOME or one of its parent directories'
+    if any(seg.lower() in VCS_DIRS for p in root_paths(root) for seg in p.split(b'/')):
+        return 'root is a version-control directory (.git, .hg, .svn, .bzr, .jj) or inside one; its config may ' \
+               'hold credentials'
     return None
 
 
@@ -485,18 +528,24 @@ class Opener(object):
 
 # ── 列檔 ──
 
-# 只給測試用的 passthrough（#45 verify round 3 #1）：git 的 GIT_TEST_ASSUME_DIFFERENT_OWNER=1 讓 bats
-# 不必真的換 uid 就能重現「dubious ownership」拒絕。它只會讓 git **拒絕**讀 repo（→ 本程式失敗退出），
-# 不能把 git 導到別處或注入設定；其他 GIT_* 一律丟掉。
-GIT_ENV_PASSTHROUGH = ('GIT_TEST_ASSUME_DIFFERENT_OWNER',)
+# 呼叫端的 GIT_* 只放行這三個，其他一律丟掉：
+#   GIT_CONFIG_GLOBAL／GIT_CONFIG_SYSTEM 指的是**使用者自己的**設定檔在哪裡，不是被審 repo 的；丟掉的話，使用者
+#     的 core.excludesFile 失效，他的 `git status` 看不到的檔會被送出去（#45 verify round 4 #12）。
+#   GIT_TEST_ASSUME_DIFFERENT_OWNER=1 只給測試用（#45 verify round 3 #1）：讓 bats 不必真的換 uid 就能重現
+#     「dubious ownership」拒絕。它只會讓 git **拒絕**讀 repo（→ 本程式失敗退出）。
+GIT_ENV_PASSTHROUGH = ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_TEST_ASSUME_DIFFERENT_OWNER')
 
 
 def git_env():
     # 丟掉呼叫端的 GIT_*（GIT_DIR／GIT_WORK_TREE／GIT_INDEX_FILE／GIT_CONFIG_PARAMETERS…會把 git
     # 導到別的 repo 或注入設定）；不取 optional lock（ls-files 不寫 index）。
+    # GIT_NO_LAZY_FETCH／GIT_ALLOW_PROTOCOL（#45 verify round 4 #1）：被審的 repo 若是 partial clone，git 缺物件時會
+    # 自己跑 `git fetch`，而 fetch 會執行 repo 設定的 uploadpack、sshCommand 之類。第一個讓 git 不去抓；舊版 git
+    # 不認得它，由第二個擋（空清單＝任何 transport 都不准，repo 的 protocol.*.allow 蓋不過環境變數）。
     env = dict((k, v) for k, v in os.environ.items()
                if not k.startswith('GIT_') or k in GIT_ENV_PASSTHROUGH)
-    env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', PAGER='cat', LC_ALL='C')
+    env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_PAGER='cat', PAGER='cat', LC_ALL='C',
+               GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
     return env
 
 
@@ -514,79 +563,113 @@ def git_reason(args, rc, errbytes):
     return msg + (': ' + show(first) if first else '')
 
 
-def git_lines(root, args, limit):
-    """串流讀 NUL 分隔輸出，最多 limit 筆（超過就停、殺掉 git）。→ (items, stopped)
-    GIT_TIMEOUT 秒內沒結束 → 殺掉 git、丟 GitTimeout（例如 .git/info/exclude 是 FIFO，git 會卡在 open）。
-    git 非零退出或無法執行 → 丟 GitFailure（不再回「空」讓呼叫端當成沒有檔案，#45 verify round 3 #1）。"""
-    errf = tempfile.TemporaryFile()
+def kill_group(p):
+    """殺掉 git 與它啟動的程式（git 可能是 shell 包裝，也可能自己又跑了別的 git），然後收掉它。"""
     try:
-        try:
-            p = subprocess.Popen(GIT + ['-C', root] + args, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=errf, env=git_env())
-        except OSError as e:
-            raise GitFailure('cannot run git (%s)' % (e.strerror or e.__class__.__name__))
-        timed_out = []
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
 
-        def on_timeout():
-            timed_out.append(True)
-            try:
-                p.kill()
-            except OSError:
-                pass
-        timer = threading.Timer(GIT_TIMEOUT, on_timeout)
-        timer.daemon = True
-        timer.start()
+
+def git_stream(root, args, feed):
+    """跑一次 git，stdout 一段一段交給 feed(chunk)；feed 回 True 就停、殺掉 git。→ (rc, stderr 的前 4 KiB)；
+    被 feed 停掉時 rc 是 None。GIT_TIMEOUT 秒內沒結束 → 殺掉整個 process group、丟 GitTimeout（例如
+    .git/info/exclude 是 FIFO，git 會卡在 open）。讀取也受同一個期限限制：git 結束或被殺之後，若還有別的程式
+    握著它的 stdout，也不會一直等 EOF（#45 verify round 4 #3）。無法執行 git → OSError。"""
+    with tempfile.TemporaryFile() as errf:
+        p = subprocess.Popen(GIT + ['-C', root] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=errf, env=git_env(), start_new_session=True)
+        deadline = time.monotonic() + GIT_TIMEOUT
         try:
-            items, buf, stopped = [], b'', False
+            fd = p.stdout.fileno()
             while True:
-                chunk = p.stdout.read(65536)
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([fd], [], [], left)[0]:
+                    raise GitTimeout()
+                chunk = os.read(fd, 65536)
                 if not chunk:
                     break
-                buf += chunk
-                parts = buf.split(b'\0')
-                buf = parts.pop()
-                items.extend(parts)
-                if len(items) > limit:
-                    stopped = True
-                    p.kill()
-                    break
-            p.stdout.close()
-            rc = p.wait()
-        finally:
-            timer.cancel()
-        if timed_out:
-            raise GitTimeout()
-        if rc != 0 and not stopped:
+                if feed(chunk):
+                    return None, b''
+            try:
+                rc = p.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise GitTimeout()
             errf.seek(0)
-            raise GitFailure(git_reason(args, rc, errf.read(4096)))
-        return items[:limit], stopped
-    finally:
-        errf.close()
+            return rc, errf.read(4096)
+        finally:
+            if p.returncode is None:       # 逾時、被 feed 停掉、或本程式正要結束（SIGTERM、Ctrl-C）
+                kill_group(p)
+            p.stdout.close()
+
+
+def git_lines(root, args, limit):
+    """NUL 分隔的輸出，最多 limit 筆（超過就停、殺掉 git）。→ (items, stopped)
+    git 非零退出或無法執行 → 丟 GitFailure（不再回「空」讓呼叫端當成沒有檔案，#45 verify round 3 #1）。"""
+    items, rest = [], [b'']
+
+    def feed(chunk):
+        parts = (rest[0] + chunk).split(b'\0')
+        rest[0] = parts.pop()
+        items.extend(parts)
+        return len(items) > limit
+    try:
+        rc, errbytes = git_stream(root, args, feed)
+    except OSError as e:
+        raise GitFailure('cannot run git (%s)' % (e.strerror or e.__class__.__name__))
+    if rc:
+        raise GitFailure(git_reason(args, rc, errbytes))
+    return items[:limit], rc is None
 
 
 def git_run(root, args):
     """短命令（rev-parse／check-ignore）。→ (rc, stdout, stderr)；逾時 → GitTimeout；沒有 git → None。"""
+    chunks = []
     try:
-        r = subprocess.run(GIT + ['-C', root] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, env=git_env(), timeout=GIT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise GitTimeout()
+        rc, errbytes = git_stream(root, args, chunks.append)     # append 回 None：不會中途停
     except OSError:
         return None
-    return r.returncode, r.stdout, r.stderr
+    return rc, b''.join(chunks), errbytes
+
+
+def is_git_dir(bpath):
+    """git 認 gitdir 的同一組條件：HEAD、objects/、refs/。bare repo 與 --separate-git-dir 的目錄沒有固定名字。"""
+    return os.path.lexists(os.path.join(bpath, b'HEAD')) and os.path.isdir(os.path.join(bpath, b'objects')) \
+        and os.path.isdir(os.path.join(bpath, b'refs'))
+
+
+def foreign_dir(broot, rel):
+    """root 底下的目錄 rel 是版控的 metadata → 'vcs-dir'；是另一個 repo → 'nested'；都不是 → None。"""
+    path = os.path.join(broot, rel)
+    if base_of(rel).lower() in VCS_DIRS:
+        return 'vcs-dir'
+    if has_git_marker(path):
+        return 'nested'
+    return 'vcs-dir' if is_git_dir(path) else None
+
+
+def foreign_above(broot, rel, seen):
+    """rel 的上層目錄（不含 root）裡最外面的一個 foreign_dir → (目錄, 種類)，或 None。seen 記住查過的目錄。"""
+    segs = rel.split(b'/')
+    for i in range(1, len(segs)):
+        d = b'/'.join(segs[:i])
+        if d not in seen:
+            seen[d] = foreign_dir(broot, d)
+        if seen[d]:
+            return d, seen[d]
+    return None
 
 
 def git_marker_above(root):
     """root 或它的任何上層有 `.git`（目錄或 gitfile，任何型別）→ 回那個路徑，否則 None。"""
     for p in set(root_paths(root)):
-        cur = p
-        while True:
+        for cur in dirs_up(p):
             if has_git_marker(cur):
                 return cur
-            parent = os.path.dirname(cur)
-            if parent == cur:
-                break
-            cur = parent
     return None
 
 
@@ -602,6 +685,9 @@ def in_git_worktree(root):
                          'says %s)' % show(r[1].strip()[:20]))
     marker = git_marker_above(root)
     if marker is None:
+        # safe.bareRepository=explicit 時 git 對 bare repo 也說「不是 repo」
+        if any(is_git_dir(d) for p in set(root_paths(root)) for d in dirs_up(p)):
+            raise GitFailure('root is a bare repository or a separate git directory, or inside one')
         return False
     if r is None:
         raise GitFailure('%s exists but git cannot be run' % show(os.path.join(marker, b'.git')))
@@ -616,6 +702,12 @@ def root_is_ignored(root):
     if r[0] in (0, 1):
         return r[0] == 0
     raise GitFailure(git_reason(['check-ignore'], r[0], r[2]))
+
+
+def head_has_files(root):
+    """HEAD 的樹在 root 底下有沒有檔。還沒有 commit → False。"""
+    r = git_run(root, ['rev-parse', '-q', '--verify', 'HEAD'])
+    return r is not None and r[0] == 0 and bool(git_lines(root, ['ls-tree', '-z', '--name-only', 'HEAD'], 1)[0])
 
 
 def list_git(root, opener):
@@ -641,6 +733,9 @@ def list_git(root, opener):
             kind, size = opener.lstat(rel)
             entries.append((rel, kind, size))
     mode = 'tracked' if entries else 'untracked'
+    if mode == 'untracked' and head_has_files(root):
+        # index 不見或被清空：未追蹤與被追蹤的檔分不出來，不能當成「還沒 commit」送出去（#45 verify round 4 #14）
+        raise GitFailure('HEAD has files under this root but the index lists none (is .git/index missing?)')
     left = SCAN_LIMIT - len(entries)
     if left > 0 and not stopped:
         o_args = ['ls-files', '-z', '-o', '--exclude-standard', '--', '.']
@@ -653,8 +748,16 @@ def list_git(root, opener):
                 untracked, stopped = git_lines(root, o_args, left)
             except (GitFailure, GitTimeout):
                 untracked, stopped = [], True
+        dirs, listed = {}, set()
         for rel in untracked:
-            if rel.endswith(b'/'):
+            # git 只把「有正常 .git」的子目錄當成別的 repo；bare repo、分離的 gitdir、壞掉的 gitfile、.hg 之類
+            # 要在這裡擋，與 find 模式同一個判斷（#45 verify round 4 #2／#5／#7）
+            above = None if unsafe_rel(rel.rstrip(b'/')) else foreign_above(opener.broot, rel.rstrip(b'/'), dirs)
+            if above:
+                if above[0] not in listed:
+                    listed.add(above[0])
+                    entries.append((above[0], above[1], None))
+            elif rel.endswith(b'/'):
                 entries.append((rel.rstrip(b'/'), 'nested', None))   # 未追蹤的巢狀 repo
             elif rel and unsafe_rel(rel):
                 entries.append((rel, 'unsafe-path', None))
@@ -679,8 +782,12 @@ def has_git_marker(bpath):
         return False
 
 
-def list_find(root):
-    """不跟隨 symlink 的走訪。剪掉的目錄、巢狀 repo、讀不到的目錄都各記一筆（不再悄悄消失）。
+HAVE_SCANDIR_FD = HAVE_DIR_FD and os.scandir in os.supports_fd
+
+
+def list_find(opener):
+    """不跟隨 symlink 的走訪。目錄也經 opener 逐段開啟、從 fd 掃描：列出之後才被換成 symlink 的目錄不會被
+    穿過去（#45 verify round 4 #10）。剪掉的目錄、巢狀 repo、讀不到的目錄都各記一筆（不再悄悄消失）。
     SCAN_LIMIT 計算每一個看過的目錄項目（檔案與目錄都算）；每個目錄邊讀邊數，到上限就停，
     不先把一個超寬的目錄整個讀進記憶體再排序（#45 verify round 2 #4b）。
     逐層（BFS）走訪：一層的所有目錄都讀完，才往下一層——淺層的檔一定先於深處的樹被看到，一個很深的
@@ -688,34 +795,41 @@ def list_find(root):
     是檔案系統給的，上限若停在那個目錄中間，沒讀到的項目就是沒讀到（標 scan-stopped）。"""
     entries, stopped, examined = [], False, 0
     queue = collections.deque([b''])
-    broot = os.fsencode(root)
+    broot = opener.broot
     while queue and not stopped:
         reldir = queue.popleft()
         children = []
         try:
-            with os.scandir(os.path.join(broot, reldir) if reldir else broot) as it:
+            if HAVE_SCANDIR_FD:
+                at = opener.parent(reldir + b'/x' if reldir else b'x')[0]    # 'x' 不會被開，只要它的目錄
+            else:
+                at = os.path.join(broot, reldir) if reldir else broot
+            with os.scandir(at) as it:
                 for e in it:
                     examined += 1
                     if examined > SCAN_LIMIT:
                         stopped = True
                         break
                     children.append(e)
+        except Refused as r:
+            entries.append((reldir, 'symlink-in-path' if r.kind == 'symlink-in-path' else 'unreadable-dir', None))
+            continue
         except OSError:
             entries.append((reldir, 'unreadable-dir', None))
             continue
-        children.sort(key=lambda e: e.name)
-        for e in children:
-            rel = reldir + b'/' + e.name if reldir else e.name
+        children = sorted((os.fsencode(e.name), e) for e in children)    # 從 fd 掃描時 e.name 是 str
+        for name, e in children:
+            rel = reldir + b'/' + name if reldir else name
             try:
                 if e.is_symlink():
                     entries.append((rel, 'symlink', None))
-                elif e.name.lower() == b'.git':
-                    entries.append((rel, 'git-dir', None))    # 只會出現在 root（有 .git 的子目錄不進入）
+                elif name.lower() in VCS_DIRS:
+                    entries.append((rel, 'vcs-dir', None))
                 elif e.is_dir(follow_symlinks=False):
-                    if e.name in PRUNE_DIRS:
-                        entries.append((rel, 'pruned-dir', None))
-                    elif has_git_marker(os.path.join(broot, rel)):
-                        entries.append((rel, 'nested', None))   # 巢狀 repo：不進入（#45 verify round 2 #3）
+                    # 巢狀 repo 不進入（#45 verify round 2 #3）；bare repo 與分離的 gitdir 也不（round 4 #2）
+                    kind = 'pruned-dir' if name in PRUNE_DIRS else foreign_dir(broot, rel)
+                    if kind:
+                        entries.append((rel, kind, None))
                     else:
                         queue.append(rel)
                 elif e.is_file(follow_symlinks=False):
@@ -822,6 +936,11 @@ def valid_prefix(data, truncated):
 
 
 def main(argv):
+    # git 在自己的 process group 裡跑，收不到送給本程式這一組的訊號：把 SIGTERM／SIGHUP 變成一般的結束，
+    # git_stream 的 finally 才殺得到它
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) == signal.SIG_DFL:
+            signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
     opts, root = {}, None
     i = 0
     while i < len(argv):
@@ -902,7 +1021,7 @@ def build(root, opener, max_bytes, mfb, max_files, out, profile='code'):
         source = 'find (not a git work tree; subdirectories containing .git are nested repos and not entered; ' \
                  'breadth-first, so the scan limit stops in the deepest levels)'
     if mode in ('find', 'ignored'):
-        entries, stopped = list_find(root)
+        entries, stopped = list_find(opener)
 
     # 靜態分類
     all_secret = root_in_secret_dir(root)
@@ -1039,7 +1158,10 @@ def build(root, opener, max_bytes, mfb, max_files, out, profile='code'):
             err('列舉上限（PAI_CODEX_BUNDLE_SCAN_LIMIT=%d 個目錄項目）在找到任何可送的檔之前就用完了；'
                 '請改指更小的子目錄（gaps: %s; not-sent-by-policy: %s）' % (SCAN_LIMIT, kv(c, GAP_KEYS), kv(c, POLICY_KEYS)))
             return 1
-        err('目錄內沒有可送出的檔案（gaps: %s; not-sent-by-policy: %s）' % (kv(c, GAP_KEYS), kv(c, POLICY_KEYS)))
+        err('目錄內沒有可送出的檔案（gaps: %s; not-sent-by-policy: %s）%s' % (
+            kv(c, GAP_KEYS), kv(c, POLICY_KEYS),
+            '：root 在憑證目錄（.ssh、.aws、.codex、.env…、.config/gh 之類）裡，底下的檔一律不送；'
+            '請改用放在別處的 checkout' if all_secret else ''))
         return 1
 
     parts = [header_lines(c, root_show, source, token, gaps, policy, notes,
@@ -1080,6 +1202,9 @@ def build(root, opener, max_bytes, mfb, max_files, out, profile='code'):
                          'cap=%dB per-file=%dB max-files=%d\n' % (kv(c, GAP_KEYS), kv(c, POLICY_KEYS),
                                                                   c['included'], c['unlisted'], max_bytes,
                                                                   mfb, max_files))
+    if mode == 'ignored':   # header 裡也有，但 bundle 用完就刪，呼叫端只看得到 stderr（#45 verify round 4 #4）
+        sys.stderr.write('PAI-BUNDLE-IGNORED-ROOT: this directory is gitignored, so files that git ignores were sent '
+                         '(included=%d)\n' % c['included'])
     return 0
 
 

@@ -247,7 +247,9 @@ test('退路：filter 跑不起來時，第 1 小步的每一種固定結果都�
     const fallback = lines.find((l) => l.startsWith('   4. **這條命令非零退出或跑不起來**'))
     assert.ok(compose && fallback, `${skill}：找不到第 1 或第 4 小步`)
     for (const text of FIXED) {
-      assert.ok(compose.includes(text), `${skill}：第 1 小步沒有 ${text}`)
+      // the poll-cap text goes on with what `--abort` printed in step 1; the fallback writes the fixed part alone
+      const start = text.includes('poll cap') ? text.slice(0, -1) + '; --abort printed: ' : text
+      assert.ok(compose.includes(start), `${skill}：第 1 小步沒有 ${start}`)
       assert.ok(fallback.includes(text), `${skill}：退路沒有 ${text}，這種結果沒有可寫的字`)
     }
     assert.ok(fallback.includes('`FAILED`'), `${skill}：退路沒有 FAILED`)
