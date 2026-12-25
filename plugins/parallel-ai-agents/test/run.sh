@@ -2,7 +2,12 @@
 # 本地一鍵跑 lint + 測試。
 # 前置：brew install bats-core shellcheck
 set -euo pipefail
+# 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
+unset CDPATH
 cd "$(dirname "$0")/.."
+# 從 git hook 或 linked worktree 的 `rebase --exec` 跑時，環境裡有 GIT_DIR、GIT_INDEX_FILE 等變數，
+# 底下的檢查會照它們去看（甚至寫）呼叫者的 repo。先全部拿掉（#121）。
+for v in $(git rev-parse --local-env-vars); do unset "$v"; done
 
 echo "── shellcheck (enumerated shell scripts — #30) ──"
 # 受檢清單由 test/shellcheck-all.sh 列舉（git ls-files + shebang／副檔名），與 CI 的 shellcheck step 同一支；
@@ -88,7 +93,8 @@ rm -f "$TAP"
 fi
 
 echo "── node tests ──"
-for t in test/*.test.mjs; do echo "  $t"; node "$t"; done
+for t in test/*.test.mjs; do echo "  $t"; node "$t" || failed="${failed:-} $t"; done   # 一支失敗也把其餘跑完
+[ -z "${failed:-}" ] || { echo "node 測試失敗：$failed"; exit 1; }
 
 # #33 verify R11：pack（plugins/pai-lenses）的 python 測試先前沒有任何本機入口，只有 CI 的
 # manifests-and-lens-pack job 會跑；test/README.md 卻寫「CI 跑同一組」。這裡對齊那個 job

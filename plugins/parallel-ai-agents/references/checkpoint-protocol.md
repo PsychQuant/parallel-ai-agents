@@ -39,7 +39,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 `seatDigest` 是這個席次自己的輸入：它在 checkpoint 關閉時會收到的 prompt，加上 dispatch model，算出的雜湊。lens 與 devil's-advocate 在給了 `agentEffort` 時再加上 effort（#115），改 effort 和改 model 一樣讓它們換 key；沒給時與 #115 之前相同。codex 席次不加 effort。所以：
 
-- 改了某個參數，只有它實際影響到的席次換 key，其他席次的 prompt 與部分結果不受影響。journal 快取則只保留到派發順序中第一個沒有快取的呼叫（改過的，或上一次被打斷或出錯的）之前（見下方「journal 快取怎麼對應」）。
+- 改了某個參數，只有它實際影響到的席次換 key，其他席次的 prompt 與部分結果不受影響。journal 快取則只保留到派發順序中第一個改變的呼叫之前（見下方「journal 快取怎麼對應」）。
 - devil's-advocate 的 prompt 含各 reviewer 的結果摘要，所以 reviewer 結論不同的新一輪，不會沿用上一輪 DA 針對舊結論做的反駁。
 - engine 升級改了內建 lens 或 DA 的指示文字，key 也跟著變。
 
@@ -68,29 +68,54 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 `RESUME` 的輸出先印最新的 `codex-run`，再印 finding，最後印其餘紀錄。總量以 20,000 字元為上限（Bash 工具的輸出在 30,000 字元附近會被截斷），單筆超過 8,000 字元的不印，但不擋住後面的紀錄；字元數量的是印出來的樣子，中文一個字算一個。有沒印出來的就印 `PAI_CHECKPOINT TRUNCATED`，prompt 要席次自己從 `PAI_CHECKPOINT FILE` 那一行指出的檔案讀其餘紀錄，並把檔案裡的 `\uXXXX` 解碼之後再回傳。
 
-**為什麼看到 `done` 就從頭做**：會看到 `done` 的情形有四種。(1) 同一組輸入的新的一輪：新的一輪不沿用上一輪的結論，舊檔留存為 `.prev-N`。(2) 接回時排在第一個沒有快取的呼叫之後、已經做完的席次（見下一段）：它被重新派發，看到自己的 `done`，就從頭做。(3) 寫完 `done`、結果還沒進 journal 就中斷的席次（見已知限制）。(4) 同一個 run 裡的重派（#124）：第一次呼叫寫完 `done` 才失敗，第二次呼叫看到它。讀檔器分不出這四種，只能一律當成新的一輪，否則 (1) 會沿用上一輪的結論；(2)、(3)、(4) 是代價，那一輪的工作白做。
+**為什麼看到 `done` 就從頭做**：會看到 `done` 的情形有四種。(1) 同一組輸入的新的一輪：新的一輪不沿用上一輪的結論，舊檔留存為 `.prev-N`。(2) 改過 args 再接回時，派發順序在第一個改變的呼叫之後、上一次已經做完的席次（見下一段）：它被重新派發，看到自己的 `done`，就從頭做。(3) 寫完 `done`、結果還沒進 journal 就中斷的席次（見已知限制）。(4) 同一個 run 裡的重派（#124）：第一次呼叫寫完 `done` 才失敗，第二次呼叫看到它。讀檔器分不出這四種，只能一律當成新的一輪，否則 (1) 會沿用上一輪的結論；(2)、(3)、(4) 是代價，那一輪的工作白做。
 
-**journal 快取怎麼對應**：journal 是前綴快取。Workflow primitive 的文件寫明，派發順序中最長一段沒有改變的 `agent()` 呼叫直接回傳快取的結果；第一個改變的或新的呼叫，以及它之後的所有呼叫，都實際再跑。上一次被打斷或出錯、沒有結果的呼叫，在接回時就是那個「第一個」：排在它之後的呼叫全部再跑，args 沒變、prompt 沒變、上一次已經有結果的也一樣。再跑的席次若上一次已經做完，看到自己的 `done` 就從頭做；沒做完的席次從檔案接回。
+**journal 快取怎麼對應**：接回時哪些 `agent()` 呼叫直接回傳上一次的結果、哪些再跑，要看上一次為什麼沒跑完，或這次改了什麼。Claude Code 2.1.358，2026-12-25 實測：
 
-實測三次。2026-10-20 以兩個探針 workflow 改過 args 再接回：第一個 prompt 改變的呼叫之後，所有呼叫都再跑。2026-10-21 一次驗證 run 的四個 lens 席次出錯後接回：排在它們之後、已經做完的 codex 重新派發，第二次的結果少了第一次報的一則 HIGH。2026-11-02 讀另一次驗證 run 的 journal：第一次執行時四個 lens 席次都以失敗結束（排在最前面的那一個已經寫了 `done`），codex 與 `checkpoint-init` 有結果；接回時 codex 與 init 以相同的快取鍵重新派發，codex 開了一個新的 codex-call（另一個 run id），三個沒做完的 lens 從檔案接回（列在 `stats.checkpoint.resumedSeats`），排在最前面的那個 lens 看到 `done` 從頭做。
+| 情形 | 由 journal 回答 | 再跑 |
+|---|---|---|
+| 整個 run 停掉時，有呼叫還在跑 | 已經有結果的呼叫；同一批平行派出、派發順序在它後面的也算 | 還在跑的，以及還沒開始的 |
+| 一個呼叫沒有結果（出錯、被略過或被停掉），run 照常跑完 | 同一批平行派出、已經有結果的呼叫，不論派發順序在它之前或之後 | 它自己，以及它**結束之後才發出**的所有呼叫 |
+| args 或 script 改了，某個呼叫因此不同 | 派發順序在它之前的呼叫 | 它自己，以及派發順序在它**之後**的所有呼叫；同一批、prompt 沒變、已經有結果的也再跑 |
 
-派發順序是各 lens、codex、`checkpoint-init`、devil's-advocate。（#137 之後 devil's-advocate 後面還有一個 `scratch-cleanup`，排在最後，不影響前面各呼叫的快取；見 `scratch-directory.md`。）init 的 prompt 帶著整份 args，所以排在 barrier 的最後；也因此任何 args 的改動都會讓 devil's-advocate 在接回時重跑。codex 排在 lens 之後，只改 codex 的參數時，lens 的快取照樣有效。這兩個安排只在「其餘呼叫上一次都有結果」時有用：任何一個 lens 上一次沒有結果，排在它之後的 codex 與 init 都會再跑。`checkpoint: false` 時沒有 init，派發順序維持 #103 之前的 codex 在前。派發順序只影響誰先開始：回傳結果一律排回 codex 在前，`stats.reviewers` 的順序與並列重複的 finding 的歸屬，與存檔開關無關。
+套到這個 engine：
+
+- session 中斷：做完的席次由 journal 回答，沒做完的席次從檔案接回。
+- 一個 lens 沒有結果，但 run 跑完了：那個 lens、devil's-advocate 與 `scratch-cleanup` 再跑，其他 lens、codex 與 init 仍由 journal 回答。
+- 改了 args：從第一個改變的呼叫起全部再跑。再跑的席次若上一次已經做完，看到自己的 `done` 就從頭做；沒做完的從檔案接回。
+
+量法：小的 workflow，`parallel([A, B, C])` 之後再呼叫 D，各用 `model: haiku`、`effort: low`，三種情形各量一次。第一種在 B 還在跑時停掉 run，第二種只停掉 B 那個 agent，這兩種接回時 C 都由 journal 回答；第三種改了 B 的 prompt，接回時 C 再跑，只有 A 由 journal 回答。沒有量到的：被用量上限拒絕的呼叫（Workflow 的說明寫它通常會再跑，但不讓後面的快取失效）、超過並行上限而排隊的呼叫、另一個 session 裡的接回（Workflow 的說明寫 `resumeFromRunId` 只限同一個 session）。
+
+較早的版本不同（當時沒有記下版本號）：沒有結果的呼叫也依派發順序算，它之後的呼叫全部再跑，同一批已經做完的也一樣。當時實測三次。2026-10-20 以兩個探針 workflow 改過 args 再接回：第一個 prompt 改變的呼叫之後，所有呼叫都再跑，與現在相同。2026-10-21 一次驗證 run 的四個 lens 席次出錯後接回：排在它們之後、已經做完的 codex 重新派發，第二次的結果少了第一次報的一則 HIGH。2026-11-02 讀另一次驗證 run 的 journal：第一次執行時四個 lens 席次都以失敗結束（排在最前面的那一個已經寫了 `done`），codex 與 `checkpoint-init` 有結果；接回時 codex 與 init 以相同的快取鍵重新派發，codex 開了一個新的 codex-call（另一個 run id），三個沒做完的 lens 從檔案接回（列在 `stats.checkpoint.resumedSeats`），排在最前面的那個 lens 看到 `done` 從頭做。
+
+派發順序是各 lens、codex、`checkpoint-init`、devil's-advocate，最後是 `scratch-cleanup`（#137，見 `scratch-directory.md`）。lens、codex、init 三者排成這個順序，只對「改過 args 再接回」有用：
+
+- init 的 prompt 帶著整份 args，任何 args 的改動都會改變它，所以排在 barrier 的最後，不連累 lens 與 codex。devil's-advocate 在它之後，所以任何 args 的改動都會讓 devil's-advocate 在接回時重跑。
+- codex 排在 lens 之後，所以只改 codex 的參數時，lens 的快取照樣有效。
+
+`checkpoint: false` 時沒有 init，派發順序維持 #103 之前的 codex 在前。派發順序只影響誰先開始：回傳結果一律排回 codex 在前，`stats.reviewers` 的順序與並列重複的 finding 的歸屬，與存檔開關無關。
 
 **由 journal 回答的席次不會重新檢查 artifact**：有快取的呼叫不跑讀檔器。中斷之後改了 artifact、再以存下的 args 接回時，這些席次保留舊版本的結論，再跑的席次看到 `artifact-changed` 改審新版本，合併的報告混了兩個版本，沒有任何訊號。engine 讀不到檔案，自己發現不了，所以由呼叫端處理：接回之前從目前的 artifact 重算指紋，和存下的 args 比對，不同就不接回（見呼叫端契約與「artifact 指紋」）。
 
-**codex 席次**：讀檔器只印最新的一筆合法 `codex-run`。codex 席次沒做完（檔案裡沒有 `done`）時，接回先 `--poll` 那個 run id（用第 2 步的輪詢命令，算第 1 次），worker 還在跑或已經完成就不再開一個新的；`FAILED`／`TIMEOUT`／`PAI_CODEX_NO_ANSWER`（`--poll` 沒有印任何一行，例如 `unknown run id`）才重新 `--detach`；`PAI_CODEX_NO_ANSWER` 時舊的 worker 可能還在跑，先對那個 run id 跑一次 `--abort`。`PAI_CODEX_OUTPUT_MISMATCH`（答案不是 `RUNNING`、`TIMEOUT`、`FAILED`，也不是指向那個 run 自己輸出的 `DONE`，#76）不重新 detach，這一輪回報成未完成。終態已經回報過的 run，poll 不會再報一次，這時會重新 detach（多花一次額度，結果仍然正確）。已經做完的 codex 席次若排在第一個沒有快取的呼叫之後而再跑，看到 `done` 就從頭做：開一個新的 codex-call，額度再付一次，結果也可能不同（見已知限制）。
+**codex 席次**：讀檔器只印最新的一筆合法 `codex-run`。codex 席次沒做完（檔案裡沒有 `done`）時，接回先 `--poll` 那個 run id（用第 2 步的輪詢命令，算第 1 次），worker 還在跑或已經完成就不再開一個新的；`FAILED`／`TIMEOUT`／`PAI_CODEX_NO_ANSWER`（`--poll` 沒有印任何一行，例如 `unknown run id`）才重新 `--detach`；`PAI_CODEX_NO_ANSWER` 時先核對填進去的 run id，抄錯就換成正確的再問一次；沒抄錯時舊的 worker 可能還在跑，先對那個 run id 跑一次 `--abort`。`PAI_CODEX_OUTPUT_MISMATCH`（答案不是 `RUNNING`、`TIMEOUT`、`FAILED`，也不是指向那個 run 自己輸出的 `DONE`，#76）不重新 detach，這一輪回報成未完成。終態已經回報過的 run，poll 不會再報一次，這時會重新 detach（多花一次額度，結果仍然正確）。已經做完的 codex 席次若再跑（改過 args，而第一個改變的呼叫是它或排在它之前的 lens），就從頭做：開一個新的 codex-call，額度再付一次，結果也可能不同（見已知限制）。
 
 ## 呼叫端契約
 
 - 部分結果**可以讀、可以在 terminal 顯示**，例如 workflow 中途失敗時讓使用者看到已經做了什麼。
 - 部分結果**不是報告**：不得當成 verify 結果貼出去，也不得據此推進任何狀態。
-- 要接回中斷的 run：`Workflow({name: "parallel-ai-agents:pai-ensemble", resumeFromRunId, args})`（#154）。不要改傳 `scriptPath`：plugin 目錄裡的路徑預設會被拒絕，啟動時回傳的 `Script file` 副本則是席次寫得到的檔，被 artifact 誘導的席次可以改寫它。接回之後一樣要核對載入的 script，核對與接回被拒的處置見 `engine-dispatch.md`。只給 `resumeFromRunId` 不夠，Workflow 仍要 args；`args.json` 是讓呼叫端有一份可以讀回的副本，沒有讓接回省掉 args（issue #103 的 Expected 3 只做到這一步）。args 從呼叫端自己的紀錄取，或從 checkpoint 目錄的 `args.json` 取。目錄最可靠的出處是 run 開頭的 log 行 `pai-ensemble: checkpoint → <目錄>`：`args.json` 由 init 寫，init 排在最後，run 在它之前中斷時還沒有這個檔。`args.json` 與席次寫的檔在同一個目錄，被 artifact 誘導的席次可以改寫它；重用前核對 `codexCallPath`、`diffFile`、`file`，或用呼叫端自己的副本。檔名裡的雜湊不防竄改。預設位置用 `find ~/.cache/pai-ensemble -name args.json -exec ls -t {} +` 依時間列出（涵蓋 `run-*/` 子目錄），由 args 裡的 `diffFile` 等欄位辨認是哪一輪；給了 `checkpointDir` 的就看那個目錄（與它底下的 `run-*/`）。
+- 要接回中斷的 run：`Workflow({name: "parallel-ai-agents:pai-ensemble", resumeFromRunId, args})`（#154）。不要改傳 `scriptPath`：plugin 目錄裡的路徑預設會被拒絕，啟動時回傳的 `Script file` 副本則是席次寫得到的檔，被 artifact 誘導的席次可以改寫它。接回之後一樣要核對載入的 script，核對與接回被拒的處置見 `engine-dispatch.md`。只給 `resumeFromRunId` 不夠，Workflow 仍要 args；`args.json` 是讓呼叫端有一份可以讀回的副本，沒有讓接回省掉 args（issue #103 的 Expected 3 只做到這一步）。args 從呼叫端自己的紀錄取，或從 checkpoint 目錄的 `args.json` 取。目錄最可靠的出處是 run 開頭的 log 行 `pai-ensemble: checkpoint → <目錄>`：`args.json` 由 init 寫，init 排在最後，run 在它之前中斷時還沒有這個檔。`args.json` 與席次寫的檔在同一個目錄，被 artifact 誘導的席次可以改寫它，所以**以呼叫端自己的紀錄為準**。沒有紀錄時，**整份都要看過**才能用，不只看路徑（#159）：
+  - 會被執行或讀取的檔：`codexCallPath`、`codexBundlePath`、`file`、`diffFile`、`srtFile`、`contextFile`，以及存檔的位置 `checkpointDir`、`checkpointRun`。
+  - 給席次的指示與背景：`contextBlock`（第一行是 artifact 指紋）、`customLenses`、`priors`、`daFocus`、`codexInstructions`。
+  - 派哪些席次：`profile`、`includeLenses`、`disableLenses`、`replicas`、`maxAgents`、`codexEnabled`。
+  - 用什麼跑：`agentModel`、`agentEffort`、`codexModel`、`codexEffort`、`codexServiceTier`、`codexMaxTime`、`checkpoint`。
+
+  任何一欄說不出來源，或與這次要審的不符，就不接回，重新組 args 開新的 run。檔名裡的雜湊不防竄改。預設位置用 `find ~/.cache/pai-ensemble -name args.json -exec ls -t {} +` 依時間列出（涵蓋 `run-*/` 子目錄），由 args 裡的 `diffFile` 等欄位辨認是哪一輪；給了 `checkpointDir` 的就看那個目錄（與它底下的 `run-*/`）。
 - 同一組輸入要跑成彼此獨立的多輪時，各輪給不同的 `checkpointRun`（或不同的 `checkpointDir`）。
 - **接回之前重算 artifact 指紋**（理由見上方「由 journal 回答的席次不會重新檢查 artifact」，做法見「artifact 指紋」）。本 plugin 的五個審閱 skill（academic、code、compose、lecture、minutes）存檔開啟時都寫這一行並照做。`ensemble-eval` 不寫：被審的 fixture 是 plugin 裡固定的檔，每次 run 又給自己的 `checkpointDir`，中斷到接回之間 artifact 不會變。
 - 出現過 `RESUME` 的 run，結論有一部分建立在前一次中斷的紀錄上，不等於全新一輪的結論。哪些席次接回了，列在 `stats.checkpoint.resumedSeats`：接回時讀到至少一筆紀錄的席次（只有檔頭的檔印 `FRESH`，不算）。回 `DISABLED` 的席次列在 `stats.checkpoint.disabledSeats`，它們這一輪沒有存檔，中斷了也接不回。兩份清單都來自席次在回傳裡自報的 `checkpointState`，沒報的不計；`stats` 只有 run 跑完才有，中斷的 run 沒有這個訊號。本 plugin 的五個審閱 skill 在報告裡寫出這兩份清單非空的情形、`argsSaved` 為 false 的情形，以及 `stats.retriedSeats`（#124）非空的情形。要全新一輪，就換 `checkpointRun` 或 `checkpointDir`。
 - `checkpoint` 只收 `true`／`false`；`"false"`、`0`、`null` 這類值在派發前 throw，不會被當成開啟。
 - 開啟 checkpoint 時，run 會多派一個 `checkpoint-init` 席次，不算在 `maxAgents` 與 `stats.agents` 裡，以 `stats.checkpoint.initDispatched` 表示。
-- lens 或 devil's-advocate 的呼叫失敗（reject，或回 `null`）時，engine 以同一個 prompt 與設定重派一次（#124，列在 `stats.retriedSeats`）。`null` 有兩種來源，script 分不出來：API 錯誤在 runtime 自己重試之後仍失敗，或使用者略過那一席；所以使用者略過的席次也會再被派一次，再略過一次才算數。第二次呼叫的鍵與第一次相同，讀到第一次寫下的紀錄就從那裡接著做，所以可能自報 `RESUME`、列在 `stats.checkpoint.resumedSeats`；這些紀錄來自同一個 run 的第一次呼叫，不是前一次中斷的 run。第一次呼叫若已經寫下 `done` 才失敗，第二次看到它就從頭做，舊檔留存為 `.prev-N`。journal 裡第一次的呼叫仍是失敗的：這個 run 之後若中斷再接回，它是派發順序中第一個沒有快取的呼叫，排在它之後的呼叫全部再跑，與 #124 之前相同（依上方的 journal 規則推論，沒有實測）。
+- lens 或 devil's-advocate 的呼叫失敗（reject，或回 `null`）時，engine 以同一個 prompt 與設定重派一次（#124，列在 `stats.retriedSeats`）。`null` 有兩種來源，script 分不出來：API 錯誤在 runtime 自己重試之後仍失敗，或使用者略過那一席；所以使用者略過的席次也會再被派一次，再略過一次才算數。第二次呼叫的鍵與第一次相同，讀到第一次寫下的紀錄就從那裡接著做，所以可能自報 `RESUME`、列在 `stats.checkpoint.resumedSeats`；這些紀錄來自同一個 run 的第一次呼叫，不是前一次中斷的 run。第一次呼叫若已經寫下 `done` 才失敗，第二次看到它就從頭做，舊檔留存為 `.prev-N`。journal 裡第一次的呼叫仍是失敗的：這個 run 之後若再接回，這個席次再跑（重派那一次已經寫下 `done`，所以從頭做），在它失敗之後才發出的呼叫也再跑，也就是 devil's-advocate 與 `scratch-cleanup`；同一批其他已經做完的席次仍由 journal 回答（依上方的 journal 規則推論，沒有實測）。
 - 不論 checkpoint 開或關，run 結尾都多派一個 `scratch-cleanup` 席次清暫存目錄（#137），同樣不算在 `maxAgents` 與 `stats.agents` 裡，以 `stats.scratch.cleanupDispatched` 表示。
 
 ## artifact 指紋（呼叫端寫在 `contextBlock` 第一行）
@@ -99,7 +124,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 artifact sha256: <hash> inputs: <給工具的參數>
 ```
 
-`<hash>` 是 `bin/pai-artifact-fingerprint` 的輸出（雜湊什麼寫在它的檔頭），`inputs:` 寫下給它的參數，含 `--exclude`（checkpoint 目錄放在被審目錄裡時要排除它）。code-review 的 diff 模式寫建出 diff 的 `pai-build-diff` 參數。`checkpoint: false` 時沒有這一行，也不跑工具。在 git work tree 裡，空目錄不在範圍內；被 git 忽略的檔與 submodule、巢狀 repo 的內容也不在，審的內容住在那裡時，把它們另外列成輸入。
+`<hash>` 是 `bin/pai-artifact-fingerprint` 的輸出（雜湊什麼寫在它的檔頭），`inputs:` 寫下給它的參數，含 `--exclude`（checkpoint 目錄放在被審目錄裡時要排除它）。code-review 的 diff 模式寫建出 diff 的 `pai-build-diff` 參數。給 engine 的 `contextFile` 也是輸入，一定要列進去：`args.json` 只存它的路徑，不算進指紋的話，檔案改過也照樣接回（#117）；diff 模式的 `inputs:` 放不下它，重算時從 args 的 `contextFile` 取。`checkpoint: false` 時沒有這一行，也不跑工具。在 git work tree 裡，空目錄不在範圍內；被 git 忽略的檔與 submodule、巢狀 repo 的內容也不在，審的內容住在那裡時，把它們另外列成輸入。
 
 **`inputs:` 怎麼寫、怎麼拆**：`inputs: ` 之後到行尾是一串參數，寫的時候照 Python 的 `shlex.join`（每個參數依 `shlex.quote` 加引號，只含安全字元的不加），拆的時候照 `shlex.split`（POSIX 模式）：只處理引號與反斜線，不展開變數、`~` 與萬用字元，也不做命令替換。code-review 的 diff 模式第一個詞是 `pai-build-diff`，指 plugin 的 `bin/pai-build-diff`，其餘是給它的參數。含換行的路徑寫不進一行，這種輸入不寫這一行，改用 `checkpoint: false`。拆錯的後果只是比對不同、不接回，屬安全側。重算時用 Write 工具把自己紀錄裡 `inputs: ` 之後的文字原樣寫進一個新的暫存檔，再把那個檔的路徑填進下面命令的 `<inputs 檔>`；命令從檔案拆出參數、不經 shell，照傳工具的結束碼。**這段文字不要貼進命令**：它本身含引號，再包一層引號就會斷開，檔名裡的反引號或 `$(…)` 會被 shell 執行（#110）：
 
@@ -108,7 +133,17 @@ python3 -I -c 'import shlex, subprocess, sys; sys.exit(subprocess.call([sys.argv
   "${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" '<inputs 檔>'
 ```
 
-code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔跑工具。
+code-review 的 diff 模式改用這一段：以同樣的方式拆出參數、執行 `bin/pai-build-diff`，把 diff 建到新的暫存檔，再對那個檔跑工具。args 有 `contextFile` 時，先在同一個命令的開頭設 `CONTEXT_FILE`（路徑照 `shlex.quote` 加引號）：
+
+```bash
+D="$(mktemp -t pai-codereview-diff.XXXXXX)" || exit 1
+python3 -I -c 'import shlex, subprocess, sys; sys.exit(subprocess.call(["bash", sys.argv[1]] + shlex.split(open(sys.argv[2], encoding="utf-8").read())[1:]))' \
+  "${CLAUDE_PLUGIN_ROOT}/bin/pai-build-diff" '<inputs 檔>' >"$D"; rc=$?
+[ "$rc" -ne 0 ] || "${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$D" ${CONTEXT_FILE:+"$CONTEXT_FILE"} || rc=1
+rm -f "$D"; (exit "$rc")
+```
+
+結束碼 0：印出的 hash 拿去比對。3：現在沒有變更，算不同。其他：工具失敗，照下面「接回時工具失敗」。
 
 **開始審閱時工具失敗**（stdout 是空的、exit 非零），依結束碼分兩種：
 
@@ -117,7 +152,7 @@ code-review 的 diff 模式照它的 SKILL.md：以拆出的參數執行 `bin/pa
 
 接回之前，以 `inputs:` 的參數重算，和存下的 args（自己的紀錄或 `args.json`）裡這一行比對：相同才接回；不同就不接回，用重算的那一行組 args，開新的 run（另給新的 `checkpointRun` 或 `checkpointDir`）。hash 不得從 `args.json` 抄：抄來的永遠相同。`args.json` 席次寫得到，比對不會認證它的 `inputs:` 與其他欄位，從它讀回時先核對（見呼叫端契約）；`inputs:` 是資料，拆成參數傳給工具、不經 shell 執行，自己有紀錄就取自己的。
 
-**接回時工具失敗**（指紋工具任何非零 exit，含它的 exit 3；code-review diff 模式裡 `pai-build-diff` 的 exit 3 表示現在沒有變更，照它的 SKILL.md 算不同，不是這裡的失敗）：比對做不了，不接回。也不要自己改用 `checkpoint: false` 重跑：args 因此與存下的不同，Workflow 開的是新的 run，舊 run 的部分結果接不回，使用者卻以為接回了。告訴使用者這個中斷的 run 無法安全接回，附上 stderr 說的原因（提到路徑時照紀錄裡的原樣寫，不照抄跳脫過的 stderr），由使用者決定：修好原因（補回或更正路徑、裝 python3、修權限）之後再接回，或放棄舊 run、開新的 run（另給新的 `checkpointRun`，或 `checkpoint: false`）。
+**接回時工具失敗**（指紋工具任何非零 exit，含它的 exit 3；code-review diff 模式裡 `pai-build-diff` 以 0 與 3 以外的碼結束也算，例如 ref 已經不在、目錄不是 repo、`gh` 沒登入：它留下的是空檔，拿空檔算出的指紋必定不同，會讓呼叫端誤開新的 run；`pai-build-diff` 的 exit 3 表示現在沒有變更，算不同，不是這裡的失敗）：比對做不了，不接回。也不要自己改用 `checkpoint: false` 重跑：args 因此與存下的不同，Workflow 開的是新的 run，舊 run 的部分結果接不回，使用者卻以為接回了。告訴使用者這個中斷的 run 無法安全接回，附上 stderr 說的原因（提到路徑時照紀錄裡的原樣寫，不照抄跳脫過的 stderr），由使用者決定：修好原因（補回或更正路徑、裝 python3、修權限）之後再接回，或放棄舊 run、開新的 run（另給新的 `checkpointRun`，或 `checkpoint: false`）。
 
 engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿存下的 args 接回的呼叫端，會沿用舊版本的結論。
 
@@ -128,11 +163,11 @@ engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿�
 - **args 很大時 init 的成本也大（使用者 2026-11-02 接受）**：init 席次要逐字抄出 base64 的 args，它的 prompt 約是 args 位元組數的 1.35 倍再加 4.1 KB。contextBlock 為 4 KB 時約 9.7 千字元，30 KB 約 4.5 萬，100 KB 約 13.9 萬（2026-10-20 實測）。
 - **每個席次的 prompt 變長**，大多是內嵌的讀檔器與紀錄命令（2026-11-02 實測，沒有 contextBlock：reviewer 879 → 13,621 字元，devil's-advocate 943 → 13,669，codex 3,643 → 13,988）。席次每記一筆就要輸出一次紀錄命令（1,680 字元，另加紀錄本身）。init 抄錯只會出 INFO，但輸出 token 已經付了。
 - **寫下 `done` 到結果進 journal 之間有一段空窗**：席次寫完 `done` 之後才回傳結果。session 若剛好在這中間中斷，接回時這個席次沒有快取可用，會重新派發；它看到自己的 `done`，就從頭做。結果仍然正確，但那一輪的工作白做。這段空窗是席次寫下 `done` 之後產生最終回傳（全部 finding）的時間，長度沒有量過，在高 effort 下可能是數十秒。2026-10-22 實際發生過一次：一個 lens 席次寫完 `done` 之後，最後一次模型請求失敗，這個呼叫在 journal 裡記為失敗。
-- **接回時，快取只保留到派發順序中第一個沒有快取的呼叫之前**（見上方「journal 快取怎麼對應」）。第一個沒有快取的呼叫可以是改過 args 的那一個，也可以是上一次被打斷或出錯的那一個。排在它之後、上一次已經做完的席次全部從頭做：看到自己的 `done`，把檔改名為 `.prev-N`，重新審閱。只有沒做完的席次從檔案接回。這是最常見的中斷形狀：派發順序中排第三的 lens 沒做完，排在它之後的 lens 與 codex 即使已經做完，也整份重做。
-- **做完的 codex 席次在這種位置會再付一次額度**：它從頭做時開一個新的 codex-call，額度再付一次，結論也可能與第一次不同（2026-10-21 的實例少了一則 HIGH）。開啟存檔時 codex 排在所有 lens 之後，所以任何一個 lens 上一次沒有結果，就會發生這件事；`checkpoint: false` 時 codex 排在最前面，沒有這個代價，也沒有存檔。
+- **改過 args 再接回時，快取只保留到派發順序中第一個改變的呼叫之前**（見上方「journal 快取怎麼對應」）。排在它之後、上一次已經做完的席次全部從頭做，prompt 沒變的也一樣：看到自己的 `done`，把檔改名為 `.prev-N`，重新審閱。例如只改派發順序第三的 lens 的 `priors`，排在它之後的 lens 與 codex 即使已經做完，也整份重做。args 沒改時沒有這個代價：中斷的席次不連累其他席次，失敗的席次只連累它結束之後才發出的呼叫（較早的 Claude Code 版本會連累排在它之後的全部）。
+- **做完的 codex 席次在改過 args 之後會再付一次額度**：它從頭做時開一個新的 codex-call，結論也可能與第一次不同（2026-10-21 的實例少了一則 HIGH；那次的起因是 lens 出錯，現在的版本不會因此讓 codex 再跑）。開啟存檔時 codex 排在所有 lens 之後，所以改到任何一個 lens 的 prompt 再接回，就會發生這件事；`checkpoint: false` 時 codex 排在最前面，沒有這個代價，也沒有存檔。
 - **同一組輸入同時跑兩個 run 會共用目錄**，兩邊的席次可能讀到彼此的部分結果，或互相把對方的檔改名為 `.prev-N`。需要各自獨立的呼叫端請給不同的 `checkpointRun` 或 `checkpointDir`。
 - **目錄雜湊的略過清單會藏住同名的被審內容**：略過依名稱、任何深度、含同名 symlink。被審的東西若剛好叫 `venv`（例如 CPython 的 `Lib/venv`）、`.build`、`DerivedData`，或審的是 vendored 的 `node_modules/<套件>`，它改了之後接回的席次偵測不到，沿用舊的 `checked`。反過來，清單外的建置輸出目錄（`target`、`dist`、`build`、`vendor`、`.next`、`coverage`）照樣算，裡面很大時讀檔器回 `DISABLED`，這一輪不存檔。沒有逐次呼叫的覆寫；需要時用 `checkpoint: false`，或改審 `diffFile`。
-- **開啟存檔時 codex 排在所有 lens 之後**：席次數超過並行上限時，codex（通常是最慢的一席）要等 lens 釋放名額才開始，總時間約是 lens 加 codex，而不是兩者取大。額度的代價見上方「做完的 codex 席次在這種位置會再付一次額度」。
+- **開啟存檔時 codex 排在所有 lens 之後**：席次數超過並行上限時，codex（通常是最慢的一席）要等 lens 釋放名額才開始，總時間約是 lens 加 codex，而不是兩者取大。額度的代價見上方「做完的 codex 席次在改過 args 之後會再付一次額度」。
 - **席次自己在被審目錄裡寫的東西會讓接回失效**：跑測試產生的檔、coverage、改權限之類，只要不在上面那組略過的目錄裡，都會改變目錄雜湊，接回時從頭做；沒被 git 忽略的也會改變呼叫端的指紋，比對不同就要開新的 run。
 - **接回的席次把紀錄當成已確立**：紀錄裡的 finding 原樣帶回，checked 的項目不再重查。紀錄若記錯，或記錄時被 artifact 的內容誤導，接回之後不會被重驗；記下的 finding 也沒有撤回的方法。
 - **協定是 prompt 層的要求，engine 核對不到兩件事**：(1) 接回的席次有沒有把紀錄裡的 finding 帶回最終回傳——沒照做時，中斷前記下的 finding 會從結果消失；(2) 席次有沒有寫 `done`——沒寫就結束時，呼叫端以同一組輸入開的新 run（不是接回）會沿用那份部分結果。要獨立的新一輪，就給不同的 `checkpointRun`。

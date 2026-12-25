@@ -41,8 +41,10 @@ workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒
 ## 依賴
 
 - Claude Code orchestrated teams（TeamCreate、SendMessage）
-- **Codex OAuth token**（`~/.codex/auth.json`）— 由 codex CLI 在首次登入時建立（`codex-call --auth api-key` 不需要它，改用環境變數裡的 API key，#112）。本 plugin 自帶 wrapper `bin/codex-call` 直接讀這個檔案、走 OAuth refresh + HTTP 直連 `chatgpt.com/backend-api`，不再 spawn `codex exec` subprocess（避免 stdin/stdout pipe 互鎖造成的 hang）
-- **python3**（語法維持 3.8 相容）：`bin/pai-collect-lens-layers`、`bin/pai-parse-lens-csv`、`bin/pai-codex-bundle-dir`（#45：目錄模式 Codex leg 的組裝器；單一檔案的直通路徑不需要 python3）
+- **Codex OAuth token**（`~/.codex/auth.json`）— 由 codex CLI 在首次登入時建立（`codex-call --auth api-key` 不需要它，改用環境變數裡的 API key，#112）。本 plugin 自帶 wrapper `bin/codex-call` 直接讀這個檔案、走 OAuth refresh + HTTP 直連 `chatgpt.com/backend-api`，不再 spawn `codex exec` subprocess（它的 stdin 是沒關的 pipe 時會一直等 EOF）
+- **Codex CLI 0.138.0 以上（可選）**：只有 `codexMode: "repo"`（`--codex-repo`，#125）需要。`bin/pai-codex-repo` 是本 plugin 唯一跑 `codex exec` 的地方：stdin 關閉、輸出寫檔、獨立 process group、到時限殺整個 group、不重試；讀取限制用 permission profile，不是 `--sandbox`。契約：`references/codex-repo-mode.md`
+- **python3**（語法維持 3.8 相容）：`bin/pai-artifact-fingerprint`、`bin/pai-collect-lens-layers`、`bin/pai-parse-lens-csv`、`bin/pai-codex-bundle-dir`（#45：目錄模式 Codex leg 的組裝器；單一檔案的直通路徑不需要 python3）、`bin/pai-codex-repo`（#125）
+- **node**：`bin/pai-iterate-decide`（academic 的 `--auto-iterate`）、`bin/pai-eval-grade`（ensemble-eval）、`bin/pai-bound-external`（Backend B 的 Codex 輸出）。Workflow 的 harness 在 Claude Code 裡執行，不需要另外裝 node
 - Swift toolchain（Xcode CLT 內建；用 `#!/usr/bin/swift` shebang **釘 CLT swift**，第一次跑會 compile cache）。⚠️ 不用 `#!/usr/bin/env swift` —— env 會解到 PATH 上第一個 swift（如 swiftly / Homebrew 安裝的版本），破壞「就用內建 CLT swift」的確定性假設。
 
 ## bin/codex-call
@@ -51,7 +53,7 @@ Swift script wrapper，取代原本的 `codex exec --full-auto`。設計目的�
 
 | 問題 | `codex exec` | `codex-call` (Swift) |
 |------|-------------|---------------------|
-| Subprocess hang | 偶發 | ✗ 純 URLSession，無 subprocess |
+| Subprocess hang | stdin 是沒關的 pipe 時會卡住（等 EOF） | ✗ 純 URLSession，無 subprocess |
 | Hard timeout | 不可靠 | ✓ URLSession + DispatchSemaphore wait timeout |
 | OAuth refresh | CLI 自動 | 自帶 refresh + flock 防 race |
 | 計費 | ChatGPT 訂閱 | ChatGPT 訂閱（同一條 OAuth）；**`--auth api-key`**（#112）改送 `api.openai.com/v1/responses`，key 只從 `CODEX_API_KEY`／`OPENAI_API_KEY` 讀，費用記在那把 key 的 API 帳上；環境裡有 key 不算選了這條路，兩條路之間沒有自動退路 |

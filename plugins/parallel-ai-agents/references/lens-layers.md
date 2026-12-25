@@ -117,7 +117,7 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 ```
 
 資料來自兩處：`pai-collect-lens-layers` 的 `layers`（哪幾層在、版本多少）與 harness 回傳的
-`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored`；`overridden` 的 `overrodeFrom` 是**被取代的那一條**
+`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored`，被 `maxAgents` 切掉的另有一筆 `dropped`；`overridden` 的 `overrodeFrom` 是**被取代的那一條**
 原本的來源：`builtin` / `include` / `custom`）。
 
 **走 Backend B 時**沒有 `stats.lensProvenance`，層 ②③ 也沒有載入。固定印這一行，不要拿 collector 的輸出填：
@@ -131,7 +131,7 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 配對的前提 —— harness 在下列情況**不留** provenance 條目，配對會錯位：
 (a) 該 key 在 `disableLenses` 裡；(b) 該條的 `key` 或 `focus` 不是字串、或 `trim()` 後為空
 （`workflows/ensemble-workflow.js` 的 `customs` 過濾，安靜丟掉、不警告）。
-因此先比條數：令 `N` = `customLenses` 條數、`C` = `origin === "custom"` 的條目數。
+因此先拿掉 `action === "dropped"` 的條目（見下），再比條數：令 `N` = `customLenses` 條數、`C` = `origin === "custom"` 的條目數。
 
 - `C === N` → 依序配對。
 - `N > 0` 且 `C === 0` → 這**不是**歸屬問題，是層 ②③ 整批沒進 harness（典型成因：`customLenses` 被傳成
@@ -140,18 +140,16 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
   `stats.agents` 永遠對得上，驗不出這件事。
 - 其他（`0 < C ≠ N`）→ 不要硬配，改印層 ②③ 的合計並註明條數不符。
 
-**被上限切掉的 lens 仍記為 `added`。** harness 先記 provenance，之後才依 `maxAgents` 從 lens 集合**尾端**
-`slice`（新增的層 ③ 排最後、先被切）。判別：`stats.reviewers[].lens` 是實際派出的 lens key；
-`lensProvenance` 裡 key 不在其中的條目就是被切掉的（`journal.jsonl` 另有 `lens set N → M … extra lenses dropped`）。
-這些要印成 `✂`（不是 `+`），並警告哪幾條層 ②③ lens 被切。
+**被上限切掉的 lens 多一筆 `dropped`。** harness 先記 provenance，之後才依 `maxAgents` 從 lens 集合**尾端**切
+（新增的層 ③ 排最後、先被切），並為每條被切的 lens 在陣列最後再記一筆 `action: "dropped"`；原本那筆 `added`／`overridden` 還在。
+所以上面的配對與條數都要先拿掉 `dropped`，否則 `C` 會比 `N` 多、配對整個放棄；key 有 `dropped` 條目的就是被切掉的。這些要印成 `✂`（不是 `+`），並警告哪幾條層 ②③ lens 被切。
 
 **同一條 built-in 被 pack 與 user 都 override** 時會有兩筆 `overridden`（第一筆 `overrodeFrom: "builtin"`、
 第二筆 `overrodeFrom: "custom"`）；實際在跑的是**該 key 最後一筆** `overridden` 的那一層，警告要點名它。
 
 **沒派出的 lens 要列出來。** `origin === "custom"` 且 `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
 在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出`。來源依上面的配對
-（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。條目帶 `reason: "reserved"` 時改印
-`⚠️ <來源> 的 lens「<key>」用了 harness 自己的席次名，本次沒有派出，請換一個 key`（`codex`、`devils-advocate`、`harness`、`scratch` 不能當 lens 的 key，標 `override` 也一樣）。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
+（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
 
 `ensemble-minutes-review` 的 Phase 3 有逐欄的來源表與上述各警告的文案。
 

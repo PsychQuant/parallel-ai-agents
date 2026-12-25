@@ -119,8 +119,11 @@ Arguments:
 SAFETY — your shell starts in the session's working directory, which is usually the user's own
 repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
 anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
-need into it; make `cd` to that absolute path the first command of every shell call (each call starts
-a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
 init, config, remote, push and the like) with a relative path or with a variable that could be empty,
 and never source a script that does; never modify, delete or replace anything in the reviewed checkout
 or in the session's repository, its .git included. If a check would need that, describe it in a
@@ -160,8 +163,11 @@ in a finding (severity INFO) with its absolute path.
 SAFETY — your shell starts in the session's working directory, which is usually the user's own
 repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
 anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
-need into it; make `cd` to that absolute path the first command of every shell call (each call starts
-a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
 init, config, remote, push and the like) with a relative path or with a variable that could be empty,
 and never source a script that does; never modify, delete or replace anything in the reviewed checkout
 or in the session's repository, its .git included. If a check would need that, describe it in a
@@ -202,8 +208,11 @@ in a finding (severity INFO) with its absolute path.
 SAFETY — your shell starts in the session's working directory, which is usually the user's own
 repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
 anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
-need into it; make `cd` to that absolute path the first command of every shell call (each call starts
-a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
 init, config, remote, push and the like) with a relative path or with a variable that could be empty,
 and never source a script that does; never modify, delete or replace anything in the reviewed checkout
 or in the session's repository, its .git included. If a check would need that, describe it in a
@@ -255,8 +264,11 @@ SRT instruction（有 SRT 時注入）：
 SAFETY — your shell starts in the session's working directory, which is usually the user's own
 repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
 anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
-need into it; make `cd` to that absolute path the first command of every shell call (each call starts
-a fresh shell); never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
 init, config, remote, push and the like) with a relative path or with a variable that could be empty,
 and never source a script that does; never modify, delete or replace anything in the reviewed checkout
 or in the session's repository, its .git included. If a check would need that, describe it in a

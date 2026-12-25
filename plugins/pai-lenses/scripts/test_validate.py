@@ -1289,11 +1289,10 @@ class ValidateTest(unittest.TestCase):
         self.assertRed(contains="解析失敗")
 
     def test_lens_key_reserved_by_the_harness_is_error(self):
-        """harness 用 'codex' 認 Codex 席次：lens 叫這個名字時，全部 lens 失敗也可能判 PASS。兩邊的清單要相同。"""
+        """harness 標 finding 來源用的名字都要擋。清單對照 harness 原始碼裡 `lens: '<名字>'` 的字面。"""
         sys.path.insert(0, str(HERE)); import validate as V
         js = (REPO / self.HARNESS).read_text(encoding="utf-8")
-        m = re.search(r"const RESERVED_LENS_KEYS = \[([^\]]*)\]", js)
-        self.assertEqual(tuple(re.findall(r"'([^']+)'", m.group(1))), V.RESERVED_LENS_KEYS)
+        self.assertEqual(set(re.findall(r"\blens: '([^']+)'", js)), set(V.RESERVED_LENS_KEYS))
         for key in V.RESERVED_LENS_KEYS:
             with self.subTest(key=key):
                 self.fx.write_lenses(f'key,focus,needsSrt,override\n{key},"look for A, and B",,true\n')

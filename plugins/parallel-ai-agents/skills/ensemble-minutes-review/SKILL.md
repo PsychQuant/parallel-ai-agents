@@ -22,7 +22,8 @@ allowed-tools:
 # /ensemble-minutes-review — 會議記錄 Ensemble 審閱
 
 會議記錄的品質關卡不是文筆，是**每一條陳述是否站得住**。這份 skill 派出四個角度互不重疊的
-審閱者（實際 lens 集合以 provenance 行為準；層 ②③ 可增加或取代），加一個魔鬼代言人，全部以逐字稿為唯一權威來源。
+審閱者（實際 lens 集合以 provenance 行為準；層 ②③ 可增加或取代），加一個魔鬼代言人。逐字稿是唯一權威來源；讀它的是 fidelity、completeness、attribution 三席，
+cross-document 對照佐證文件，不會被要求去讀逐字稿；魔鬼代言人只看會議記錄與其他席次的結論，拿不到逐字稿。
 
 ## 為什麼不用 academic 或 lecture profile
 
@@ -130,14 +131,15 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 
 > ⚠️ **拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知**（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。呼叫不成時（被擋下、被拒、參數寫錯）照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md) 處理；本 skill 沒有 legacy 流程，workflow backend 不可用時停下來告訴使用者。
 
-> ⚠️ **`args` 是物件，不是字串。** 傳字串時 `profile` 解析為 `undefined`，harness 回
+> ⚠️ **`args` 是物件，不是字串。** 合法的 JSON 字串 harness 會自己解析；不是合法 JSON，或多包了一層引號時，
+> `profile` 解析為 `undefined`，harness 回
 > `unknown ensemble profile` 且 **0 個 agent 被派出**——workflow 會「成功」結束，
 > 只在 findings 裡留一條 harness 層級的 HIGH。看到 `agents: 0` 就是踩到這個。
 > `customLenses` 同理：放 collector 回的**陣列本身**，不是它的 JSON 字串 —— harness 對非陣列
 > 一律當成沒給（`Array.isArray` 為假即空），層 ②③ 會安靜消失，只有 provenance 行看得出來。
 >
-> ⚠️ **`agentModel` 一定要給。** 不給時 agent 繼承 session 的 main-loop model，
-> 高階 session 單輪 ensemble 曾燒掉 56–109 萬 token 並在 session limit 撞死 lens agent。
+> ⚠️ **`agentModel` 一定要給。** 不給時 harness 用 `opus`（#20 起不再繼承
+> session 的 model）。#20 之前繼承高階 session，單輪曾燒掉 56–109 萬 token，並在 session limit 撞死 lens agent。
 > 事實核對用 `sonnet` 即可；記錄爭議大或篇幅長再考慮 `opus`。
 
 ### Phase 3：讀結果
@@ -161,10 +163,10 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 
 **上限夾擠會安靜地切掉 lens。** harness 先把 lens 逐條記進 `lensProvenance`（`action: "added"`），**之後**才依
 `maxAgents`（`args.maxAgents` 夾在 4..30，沒給就是 16；本 skill `codexEnabled: false`，只保留 DA 一席，
-所以最多 `maxAgents − 1` 條）從**尾端**切掉多出的 lens —— 依位置切，不依層：新增（`added`）的層 ③ lens 排在最後、先被切，其次是層 ②；原位取代的 lens 佔的是被取代者的位置。被切的 lens 在
-`lensProvenance` 裡仍是 `added`，不能據此算成 `+`。判別方式：`stats.reviewers[].lens` 是**實際派出**的
-lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集合中的條目就是被切掉的
-（`journal.jsonl` 也會有 `lens set <總數> → <上限> … extra lenses dropped` 一行，可互相印證）。
+所以最多 `maxAgents − 1` 條）從**尾端**切掉多出的 lens —— 依位置切，不依層：新增（`added`）的層 ③ lens 排在最後、先被切，其次是層 ②；原位取代的 lens 佔的是被取代者的位置。每條被切的 lens 在
+`lensProvenance` 的最後**再多一筆** `action: "dropped"`，原本那筆 `added`／`overridden` 還在，不能據此算成 `+`／`⊕`；
+結果也多一則 INFO `lenses dropped by the agent ceiling`。下面所有的條數與配對（含 `C`）都**先拿掉 `dropped` 的條目**再算，
+它們只用來認出哪些 key 被切。
 被切的層 ②③ lens 記為 `✂`，並在 provenance 行下方印
 `⚠️ 上限 maxAgents=<m> 切掉了 <k> 條層 ②③ lens：<key>←<_layer>, …（本次審閱不含）`。
 
@@ -174,9 +176,9 @@ lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集�
 
 | 欄位 | 從哪裡來 |
 |---|---|
-| built-in `<n>` | `stats.lensProvenance` 中 `origin === "builtin"` 的條數 |
+| built-in `<n>` | `stats.lensProvenance` 中 `origin === "builtin"` 的條數（不含 `dropped`） |
 | pack `<version>` | collector `layers` 中 `name === "pack"` 那筆的 `version`；`version` 為 `null` 且 `status` 為 `absent`（沒裝）時整段省略，其他非 `ok` 狀態照 lens-layers.md §5「provenance 行的 pack 段」的表（例如 `pack 0.2.0（absent）`、`pack ambiguous（略過）`；原因在 `warnings`）|
-| `+<a>` / `⊕<b>` / `✂`（pack）、`+<c>` / `⊕<d>` / `✂`（user）| harness 不知道 pack 與 user 之分 —— 兩者在 `stats.lensProvenance` 裡都是 `origin === "custom"`。**依順序配對**：第 i 筆 `origin === "custom"` 的條目對應 collector `lenses[i]`，取後者的 `_layer`；再依該條目計：`ignored` 不計入（另列，見下）；其餘 key 不在 `stats.reviewers[].lens` 裡 → `✂`；否則 `added` → `+`、`overridden` → `⊕` |
+| `+<a>` / `⊕<b>` / `✂`（pack）、`+<c>` / `⊕<d>` / `✂`（user）| harness 不知道 pack 與 user 之分 —— 兩者在 `stats.lensProvenance` 裡都是 `origin === "custom"`。**依順序配對**：第 i 筆 `origin === "custom"` 的條目對應 collector `lenses[i]`，取後者的 `_layer`；再依該條目計：`ignored` 不計入（另列，見下）；其餘 key 有 `dropped` 條目 → `✂`；否則 `added` → `+`、`overridden` → `⊕` |
 | 被覆蓋者 | `action === "overridden"` 的條目：`<key>←<該條的 _layer>` |
 
 配對成立的前提（任一不成立，兩邊就會錯位）：

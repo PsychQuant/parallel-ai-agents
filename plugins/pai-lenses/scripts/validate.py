@@ -125,9 +125,8 @@ READ_SITES = (
 # 兩層都判）、反向 glob 找到的 plugin.json（站點 1 的呼叫端，_inside）。
 
 
-# harness 用這幾個名字標它自己的席次與 finding 來源，lens 用了會與它們混在一起。
-# 與 `ensemble-workflow.js` 的 RESERVED_LENS_KEYS 同一份（test_validate.py 比對兩邊）。
-RESERVED_LENS_KEYS = ("codex", "devils-advocate", "harness", "scratch")
+# harness 用這幾個名字標它自己的席次與 finding 來源，lens 用了，報表上分不出是誰說的。
+RESERVED_LENS_KEYS = ("checkpoint", "codex", "devils-advocate", "harness", "scratch")
 
 # marketplace entry 的遠端 source 種類（封閉列舉，R20 DA-4）。列舉內 → 具名跳過版本閘門；
 # 列舉外 → 具名報錯。**不得依性質相似類推第 N+1 種**：要支援新的遠端來源就加在這裡並補一條測試。
@@ -1568,7 +1567,7 @@ def check_csvs(root, errs, files):
         reserved = sorted(k for k in seen_keys if k in RESERVED_LENS_KEYS)
         if reserved:
             errs.append(f"::error file={rel}::{wc(reserved)} 是 harness 自己的席次名（{wc(', '.join(RESERVED_LENS_KEYS))}），"
-                        "不能當 lens 的 key —— harness 會判為 ignored，一個 agent 都不會派")
+                        "不能當 lens 的 key —— 報表上會分不出 finding 是這條 lens 還是那個席次說的")
             continue
         if builtin_keys is not None:
             clash = sorted(

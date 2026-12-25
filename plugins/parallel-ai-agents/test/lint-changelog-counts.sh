@@ -9,6 +9,7 @@
 # 用法：test/lint-changelog-counts.sh [file...]   預設 CHANGELOG.md
 #       test/lint-changelog-counts.sh --selftest   對故意寫錯數字的 fixture 必須回非零
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--selftest" ]; then

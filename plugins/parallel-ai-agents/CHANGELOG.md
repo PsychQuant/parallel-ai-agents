@@ -91,38 +91,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。
   - 測試：`pai-collect-lens-layers.bats` 16 條、`pai-parse-lens-csv.bats` 1 條；node 2 條：逐一放一條個人 lens，拿 collector
     的提示對 harness 實際的疊加結果，以及報表段的三個例外。
+- **`codexMode: "repo"`：讓 Codex 自己讀 repo（#125）**。`ensemble-code-review` 與 `ensemble-compose` 的旗標是 `--codex-repo[=DIR]`。原本 Codex 只看得到送去的 diff 或 bundle，diff 以外的呼叫端、測試與文件它看不到；開啟後它在唯讀、不能連網的 sandbox 裡自己開檔案，讀 Claude 各席用的同一個工作目錄，或 `codexRepoPath` 指定的目錄。
+  - **預設不變**：沒給、`null`、`''` 或 `"prompt"` 時，codex 席次的 prompt、命令與席次鍵都與之前逐字相同。其他值，以及沒開 repo 模式卻給 `codexRepoPath`，在派發前 throw。
+  - **送出去的範圍變大**：那棵樹裡除了 `.git`、其他版控目錄與名單上的憑證檔名（含備份檔名、名單上的 symlink 指到的樹內檔案），每個檔案都可能送到 OpenAI，包括未追蹤與被 `.gitignore` 排除的檔，以及寫死在檔案裡的金鑰。清單在 `references/codex-repo-mode.md`。
+  - **需要官方 Codex CLI 0.138.0 以上（已登入）與 python3**。沒裝、太舊，或 sandbox 在啟動前的實測中擋不住時，codex 席次回一則寫明原因的 INFO，不會自動改用原本的模式。
+  - **有界執行**：新的 `bin/pai-codex-repo` 關掉 stdin、輸出寫檔、獨立 process group、到 `codexMaxTime` 殺掉整個 group、不重試。`--detach`／`--poll`／`--abort` 與 `codex-call` 同形，包裝 agent 仍只跑 engine 組好的命令。
+  - **啟動前實測兩次**：先對一棵假的樹確認擋得住，再對真正的目錄確認 sandbox 起得來。樹裡有讀不到的子目錄、憑證檔名太多這類情況會寫明原因、不啟動；少了第二次，Codex 一個檔都沒讀到的 run 會照樣正常結束。
+  - **監督程序被 `kill -9`**：下一次 `--poll`／`--abort` 找出留下來的 Codex 停掉，才說已經結束；找不出來就回 exit 1。
+  - **不用 `--sandbox read-only`**：官方文件寫明帶它時禁讀規則不生效，所以用唯讀的 permission profile。
+  - **報告**：多一則 INFO `codex: read the repository itself`，寫明讀了哪個 commit、本機的 checkout 有沒有改完的內容（可能停在別的 branch）、讀的期間有沒有變動、CLI 有沒有把要求的 service tier 拿掉；`stats` 多 `codexMode` 與 `codexRepo`，`codexVia` 是 `pai-codex-repo`。每份報告的 Codex 執行行（#43）也寫出它是只看得到送去的內容，還是自己讀 repo。
+  - **engine 的註解更正**：原本說 idd-verify 自己跑 `codex exec`，它現在走同一個 engine；`codex exec` 會卡住的條件，重現得到的是 stdin 為沒有關的 pipe（0.138.0 與 0.180.0）。
+  - **沒有對真的登入與模型跑過，也沒有在 macOS 跑過**：讀取限制在 Linux 上以官方的 0.138.0 與 0.180.0 程式驗過，模型端點是本機的替身。
+  - 測試：`test/pai-codex-repo.bats`，45 個 case（`grep -c "^@test" test/pai-codex-repo.bats`）；`test/ensemble-workflow.test.mjs` 新增 7 個。
 - **每天檢查 `codex-call` 有沒有包含官方 Codex 的協定（#123）**。`codex-call` 直接講後端的協定，官方 client 加了欄位或事件時，之前沒有任何東西會發現。新的 `test/codex-protocol-conformance.py` 從 `openai/codex` 的原始碼抽出請求欄位、串流事件、token 更新的欄位與內容格式、service tier 的線路值，與 `bin/codex-call` 的同樣四份清單做集合比對；官方預設的 WebSocket 那條路多出來的項目另列為 `ws-request:`、`ws-event:`。`openai/codex-plugin-cc` 用的 app-server 名稱先經對照表翻成同一組名稱再比。
   - **排程**：`.github/workflows/codex-protocol.yml` 每天跑一次，每個版本的官方檔案只下載一次。開著的報告裡還沒有的差異開成一張 issue，逐項列出官方位置與 `codex-call` 位置，開完就鎖定，別人不能留言。官方的寫法抽取程式看不懂時 job 變紅，不會略過它、當成沒有差異。
   - **`/idd-all --review`**：在新開的 issue 上自動跑、停在 verified，跑在 macOS runner 上。預設關閉，需要維護者設一個人的 personal access token、Claude 的憑證與 repository variable；步驟與風險在 `test/README.md`。
   - **不適用的差異**記在 `test/codex-protocol-accepted.json`，每筆要有理由；目前 7 筆，都是只屬於 WebSocket 那條路的項目。
   - **目前的差異**：對 `rust-v0.180.0` 與 codex-plugin-cc `v1.0.6` 有 21 項，例如 `request:tools`、`request:prompt_cache_key`、`event:response.output_item.added`、`refresh:refresh_reason`、`refresh:application/json`（官方以 JSON 更新 token，`codex-call` 送表單格式）。第一次排程執行會把它們開成一張 issue；這一版沒有改 `codex-call`。
   - **沒有跑過的**：workflow 還沒有在 GitHub Actions 上執行過，自動跑 `/idd-all` 的 job 也沒有；它要的 IDD 前提只在本機以 IDD 的檢查程式驗過。
-  - 測試：`test/codex-protocol-conformance.bats`，38 個 case（`grep -c "^@test" test/codex-protocol-conformance.bats`），離線；`codex-call-auth.bats` 補上 ChatGPT 登入那條路的 HTTP 401。
-- **`codex-call --auth chatgpt|api-key`（#112）**。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
+  - 測試：`test/codex-protocol-conformance.bats`，39 個 case（`grep -c "^@test" test/codex-protocol-conformance.bats`），離線；`codex-call-auth.bats` 補上 ChatGPT 登入那條路的 HTTP 401。
+- **`codex-call --auth chatgpt|api-key`（#112）**。目前只有直接呼叫 `codex-call` 時能選；engine 沒有對應的參數，ensemble 的 Codex 席次一律走 `chatgpt`。`api-key` 把同一份請求送到 `https://api.openai.com/v1/responses`，憑證是環境變數裡的 API key；預設仍是 `chatgpt`。起因：方案的 Codex 額度用完時（HTTP 429 `usage_limit_reached`），所有經 `codex-call` 的呼叫都停下，同樣的模型用 API key 可以呼叫卻送不過去；只有 API key 的人完全不能用。
   - **預設不變**：不帶旗標或帶 `--auth chatgpt` 時，請求的 URL、header 與 body 與之前相同。
-  - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
-  - **key 只從環境變數讀**：先 `CODEX_API_KEY`，沒有才 `OPENAI_API_KEY`。沒有旗標或檔案可以放 key。兩個都沒有時，在送出請求或建立 run 之前就 exit 1，訊息寫出兩個變數名。環境裡有 key 不算選了這條路，兩條路之間沒有自動退路。
+  - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 只少 `reasoning.summary` 一欄（本工具不用摘要，API 可能對沒有驗證過的組織拒絕它），其餘相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
+  - **key 只從環境變數讀**：先 `CODEX_API_KEY`，沒有才 `OPENAI_API_KEY`。沒有旗標或檔案可以放 key。兩個都沒有時，在送出請求或建立 run 之前就拒收，訊息寫出兩個變數名。環境裡有 key 不算選了這條路，兩條路之間沒有自動退路。
   - **key 不落地**：不在 argv、`meta.json`（只記 `auth` 的值）、`prompt.txt`、`status`、`lock`、`worker.log`、stderr 與輸出檔。`--auth` 的值不合法、寫成 `--auth=<值>`、或帶了 `--auth` 又多出一個位置引數時，訊息都不重印那個值；不認得的 `--x=<值>` 只印 `=` 之前的部分。
-  - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕；回應本體（含 `error.code`、`error.type` 兩欄）與 200 串流裡的錯誤事件若含 key 的原文會被移除。`codex-call` 自己不重試。
+  - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕。`codex-call` 自己不重試。
+  - **ChatGPT 額度用完時說出重置時間**：`usage_limit_reached` 的訊息印出重置的時間與還剩多久，並提到有 `--auth api-key`（另外計費）；不自動切換。背景模式的 status 行放得下整段。重置欄位的三種形狀取自官方 Codex CLI 的原始碼，沒有對真實後端核對過。
+  - **送出去的憑證不會被回印**：後端寫的文字裡，API key 與 ChatGPT 的 access／refresh token 原文在每個出口都換掉；以前只有 `api-key` 這條路的非 200 本體與錯誤事件會換。
+  - **不跟隨轉址**：主請求與 token 更新都是。以前 `URLSession` 預設跟著走，會把 bearer token（307、308 還有整份 prompt）送到別的主機，再把那台主機的回答當成回覆寫檔。現在 3xx 照其他非 200 處理。
   - `--detach` 支援 `--auth`；`meta.json` 的 `auth` 不是已知的值時 worker 以失敗結束，不改走另一條路。
-  - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`（兩個方向）與 `worker.log`、§7 三個新的測試鉤子、§9 五項新增的已知限制。
-  - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試全部經 `--_selftest-*` 鉤子，不發 HTTP。
-  - 測試：`test/codex-call-auth.bats`，52 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。「不讀 `auth.json`」由其中一則證明：選憑證收在一個函式裡，`--_selftest-request` 跑的是同一個函式、只把讀檔換成替身，並在 `reads_auth_json` 回報一般呼叫會不會讀。
+  - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`（兩個方向）與 `worker.log`、§7 的測試鉤子、§9 新增的已知限制。
+  - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試的 HTTP 只打到自己在 `127.0.0.1` 開的伺服器。
+  - 測試：`test/codex-call-loopback.bats`，17 個 case（`grep -c "^@test" test/codex-call-loopback.bats`），以新的鉤子 `--_selftest-loopback` 跑真正送出請求的那條路徑：兩條路各送到哪裡、背景 worker 真的用 API key、轉址、已送出的 byte 數、token 更新。以前的鉤子都停在那一段之外，把 `--auth` 傳丟或弄反測試仍全綠；`streamCodex()` 的 `authMode` 也拿掉預設值，漏傳是編譯錯誤。
+  - 測試：`test/codex-call-auth.bats`，55 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。「不讀 `auth.json`」由其中一則證明：選憑證收在一個函式裡，`--_selftest-request` 跑的是同一個函式、只把讀檔換成替身，並在 `reads_auth_json` 回報一般呼叫會不會讀。
 - **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；回應有 `input_tokens_details.cache_write_tokens` 時行尾再加 ` cache_write=<n>`（維護者實測的一通，它幾乎等於全部輸入）；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時、`--force-reap` 清掉 run 目錄之前重印到 stderr（stdout 仍只有各自的 token）；沒有交付結果的 run 由花費行帶出（#52）。這一行只和 `worker.log` 一樣可信，契約 §6 第 (5) 項寫出改寫它的效果。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（run 目錄在回報後就刪除），改成由這些指令重印。
-- **`codex-call` 回報回應實際使用的 service tier（#111）**。帶 `--service-tier` 的呼叫在用量行之後多一行 `[codex-call] service_tier requested=<值> served=<值>`；`served` 取自結束事件的 `response.service_tier`，沒有這個欄位（或不是一個短的純文字代號）時是 `unknown`。與要求的不同時（`fast` 視為 `priority`）那一行以 `warning:` 開頭，exit code 不變。`--detach` 的 `meta.json` 除了要求的值，另記 `service_tier_served`，`--poll` 回報 `DONE` 時印同一行。不帶 `--service-tier` 時輸出不變。原本 `codex-call` 只送出要求的 tier，要求 `ultrafast` 而後端改用別的 tier 時，呼叫端只能從耗時猜。
+- **`codex-call` 回報回應實際使用的 service tier（#111）**。帶 `--service-tier` 的呼叫在用量行之後多一行 `[codex-call] service_tier requested=<值> served=<值>`；`served` 取自結束事件的 `response.service_tier`，沒有這個欄位（或不是一個短的純文字代號）時是 `unknown`。與要求的不同時（`fast` 視為 `priority`）那一行以 `warning:` 開頭（要求的是 `auto` 時沒有哪個結果算不同），exit code 不變。以 `response.failed` 結束而事件帶著 tier 的回覆也回報。`--detach` 的 `meta.json` 除了要求的值，另記 `service_tier_served`，`--poll` 回報 `DONE` 時印同一行。不帶 `--service-tier` 時輸出不變。原本 `codex-call` 只送出要求的 tier，要求 `ultrafast` 而後端改用別的 tier 時，呼叫端只能從耗時猜。
   - **還沒有對真實後端核對**：ChatGPT 登入那條路的結束事件有沒有這個欄位未知；沒有的話永遠是 `served=unknown`（契約 §9）。
-  - 測試：`test/codex-call-service-tier.bats`，12 個 case（`grep -c "^@test" test/codex-call-service-tier.bats`）。
+  - 測試：`test/codex-call-service-tier.bats`，15 個 case（`grep -c "^@test" test/codex-call-service-tier.bats`）。
 - **被放棄的 codex 席次回報已知的花費（#52）**。原本 codex 席次早停、逾時、失敗或輪詢到上限時，報告只說 cross-model 這一輪沒完成，看不出燒了多少（#37 Expected 第 3 點，當時沒有實作）。
-  - **`codex-call`**：run 沒有交付結果就結束時（`--poll` 的 `FAILED`／`TIMEOUT`、`--abort` 的 `ABORTED`），stderr 的最後一行是 `[codex-call] spent wall_clock=<n>s model=<model> effort=<effort> usage …`；不知道的部分寫 `unknown`，不估算。時間從 `started_at` 算到 worker 結束；用量取自 worker 自己的用量行，回覆的最後一個事件到之前就被停下的 run 一定是 `usage unknown`。24 h GC 掃掉跑完但沒人回報的 run 時，那一行訊息附上同樣的內容。stdout 的 token 與 exit code 不變。
+  - **`codex-call`**：run 沒有交付結果就結束時（`--poll` 的 `FAILED`／`TIMEOUT`、`--abort` 的 `ABORTED`），stderr 的最後一行是 `[codex-call] spent wall_clock=<n>s model=<model> effort=<effort> usage …`；不知道的部分寫 `unknown`，不估算。時間從 `started_at` 算到 worker 結束；用量取自 worker 自己的用量行，回覆的最後一個事件到之前就被停下的 run 一定是 `usage unknown`。24 h GC 掃掉沒人回報過的 run 時（worker 被殺、沒留下 status 的也算；以前那種靜默掃掉），那一行訊息附上同樣的內容。stdout 的 token 與 exit code 不變。
   - **串流失敗前用量已經到了**（完成事件之後才斷線或逾時，或 `response.failed` 帶著 `usage`）時，用量行印在錯誤之前；原本丟掉。
   - **engine**：`cross-model pass incomplete` 的 body 在失敗原因之後多一行花費；早停而還能回答時也回同一種 finding。codex agent 被略過或出錯（`cross-model agent did not complete`）時，engine 沒有時鐘也讀不到檔，只寫要求的 model 與 effort，並說明時間與 token 不知道。findings 的 schema 不變，花費在 body 裡。兩份 Backend B 的說明同步。
   - 不追蹤 Claude lens 的花費，也不做跨 session 的配額加總。接回時舊的 codex-call 已經失敗、另開新的那一種，舊的花費不進報告。
-  - 測試：`test/codex-call-spent.bats`，12 個 case（`grep -c "^@test" test/codex-call-spent.bats`），`test/ensemble-workflow.test.mjs` 加 4 案。
+  - 測試：`test/codex-call-spent.bats`，23 個 case（`grep -c "^@test" test/codex-call-spent.bats`），`test/ensemble-workflow.test.mjs` 加 4 案。
 - **`codex-call` 的契約補上預設的 ChatGPT 登入（#35）**。旗標、輸出與 exit code 在 2.23.0 就列為 STABLE，登入流程一直沒寫。`references/codex-call-contract.md` §1 現在寫明本機端做什麼：讀 `~/.codex/auth.json` 的哪些欄位（不看 `$HOME` 與 `CODEX_HOME`）、access token 剩 5 分鐘以內時先更新並寫回、更新期間獨占 `~/.codex/.token-refresh.lock`、失敗就結束不重試。§8 把這些列為 STABLE；§9 寫明不承諾的部分：伺服器端與 Codex CLI 的檔案格式、鎖只在 codex-call 之間有效、等鎖的時間不算在 `--max-time` 裡。`bin/codex-call` 沒有改。
 - **`codexServiceTier`：Codex 那一席的 service tier 由呼叫端指定（#122）**。原本 `codex-call --service-tier` 寫死成 `fast`。沒給、`null` 或 `''` 時仍是 `fast`，這一項不改命令列，也不改 codex 席次的存檔鍵（同一版的 #76、#108、#113 改了 codex 席次的 prompt，鍵還是會變）。`codex-call` 把 `fast`／`priority` 翻成 `priority`、`flex` 翻成 `flex`，其他名稱原樣送出（例如 `ultrafast`），所以 engine 只檢查形狀（`[A-Za-z0-9._-]`，1 到 64 字元）；形狀不對或不是字串時在派發前 throw，codex 關閉時也一樣。`stats.codexServiceTier` 是交給 codex 席次的 tier（那一席之後被略過或出錯時照樣回報），codex 關閉時，以及沒有派任何席次就回傳時（未知的 profile、組合後沒有 lens），是 `null`；這是 engine 交出去的值，backend 實際用了哪個 tier 要等 #111。由 codex-pro 的 profile 提供預設這一半沒有做。external-consumer contract 的派發前 throw 多一種（連同 #115，從三種變成五種）。
 - **`agentEffort`：指定 lens reviewer 與 devil's-advocate 的 effort（#115）**。值是 `low`、`medium`、`high`、`xhigh`、`max`；套到每個 lens（含各 replica）與 devil's-advocate，兩者用同一個值。驅動 codex-call 的包裝 agent、`checkpoint-init` 與 `scratch-cleanup`（#137）做的是機械性的工作，維持原設定（不帶 effort／`low`）。沒給、`null` 或 `''` 時不送 effort，這一項不改任何 `agent()` 的 prompt 與 opts。明寫的不合法值在派發前 throw，比照 `agentModel`。`stats.dispatchEffort` 回報要求的 effort（沒給時是 `null`），early-return 的結果也帶；和 `dispatchModel` 一樣是要求值，不是量到的值。存檔：給了 effort 時，lens 與 devil's-advocate 的席次鍵加上 effort，改 effort 和改 model 一樣讓這些席次從頭做；codex 席次的鍵不變；沒給時這一項不改任何鍵。但同一版的 #113、#137 改了 lens 與 devil's-advocate 的 prompt，所以 2.26.0 留下的部分結果升級後仍會改名為 `.prev-N`、從頭做。external-consumer contract 的派發前 throw 多一種（連同 #122，從三種變成五種）。
-- **lens 與 devil's-advocate 的呼叫失敗時重派一次，再記為沒完成（#124）**。原本 `agent()` 一失敗就記為沒完成、出 HIGH integrity，暫時性的錯誤（例如 `ENOTFOUND`）也一樣，要靠接回（會連帶重跑排在後面、已經做完的席次）或另派一個 devil's-advocate 看不到的 agent 補救。現在以同一個 prompt 與設定再派一次；第二次也失敗，維持原本的 fail-closed HIGH。失敗包含 reject 與回 `null`：依 Workflow 的文件，API 錯誤在 runtime 自己重試之後仍失敗時，`agent()` 回的是 `null`，不是 reject。使用者略過一席也是回 `null`，script 分不出來，所以**使用者略過的 lens 或 devil's-advocate 會再被派一次**，再略過一次才記為沒完成。重派在該席次自己的 thunk 裡，barrier 等它結束，devil's-advocate 看得到每個完成的席次；devil's-advocate 自己失敗也重派一次。不重派的情形：reject 的錯誤訊息看起來是用量上限、呼叫端給的 token 預算用完、拒答、取消或中斷（字樣有一部分是用戶端實際印的，例如 `You've hit your monthly spend limit`、`You're out of extra usage`、`You're out of usage credits`，其餘是猜的；它們會不會以 reject 出現沒有文件；沒有訊息時一律重派一次）、codex 席次（非阻擋，而且重派要再付一次 codex-call）、`checkpoint-init` 與 `scratch-cleanup`。各 replica 各自重派。`stats.retriedSeats = [{ seat, recovered }]` 列出重派過的席次（沒有派任何席次就回傳時是空陣列）；這些多出的派發不算在 `stats.agents` 與 `maxAgents` 裡。存檔開啟時，第二次呼叫從第一次寫下的紀錄接著做，可能列在 `stats.checkpoint.resumedSeats`；第一次已經寫下 `done` 才失敗的，第二次從頭做。codex 席次回 `null` 時，INFO 的說明改成兩種來源都寫（原本只說使用者略過）。五個審閱 skill 的報告在 `retriedSeats` 非空時寫出重派過的席次與是否成功；這種席次就算同時列在 `resumedSeats`，也照重派寫，不說成接回了中斷前的紀錄。
-- **`contextFile`：context 可以只給路徑（#117）**。比照 `diffFile`，engine 把路徑交給原本收 `contextBlock` 的席次（每個 reviewer lens、codex 的包裝席次），由它們用檔案工具讀，內容照舊當成 DATA，放在 `DATA_GUARD` 之後；devil's-advocate 收不到讀檔指示（checkpoint 開啟時它的命令裡看得到路徑，見 #116 那一條）。codex 的包裝席次收到路徑但被交代不要打開：第 1 步的命令把檔案內容接在 `contextBlock` 之後、artifact 之前，放進 codex-call 的 prompt 檔，包在自己的 `<<<PAI_ENSEMBLE_CONTEXT_FILE_BEGIN>>>`／`END` 之間，內容裡形狀像 sentinel 的字串先換掉；檔案大小沒有上限，讀不到就不啟動 codex-call。沒有 `file`／`diffFile` 時，它（連同 `contextBlock`）就是 Codex 要審的東西，同樣標明是資料。`contextBlock` 與 `contextFile` 可以同時給，兩者都交付（區塊在前）：artifact 指紋那一行要留在 `contextBlock`，因為 args 只存 `contextFile` 的路徑。checkpoint：路徑進 `dirKey`，檔案的位元組進 lens 與 devil's-advocate 的 artifact 雜湊，也進 codex 席次的，context 檔改了，跑讀檔器的席次不接回舊紀錄。比照 `diffFile`，engine 只看有沒有值、不檢查型別。沒給 `contextFile`（含 `null`、空字串）時，所有席次的 prompt 與 checkpoint 目錄逐字不變。協定見 `references/checkpoint-protocol.md`。
+- **lens 與 devil's-advocate 的呼叫失敗時重派一次，再記為沒完成（#124）**。原本 `agent()` 一失敗就記為沒完成、出 HIGH integrity，暫時性的錯誤（例如 `ENOTFOUND`）也一樣，要靠接回（會連帶重跑排在後面、已經做完的席次）或另派一個 devil's-advocate 看不到的 agent 補救。現在以同一個 prompt 與設定再派一次；第二次也失敗，維持原本的 fail-closed HIGH。失敗包含 reject 與回 `null`：依 Workflow 的文件，API 錯誤在 runtime 自己重試之後仍失敗時，`agent()` 回的是 `null`，不是 reject。使用者略過一席也是回 `null`，script 分不出來，所以**使用者略過的 lens 或 devil's-advocate 會再被派一次**，再略過一次才記為沒完成。重派在該席次自己的 thunk 裡，barrier 等它結束，devil's-advocate 看得到每個完成的席次；devil's-advocate 自己失敗也重派一次。不重派的情形：reject 的錯誤訊息看起來是用量上限、呼叫端給的 token 預算用完、拒答、取消或中斷（字樣有一部分是用戶端實際印的，例如 `You've hit your monthly spend limit`、`You're out of extra usage`、`You're out of usage credits`，其餘是猜的；它們會不會以 reject 出現沒有文件；沒有訊息時一律重派一次）、codex 席次（非阻擋，而且重派要再付一次 codex-call）、`checkpoint-init` 與 `scratch-cleanup`。各 replica 各自重派。`agent()` 當場 throw（不是 reject）時結果相同：預算用完時是哪一種沒有文件，原本 devil's-advocate 或 `scratch-cleanup` 當場 throw 會讓整個 run 中斷、已完成席次的 finding 全部拿不到。`stats.retriedSeats = [{ seat, recovered }]` 列出重派過的席次（沒有派任何席次就回傳時是空陣列）；重派當下在執行紀錄也留一行，說明是哪一席、失敗還是沒有結果（使用者略過的要再略過一次）；這些多出的派發不算在 `stats.agents` 與 `maxAgents` 裡。存檔開啟時，第二次呼叫從第一次寫下的紀錄接著做，可能列在 `stats.checkpoint.resumedSeats`；第一次已經寫下 `done` 才失敗的，第二次從頭做。codex 席次回 `null` 時，INFO 的說明改成兩種來源都寫（原本只說使用者略過）。五個審閱 skill 的報告在 `retriedSeats` 非空時寫出重派過的席次與是否成功；這種席次就算同時列在 `resumedSeats`，也照重派寫，不說成接回了中斷前的紀錄。
+- **`contextFile`：context 可以只給路徑（#117）**。比照 `diffFile`，engine 把路徑交給原本收 `contextBlock` 的席次（每個 reviewer lens、codex 的包裝席次），由它們用檔案工具讀，內容照舊當成 DATA，放在 `DATA_GUARD` 之後；devil's-advocate 收不到讀檔指示（checkpoint 開啟時它的命令裡看得到路徑，見 #116 那一條）。codex 的包裝席次收到路徑但被交代不要打開：第 1 步的命令把檔案內容接在 `contextBlock` 之後、artifact 之前，放進 codex-call 的 prompt 檔，包在自己的 `<<<PAI_ENSEMBLE_CONTEXT_FILE_BEGIN>>>`／`END` 之間，內容裡形狀像 sentinel 的字串先換掉；檔案大小沒有上限，讀不到就不啟動 codex-call。沒有 `file`／`diffFile` 時，它（連同 `contextBlock`）就是 Codex 要審的東西，同樣標明是資料。`contextBlock` 與 `contextFile` 可以同時給，兩者都交付（區塊在前）：artifact 指紋那一行要留在 `contextBlock`，因為 args 只存 `contextFile` 的路徑。checkpoint：路徑進 `dirKey`，檔案的位元組進 lens 與 devil's-advocate 的 artifact 雜湊，也進 codex 席次的，context 檔改了，跑讀檔器的席次不接回舊紀錄。engine 查不到檔案在不在（與 `diffFile` 相同）。沒給 `contextFile`（含 `null`、空字串）時，所有席次的 prompt 與 checkpoint 目錄逐字不變。協定見 `references/checkpoint-protocol.md`。
 - **`/ensemble-contribute-lenses`（`bin/pai-contribute-lenses`）**：把 `~/.claude/pai-lenses/<profile>.csv` 裡選的 lens 備成公共 lens pack（`pai-lenses`）的一條驗證過的分支。每次都在全新的臨時 clone 裡改 CSV、bump 兩處版本、讀回核對、commit、跑 `validate.py`，全部通過才印出推送與開 PR 的兩行指令；**不推送、不 fork、不呼叫 `gh`**，不碰使用者的工作樹或既有的 clone，任何一步沒過就刪掉臨時目錄。只收既有 profile，新 profile 仍照 `references/lens-layers.md` 手動做。上游已有同名、內容不同的 lens 時要給 `--override-reason 'KEY=理由'`；`override` 欄依上游決定，不照抄本機那一欄。focus 沒用雙引號包住而被逗號截斷、或含看不見的字元時停下，不送出殘缺的 lens；輸出寫明會公開的 commit 作者，git 沒設定 email 時停下。測試用本機 bare repo 當上游走完整條路徑，`[39-NN]` 對應 #39 那 29 個 HIGH。需要 `python3`、`git`、`node`，而且上游的預設分支要已經有 `plugins/pai-lenses`（#39）
 - **`bin/pai-list-profiles`** — 印出 `PROFILES` 的 profile key。**profile 的存在性必須查真源**：
   `references/builtin-lenses.csv` 是**由 lens 產生**的投影，`lenses: []` 的 profile（`custom`）
@@ -191,14 +207,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING：engine 與 `codex-call` 不再有內建的 model／effort 預設（#49）**。以前沒傳時用 release 當下寫死的一組值，換代之後會過時，然後默默跑在沒人選的模型上。現在少給任一個就停下，不派發、不送出請求。
   - **`codex-call`**：新的呼叫（同步或 `--detach`）必須同時給 `--model` 與 `--effort`。少給、空字串或只有空白 → exit 1，在讀 prompt、讀 auth、建立 run 之前，訊息點名缺的旗標。`--poll`／`--abort`／`--force-reap` 不需要。
+  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）；值不是 `[A-Za-z0-9._-]` 的 1 到 64 字元時也一樣，和 `references/codex-governance.md` 的檢查相同。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
+  - **`codex-call`**：新的呼叫（同步或 `--detach`）必須同時給 `--model` 與 `--effort`。少給、空字串或只有空白 → 拒收（同步 exit 4，`--detach` exit 1），在讀 prompt、讀 auth、建立 run 之前，訊息點名缺的旗標。`--poll`／`--abort`／`--force-reap` 不需要。
   - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
   - **呼叫端要做的事**：兩個值都已經明確傳的不用改；其餘的兩個都傳（可照 `references/codex-governance.md` 從 codex-pro 解析），或在 engine 傳 `codexEnabled: false`。釘選 `codex-call` 快照的下游在更新快照前，先確認每一個呼叫都傳兩個值，額度探測這類小呼叫也算。遷移說明在 `references/codex-call-contract.md` §8。
   - **skill**：`references/codex-governance.md` 新增「解析失敗時」：codex-pro 缺席、或哪一層都沒有給值時，整個審閱停在清楚的訊息，不派發任何 agent，也不自己改成不跑 Codex。那段命令成功時把兩個值印在 stdout。舊路徑（Backend B）以前沒寫要先解析，命令又讀另一次 Bash 呼叫設的變數（到那裡已經是空的）；現在派發前先解析、把字面值填進命令。`ensemble-eval --codex` 以前沒寫要傳這兩個值，已補上。
-  - 測試：新增 `test/codex-call-required.bats`，7 個 case（`grep -c "^@test" test/codex-call-required.bats`），與 `test/codex-governance.bats`，7 個 case（`grep -c "^@test" test/codex-governance.bats`）——後者把文件裡的解析命令抽出來執行；`ensemble-workflow.test.mjs` 新增 3 則。既有測試的每個呼叫都改成明確傳兩個值。
+  - **解析失敗的訊息分成兩種**：「解析不到」照舊叫人在 `~/.codex-pro/profile.yaml` 寫一行；「值含非法字元」改成點名是哪個檔的哪一行、不要加引號或行尾註解。原本兩種共用一句，值來自專案層或同一個檔的前一行時，照著做也修不好。
+  - **本 repo 的釘選（`.codex-pro/profile.yaml`）保留**：刪掉會改變實際用的模型。檔頭原本寫的退場條件（codex-pro 換新的 baseline）不會發生，改成現在的決定。
+  - 測試：新增 `test/codex-call-required.bats`，7 個 case（`grep -c "^@test" test/codex-call-required.bats`），與 `test/codex-governance.bats`，11 個 case（`grep -c "^@test" test/codex-governance.bats`）——後者把文件裡的解析命令抽出來執行，`test/codex-profile.bats` 也改成這樣，不再另抄一份；`ensemble-workflow.test.mjs` 新增 3 則。既有測試的每個呼叫都改成明確傳兩個值。
 - **skill、CLAUDE.md 與 README 不再寫 Codex 的模型世代名稱（#49）**：那些名稱已經過時，實際用哪一個由 codex-pro 的治理契約決定。Fast mode 的倍率依模型而定，也不再寫固定數字。
 - **`plugin.json` 與 `marketplace.json` 的 description 改成兩句話，不再帶版本紀錄（#86）**。原本 `plugin.json` 的 description 有 1,662 字元，是從 v2.22.0 往回累積的 release notes，停在 v2.22.0；marketplace 的 entry 也停在 v2.21.0。現在兩處相同：說 plugin 是什麼（多個角度互不重疊的 Claude reviewer、devil's advocate、可加的 Codex 跨模型盲驗、合併去重）與 Codex 走 `bin/codex-call`，不含版本號；版本紀錄只在本檔。`version` 欄位不動。新增 `test/plugin-manifest.bats`：description 不含版本號、兩處相同、最多 400 字元。
-- **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量；帶 `--service-tier` 的呼叫再多一行 service tier（#111）；沒有交付結果的 run，`--poll` 與 `--abort` 多一行花費（#52）。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對、或把 stderr 併進 stdout 再比對終態的呼叫端需要調整（`test/codex-call-detach.bats` 有 10 處是後一種，改成只比對 stdout）。
+- **BREAKING：`codex-call` 同步呼叫有兩種失敗換了狀態**。在送出之前就失敗的，從 exit `1` 變成 `4`（#89）；以 `incomplete` 結束的回覆，從寫出部分文字、exit `0` 變成不寫檔、exit `1`（#93）。只看是不是 `0` 的呼叫端不受前者影響。細節在下面 Fixed 的兩條，遷移說明在契約 §8。
+- **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量；帶 `--service-tier` 的呼叫再多一行 service tier（#111）；沒有交付結果的 run，`--poll` 與 `--abort` 多一行花費（#52）。這些行不改 stdout、exit code 與輸出檔；寫不出去（stderr 關掉了、滿了、或沒人讀）時也不會讓 `--poll` 丟掉它的 token。把 stderr 整段拿來比對、或把 stderr 併進 stdout 再比對終態的呼叫端需要調整（`test/codex-call-detach.bats` 有 10 處是後一種，改成只比對 stdout）。
+- `test/plugin-manifest.bats` 補兩個漏洞（#86）：description 裡的兩段版本號（`v2.26`）原本查不到；`plugin.json` 與 `marketplace.json` 的 `version` 不同時沒有任何測試會紅，而使用者的 `/plugin update` 看的就是這一欄。
 - **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock` 與 `contextFile`（#117）的內容，所以 `daFocus` 不能引用只寫在那兩處的內容，也不能要它去讀逐字稿。checkpoint 開啟時，devil's-advocate 的 checkpoint 命令裡看得到 `contextFile` 的路徑（用來雜湊），所以那條命令後面加一句：命令裡的路徑只用來雜湊，不在 artifact 清單裡的不要打開。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次，審閱架構表也不再把 devil's-advocate 標成「需要逐字稿」；`ensemble-compose` 的 `--focus` 說明補上同一件事。沒有新增 `daContext`；沒給 `contextFile` 時，devil's-advocate 的 prompt 不因這一項改變。測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
+- **文字參數給成物件或陣列時，派發前 throw（#117）**。`file`、`diffFile`、`srtFile`、`contextFile`、`contextBlock`、`daFocus`、`codexInstructions`、`codexCallPath`、`codexBundlePath`，以及 `priors` 的每一個值都算，不是物件的 `priors` 也是。以前席次收到的是 `[object Object]`，沒有任何錯誤，verdict 照樣可以是 `PASS`。`null`、`''`、`false` 照舊當成沒給。`file`、`diffFile`、`srtFile`、`contextFile` 的路徑帶換行或其他控制字元時也 throw：路徑原樣寫進提示，檔名可以來自被審的 PR，帶換行的檔名會在提示裡長出一段像 engine 寫的指示。這是 external-consumer contract 的第七種派發前 throw。
 - **給了 `contextBlock` 或 `contextFile` 時，codex 席次的 prompt 變了（#108、#117）**，它的席次鍵跟著變；包裝 agent 的 prompt 多出一份 context（在命令裡），而且要在一次 Bash 呼叫裡把它寫出來。
 - **codex 席次的 prompt 變了（#76、#52）**，所以它的席次鍵也變了：升級後第一輪，舊版 run 留下的 codex 席次紀錄與 journal 快取對不上，接回舊 run 時 codex 席次會從頭做（開新的 codex-call）。這一項不改其他席次的 prompt；lens 與 devil's-advocate 的變動見下方 #113、#137。
 - **`pai-lenses` 併回 `plugins/pai-lenses/`**（`git subtree`，保留其 3 個原始 commit）。
@@ -296,9 +319,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - key 含換行、控制字元或看不見的字元（零寬、雙向控制）就報錯：這樣的 key 在報表上看起來像另一條 lens，撞名檢查也看不出來。
   - 取代的 built-in lens 標了 `needsSrt`、pack 這條沒標時印警告：它的 reviewer 不會收到「對照逐字稿」的指示，審閱照樣 PASS。
   - 「skill 沒接 collector」的警告改成只認命令那一行。派發模板的佔位符也寫著 `pai-collect-lens-layers`，原本把呼叫刪掉也不會警告。
-- **lens 的 key 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源：
-  lens 叫 `codex` 時，全部 lens 都失敗也會因為 Codex 席次成功而判 PASS，devil's-advocate 也看不到它的 finding。現在 harness 把它記為
-  `ignored`（`stats.lensProvenance` 的條目帶 `reason: "reserved"`），pack 的 CSV 由 `validate.py` 擋下。
+- **公共 pack 的 lens 不能叫 `checkpoint`、`codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源，
+  同名的 lens 在報表上分不出是誰說的；`validate.py` 擋下。個人的 lens 不擋，engine 以席次認 Codex（見下方 #29 那一項），verdict 不受名稱影響。
 - **`test_validate.py` 的 fixture 用固定的版本號（#33、#42）**。原本拿 repo 當下的版本，再「bump」到寫死的 0.3.0：`pai-lenses` 一發
   0.3.0，兩條測試就永久變紅，照 README 加 lens 的 PR 過不了 CI。
 - **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
@@ -306,60 +328,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
 - **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 875 個。875 個都確認對得到程式碼，新加的
   以相關測試逐一確認被抓到；`mutation-cache.json` 仍是併入之前量的，下一次全輪會重跑鍵對不上的那些。
+- **自訂 lens 的 key 叫 `codex` 時，不再和 Codex 席次互相頂替（#29）**。engine 以前用 lens 名稱認 Codex 席次：這個 lens 失敗而 Codex 成功時，verdict 仍是 `PASS`、沒有 HIGH；反過來 Codex 失敗時報告沒有那則 INFO；devil's-advocate 也看不到這個 lens 的結果，沒開 Codex 時也一樣。現在用席次分辨，不看名稱。
+- **沒跑完的 lens 在 devil's-advocate 的摘要裡不再寫成 `(passed)`**。以前同一行同時寫「ERRORED — did not run」與「(passed)」，會讓它去反駁一個沒有人做過的「通過」。現在寫 `no result`。
+- **塞滿 `<<<PAI_ENSEMBLE_` 的 context 不再讓 engine 卡住（#117、#73）**。換掉偽造標記的比對沒有長度上限，沒有收尾的標記開頭重複很多次時，花的時間與長度的平方成正比：256 KB（數則 issue 留言就到）約 7 秒，卡在派發任何 agent 之前。標記名稱現在最多 64 字元（engine 自己的最長 13 個，`CONTEXT_FILE_`）。`bin/pai-bound-external` 載入同一段程式碼，一起生效。
+- **`args` 讀不懂時，錯誤說的是 `args`（#20）**。`args` 是壞掉的 JSON 字串時，以前報告寫 `unknown ensemble profile "undefined"`，叫人去改 profile；字串解出來是 `null` 時整個 run 丟 `TypeError`。現在兩者與「解出來不是物件」都回同一則 HIGH `unknown ensemble profile (args could not be read)`，body 說明是 `args` 的問題；照舊不派發任何 agent。
+- **`maxAgents` 裝不下的 lens 不再無聲消失（#29）**。`maxAgents` 給得小（下限 4），或自訂 lens 太多時，engine 從 lens 清單的尾端砍起，內建的 lens 也可能被砍；以前只寫進執行紀錄，報告是 `PASS`，`stats.lensProvenance` 還寫著 `added`。現在每個被砍的 lens 在 `stats.lensProvenance` 多一筆 `action: "dropped"`（同一個 key 以最後一筆為準；報表把 pack 與個人 lens 分開計數時要先拿掉這幾筆，否則條數對不上），結果多一則 INFO `lenses dropped by the agent ceiling`，點名是哪幾個。verdict 不受影響：上限是呼叫端自己給的。
+- **舊路徑（Backend B）的 Codex 命令可以照抄了（#72、#27）**。code-review 與 academic-review 的命令寫 `"$CLAUDE_PLUGIN_ROOT/bin/…"`；Claude Code 只代換帶大括號的寫法，Bash tool 的環境裡也沒有這個變數，照抄會執行 `/bin/…` 而得到 exit 127，連遮罩失敗輸出的 `pai-bound-external` 也跑不起來。
+  - 全部改成 `"${CLAUDE_PLUGIN_ROOT}/bin/…"`；ensemble-compose 原本只寫相對的 `bin/pai-bound-external`，也改成完整路徑。
+  - 啟動命令的 `"$ARTIFACT"` 與清理命令的 `$DIFF_FILE` 是別的 Bash 呼叫設的變數，在那裡是空的：Codex 不會啟動，含祕密的 diff 暫存檔也不會被刪。改成照抄路徑的 placeholder，Phase 1 把 diff 檔的路徑印出來。
+  - 失敗原因補上四種：artifact 沒組成（codex-call 沒有啟動）、印了 `DONE` 但輸出不能用、`PAI_CODEX_NO_ANSWER` 之後的 `--abort` 沒有停下 worker、早停。早停原本寫「不要記成 finding」，報告會像 Codex 審過、沒有問題；抄錯 run id 時換成正確的再問。三者與 engine 的席次相同。
+  - 報告要不要把 codex finding 的 body 當引用資料貼在表格下方，改看 body 第 1 行的開頭，不看 title：harness 保護的範圍已經不只三個固定片語。
 - **`codex-call --json-schema` 的後續強化（#94）**：
-  - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done` 與 `response.output_item.done` 裡的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
-  - **schema 檔上限 1 MiB**：超過就在送出前 exit 1，`--detach` 不建 run，也不再把整份大檔讀進記憶體。API 文件的上限是名稱與 enum 值等合計 120,000 字（不含 description），1 MiB 留了足夠的餘裕；是否符合 API 的上限仍由後端判定。
+  - **UTF-16、UTF-32 的 schema 檔**：以前通過檢查，以夾滿 NUL 的文字送出；現在拒收。
+  - **拒答偵測**：除了 `response.refusal.delta`，也認 `response.refusal.done`、`response.content_part.done`、`response.output_item.done` 與 `response.completed` 本身的 refusal 內容；同一段拒答以多種事件送來時只引用一次。兩種模式都適用。
+  - **schema 檔上限 1 MiB**：超過就在送出前拒收，`--detach` 不建 run，也不再把整份大檔讀進記憶體。API 文件的上限是名稱與 enum 值等合計 120,000 字（不含 description），1 MiB 留了足夠的餘裕；是否符合 API 的上限仍由後端判定。
   - **報錯順序寫進契約並加測試**：同時缺 `--output`、prompt 或 schema 有問題時，依這個順序報第一個（現況，行為不變）。
   - **提醒**：`--help` 與契約寫明整份檔會送到後端、不檢查它像不像 schema，不要指到含機密的檔。
   - **測試**：`--_worker <id> --_selftest-payload` 印出 worker 從 `meta.json` 重建的請求 body，斷言 schema 原文與順序不變；以前 worker 弄丟 schema 時測試仍會通過。測試在 `test/codex-call-schema-file.bats` 與 `test/codex-call-backend-errors.bats`。
 - **`codex-call` 一般模式認得拒答與未完成的回覆（#93）**。原本只有 `--json-schema` 會處理：一般模式下拒答印成「completed with no text output」，看不出是拒答；以 `incomplete` 結束（`max_output_tokens`、`content_filter`）的回覆照樣把部分文字寫檔、exit 0，ensemble 的 codex 席次會把半份當成完整的審查。現在兩種模式一樣：exit 1、不寫檔，訊息附拒答原文或未完成的 reason，用量行照印。
-  - **既有呼叫端會看到的改變**：以 `incomplete` 結束的呼叫從 exit 0 變成 exit 1，部分文字不再寫出（背景模式從 `DONE` 變成 `FAILED 422 …`）。沒收到完成事件的一般模式回覆照舊寫出。
+  - **既有呼叫端會看到的改變**：以 `incomplete` 結束的呼叫從 exit 0 變成 exit 1，部分文字不再寫出（背景模式從 `DONE` 變成 `FAILED 422 …`）。沒收到完成事件的一般模式回覆照舊寫出、exit 0，stderr 多一行 `warning: the reply ended without a completion event …`。遷移說明在契約 §8。
   - 本後端拒答與截斷時實際送出的事件沒有量過；判斷照 Responses API 的文件（契約 §9）。
 - **`codex-call` 說得出「沒收到回應」的原因，並以 exit `4` 表示什麼都沒送出（#89）**。收到回應標頭之前的失敗原本一律印成 `HTTP 0: (no body)`：離線、DNS、TLS、送完才斷線、`--max-time` 到期都一樣，原本的錯誤被蓋掉。
   - **訊息**：`no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`（錯誤代碼、本體送出多少）；200 之後中斷是 `stream interrupted (<domain> <code>): …`；token 更新失敗以 `token refresh failed: ` 開頭。有收到回應時仍是 `HTTP <status>: …`。
-  - **exit `4`（新）**：失敗，而且主請求的本體一個 byte 都沒送出——token 檔缺少、token 更新失敗、或連線在本體送出前就失敗。這些以前是 exit `1`。呼叫端要用狀態判斷，不要用訊息：訊息會引用後端的文字。`3` 沒有用，因為 `--poll` 已用它表示 `TIMEOUT`。`--help` 列出這個狀態。
-  - **沒有改的**：契約寫明 exit `1` 的參數與檔案檢查（不認得的旗標、壞圖、壞 schema、沒有 API key 等）也在送出之前，但狀態仍是 `1`；改它們需要 major bump（契約 §8）。
+  - **exit `4`（新，同步模式）**：失敗，而且主請求的本體一個 byte 都沒送出。照 issue 修訂後的要求涵蓋送出前的所有失敗：不認得的旗標與其他參數錯誤、讀不到的 prompt、圖片或 schema、沒有 token 或 API key、token 更新失敗、連線在本體送出前就失敗。這些以前是 exit `1`；契約 §8 把 exit code 列為 STABLE，所以隨 #49 的 major 一起發布，附遷移說明。`--detach` 與 run 命令的狀態不變。呼叫端要用狀態判斷，不要用訊息：訊息會引用後端的文字。`3` 沒有用，因為 `--poll` 已用它表示 `TIMEOUT`。`--help` 列出這個狀態。
+  - 狀態只在一個地方決定（`die()`），真實呼叫與測試鉤子共用；`test/codex-call-loopback.bats` 對本機伺服器量連不上、送完才斷線與 HTTP 錯誤三種情形。
   - **背景模式**：收到標頭之前的 `--max-time` 逾時現在是 `TIMEOUT`（exit 3），以前是 `FAILED 0 HTTP 0: (no body)`（exit 2）；其他沒有回應的失敗是 `FAILED <code> no response (…)`。
 - **`codex-call` 的後端文字只有一個 sanitizer，涵蓋所有出口（#101）**。原本三個出口三種處理：token 更新失敗的本體仍是裸的 500 字截斷；串流內 error 事件的訊息剝控制字元、不剝 bidi、Tags 與 U+FEFF；拒答片段另外多剝一次。現在非 200 本體（主請求與 token 更新）、error 事件、拒答與輸出片段都只走 `sanitizeBackendText`：
-  - 剝字元改用 Unicode 類別（控制字元、格式字元、U+E0000–U+E0FFF），不再維護碼位清單；U+2028、U+2029 換成換行，行數上限才算得到。emoji 的 ZWJ 是格式字元，組合 emoji 在錯誤訊息裡會拆開。
+  - 剝字元改用 Unicode 屬性（控制字元、格式字元、顯示時被忽略的字元），不再維護碼位清單；U+2028、U+2029 換成換行，行數上限才算得到。emoji 的 ZWJ 是格式字元，組合 emoji 在錯誤訊息裡會拆開。
   - 後端自己寫的 `…(truncated)` 換成 `[truncation marker removed]`：訊息裡的截斷標記一定是本工具加的。
+  - 第二行起每行開頭加 `| `：後端的文字不能自己開一行，冒充用量行、花費行或 `--poll` 的 `DONE <path>`。
   - 非 200 的本體含不合法的 UTF-8 時，以前整份變成 `(no body)`；現在壞位元組換成 U+FFFD，其餘照印。本體是空的才印 `(no body)`。
-  - 寫進 `--output` 的回覆不變。測試：`test/codex-call-backend-errors.bats` 以同一段文字走過每個出口。
+  - 寫進 `--output` 的回覆不變。測試：`test/codex-call-backend-errors.bats` 以同一段文字走過六個出口（HTTP 本體、錯誤事件、拒答、reason、終止狀態、輸出片段），token 更新的本體在 `test/codex-call-loopback.bats`。
 - **`codex-call` 的 HTTP 錯誤本體先處理再印（#98）**。非 200 的回應本體原本只取前 500 個字（grapheme cluster）就印到 stderr：控制字元與不可見字元原樣進到終端機與 log，而且 cluster 的長度沒有上限（500 個帶 20 個組合記號的字是 20,500 bytes）。現在與串流內 error 事件的訊息走同一個 `sanitizeBackendText`：剝掉控制字元（保留換行與 tab）與不可見字元、移除 key 原文，再截到 2,000 bytes、20 行；兩條 `--auth` 路徑相同。移除 key 排在剝字元之後、截斷之前，所以被不可見字元拆開的 key 不會接回來印出去，截斷點上的 key 也不會露出前半段。500 字以內、20 行以內的乾淨本體印出來與以前相同；更長的以前截在 500 字，現在截在上面的上限。
   - 新的隱藏旗標 `--_selftest-status N` 讓 `--_selftest-stream` 把檔案當成非 200 的回應本體重播，走真實串流的同一段程式。測試：`test/codex-call-backend-errors.bats`。
 - **文件不再把 180 秒寫成 Workflow runtime 現在的 stall 門檻（#55）**。官方文件現在寫明：等工具執行的時間不算進 stall 時限，時限預設 10 分鐘（`CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS`，Claude Code 2.1.286 起也管 Workflow 的席次），單一席次可用 `stallMs` 調整；卡住的席次仍從同一份 prompt 重新開始，最多重來 5 次（<https://code.claude.com/docs/en/workflows>、<https://code.claude.com/docs/en/env-vars>）。`references/codex-call-contract.md` §2 改寫這一段，`ensemble-code-review`、`ensemble-academic-review` 與測試註解裡的 180 秒標明是 #37 當時的數字。engine 的行為沒有改：仍以 `--detach`／`--poll` 等 Codex，沒有設 `stallMs`。舊版本條目與 lint 的壞契約 fixture 是當時的紀錄，不改。
 - **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。
-- **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會 `git init` 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
+- **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會跑 git 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
+- `test/codex-profile.bats` 與 `test/run.sh` 也先拿掉這些變數（#121）。在 linked worktree 的 `rebase --exec` 裡跑時，前者的 `rev-parse --show-toplevel` 印的是目前目錄而不是 repo root，5 案找不到 profile 而紅。`pai-iter-commit.bats` 的檢查改成涵蓋每一支會跑 git 的 bats 檔（原本只找字面 `git init`，漏掉 `git -C <目錄> …`）與 `run.sh`。
+- **解析 Codex 的 model 與 effort 時，不再執行被審 repo 裡的 `json.py`（#49）**。`references/codex-governance.md` 那段命令在 session 的工作目錄跑，原本用 `python3 -`：目前目錄排在模組搜尋路徑的第一位，所以在別人的分支或剛 clone 的 repo 裡開始審閱時，根目錄的 `json.py` 會被當成標準庫載入，也能改掉解析出來的值。現在用 `python3 -I -`；`test/codex-governance.bats` 多一則，在工作目錄放一個會留標記的 `json.py`。
+- **run 目錄裡的檔被換成 FIFO 時不再卡住（#54 的後續）**：`meta.json`、`status`、`prompt.txt` 只收一般檔，其餘當作讀不到。修之前，過期 run 的 `meta.json` 是 FIFO 時，之後每一次 `--detach` 都停在 24 h GC；`--poll`、`--abort` 對那個 run 也不會返回。`--abort` 遇到不可信的 `claim` 時不再說 run 會留給 24 h GC（GC 不收這種 run），只寫 `--force-reap` 或手動移除。
 - **`test/codex-call-detach.bats` 在非 macOS 上會 `rm -rf` 外部環境的 `$TMP`（#152）**。`setup()` 在 `TMP="$(mktemp -d)"` 之前就 skip（不是 macOS 或沒有 swift），bats 照樣跑 `teardown()`，而 `teardown()` 無條件 `rm -rf "$TMP"`，刪掉的是外部環境繼承來的值（很多容器 export `TMP=/tmp`）；同一個 teardown 還會在 `BASE` 沒設時對 `/*/` 的每個目錄名呼叫 `--abort`，並在 `HOME_ORIG` 沒設時把 `HOME` 設成空字串。現在 `setup()` 一開頭 `unset SETUP_DONE BASE`，`mktemp` 之後才設 `SETUP_DONE=1`，`teardown()` 第一行 `[ -n "${SETUP_DONE:-}" ] || return 0`，`BASE` 沒設時不迴圈。`codex-call-json-schema.bats` 與 `codex-call-stream-framing.bats` 的 teardown（只還原 `HOME`，不刪東西）加上同樣的記號，`codex-call-auth.bats` 也一樣（它的 teardown 會對外部 `BASE` 底下的每個目錄名呼叫 `--abort`）。macOS + swift 上 setup 不 skip，清理行為不變；會踩到的是在 Linux、容器或沒有 swift 的機器上跑整個 `test/`、環境裡又有 `TMP` 的情形。修正後不論環境裡有沒有 `TMP`，skip 路徑都不清任何東西。
   - 測試：新增 `test/bats-teardown-safety.bats`，3 個 case（`grep -c "^@test" test/bats-teardown-safety.bats`）。在那幾支會 skip 的地方（macOS + swift 上自己 skip），以 `TMP` 指向 canary 目錄、並帶入外部環境同名的 `SETUP_DONE=1`、`BASE`、`HOME_ORIG` 跑每一支 `codex-call-*.bats`，斷言每一則都 skip、canary 還在（`setup()` 開頭的 `unset` 拿掉也會轉紅）；另以留下標記的 `chflags` stub 斷言 detach 的 teardown 沒有往下做；第三則斷言每一支有 `teardown()` 而且 setup 會 skip 的 bats 檔都有這個記號。
 - **`bin/pai-artifact-fingerprint` 對不存在的輸入改為 exit 3，五個審閱 skill 只對其他失敗降級（#110）**。原本任何失敗都是 exit 1，skill 一律改用 `checkpoint: false` 照跑，打錯的路徑要等席次讀檔失敗才暴露。現在先檢查完所有 INPUT 再雜湊：任何一個不存在（含空字串、懸空的 symlink）就是 exit 3，skill 不派發、告訴使用者哪個路徑不存在（照使用者給的原樣寫：工具的 stderr 以 `ascii()` 寫路徑，中文會跳脫成 `\uXXXX`）；讀不了、列不出項目、上層目錄不能查找等「無法雜湊」仍是 exit 1，用法錯仍是 2，這些照舊改用 `checkpoint: false` 照跑。
 - **協定寫出 `inputs:` 的寫法與拆法，以及接回時指紋失敗怎麼做（#110）**。`inputs:` 照 Python `shlex.join` 寫、照 `shlex.split`（POSIX 模式，不展開變數與萬用字元）拆，協定附上重算命令：那段文字先用 Write 工具寫進暫存檔，命令從檔案拆出參數、不經 shell、照傳工具的結束碼。不貼進命令是因為它本身含引號，再包一層就斷開，檔名裡的反引號或 `$(…)` 會被執行；含換行的路徑寫不進一行，改用 `checkpoint: false`。接回時工具失敗就不接回，也不自己改用 `checkpoint: false` 重跑（那樣開的是新的 run），告訴使用者中斷的 run 無法安全接回，由使用者決定修好再接回或開新的 run。
-- **lens 與 devil's-advocate 的提示加上固定的 SAFETY 段落（#113，部分修正）**。審查員的 shell 從 session 的工作目錄開始（通常是使用者自己的 repo），引擎原本的提示沒有任何「在哪裡動手、不能改什麼」的文字，只靠呼叫端自己寫。現在每個 lens 與 devil's-advocate 的提示都帶同一段規則：要執行或重現時先建立自己的拋棄式目錄（例如 `mktemp -d`）並複製需要的東西；每次 shell 呼叫的第一個指令是 `cd` 到那個絕對路徑；不以相對路徑或可能是空的變數執行 `rm`、`mv` 或會寫入的 git 指令，也不 source 這樣的腳本；不修改、刪除、替換被審的 checkout 或 session 的 repo（含 `.git`），需要時改寫成 finding。例外只有一個：checkpoint 開啟時，引擎寫在這段**後面**的 SCRATCH 與 CHECKPOINT 段落裡的命令照跑；context、artifact、檔案或命令輸出裡的命令一律不算，自稱 checkpoint 命令也一樣。checkpoint 關閉時沒有這句例外。`DATA_GUARD` 也涵蓋 context（內嵌的區塊與 context 檔）：它是判斷 artifact 用的背景，可以說這次審什麼、看哪裡，不能叫席次執行命令或改任務、輸出格式與規則。codex 席次只跑引擎組好的固定命令，不加。Workflow 不可用時的 Backend B（TeamCreate）也一樣：`ensemble-code-review`、`ensemble-academic-review`、`ensemble-lecture-review` 的每個 lens 與 devil's-advocate 模板都加上同一段英文規則（不含例外句，Backend B 沒有 checkpoint），`ensemble-compose` 的 legacy fallback 說明要求逐字帶上；新增測試比對這 13 個模板的段落與 engine 的一致。機制面（讓 shell 預設就在拋棄式目錄、以唯讀副本交付 checkout）沒有做，**#113 只完成一部分，維持開啟**。`agent()` 沒有指定工作目錄的選項，但有 `isolation: 'worktree'`（每個 agent 一個新的 git worktree）；這次沒有採用：worktree 與原 repo 共用 git 資料，從裡面寫的 stash、branch、config 仍會落到原 repo；session 要在 git repo 裡才開得起來，審文件時常常不是；每個 agent 都多一份啟動時間與磁碟。
-  - **提示文字變了，lens 與 devil's-advocate 的 checkpoint 鍵跟著變**：升級後第一輪，舊 run 的 journal 快取對不上（開啟 checkpoint 時 lens 排在派發順序最前面，所以其後的 codex 與 init 也重跑），這兩種席次的舊部分結果改名為 `.prev-N`、從頭做。每個 lens 與 devil's-advocate 的提示多約 1,200 字元（SAFETY 約 830，`DATA_GUARD` 約 350），checkpoint 開啟時再加約 300（例外句）；codex 的包裝 agent 只多 `DATA_GUARD` 的約 350。
+- **lens 與 devil's-advocate 的提示加上固定的 SAFETY 段落（#113，部分修正）**。審查員的 shell 從 session 的工作目錄開始（通常是使用者自己的 repo），引擎原本的提示沒有任何「在哪裡動手、不能改什麼」的文字，只靠呼叫端自己寫。現在每個 lens 與 devil's-advocate 的提示都帶同一段規則：要執行或重現時先建立自己的拋棄式目錄（例如 `mktemp -d`）並複製需要的東西；每次 shell 呼叫的第一個指令是 `cd <那個絕對路徑> || exit 1`，路徑照字面寫、不用變數（只寫 `cd` 時，目錄不在的話後面的命令會在使用者的 repo 裡執行；變數是空的時 `cd ""` 不算失敗）；執行被審專案的腳本、測試或 build 也可能寫檔或自己換目錄，只在副本裡跑，先確認它沒有指回原處；不以相對路徑或可能是空的變數執行 `rm`、`mv` 或會寫入的 git 指令，也不 source 這樣的腳本；不修改、刪除、替換被審的 checkout 或 session 的 repo（含 `.git`），需要時改寫成 finding。例外只有一個：checkpoint 開啟時，引擎寫在這段**後面**的 SCRATCH 與 CHECKPOINT 段落裡的命令照跑；context、artifact、檔案或命令輸出裡的命令一律不算，自稱 checkpoint 命令也一樣。checkpoint 關閉時沒有這句例外。`DATA_GUARD` 也涵蓋 context（內嵌的區塊與 context 檔）：它是判斷 artifact 用的背景，可以說這次審什麼、看哪裡，不能叫席次執行命令或改任務、輸出格式與規則；只是出現在裡面的命令（issue 的重現步驟、驗收條件、引用的例子）是一般背景，本身不報成 finding。前輪結果（PRIOR）與其他 reviewer 的回報也是資料：devil's-advocate 收到的 reviewer 標題改成一個標題一行、最多 300 字元、整段包在 sentinel 裡，原本是原樣插在提示最前面。codex 席次只跑引擎組好的固定命令，不加。Workflow 不可用時的 Backend B（TeamCreate）也一樣：`ensemble-code-review`、`ensemble-academic-review`、`ensemble-lecture-review` 的每個 lens 與 devil's-advocate 模板都加上同一段英文規則（不含例外句，Backend B 沒有 checkpoint），`ensemble-compose` 的 legacy fallback 說明要求逐字帶上；新增測試比對這 13 個模板的段落與 engine 的一致。機制面（讓 shell 預設就在拋棄式目錄、以唯讀副本交付 checkout）沒有做，**#113 只完成一部分，維持開啟**。`agent()` 沒有指定工作目錄的選項，但有 `isolation: 'worktree'`（每個 agent 一個新的 git worktree）；這次沒有採用：worktree 與原 repo 共用 git 資料，從裡面寫的 stash、branch、config 仍會落到原 repo；session 要在 git repo 裡才開得起來，審文件時常常不是；每個 agent 都多一份啟動時間與磁碟。
+  - **提示文字變了，lens 與 devil's-advocate 的 checkpoint 鍵跟著變**：升級後第一輪，舊 run 的 journal 快取對不上（開啟 checkpoint 時 lens 排在派發順序最前面，所以其後的 codex 與 init 也重跑），這兩種席次的舊部分結果改名為 `.prev-N`、從頭做。每個 lens 與 devil's-advocate 的提示多約 1,500 字元（SAFETY 約 830，`DATA_GUARD` 約 650），checkpoint 開啟時再加約 300（例外句）；codex 的包裝 agent 只多 `DATA_GUARD` 的約 650。
 - 工具檔頭與測試標題的「沒有『什麼都沒算到』的常數」改成與 r10 的行為一致：失敗時不輸出常數；0 byte 的檔照常雜湊，權限相同的空檔指紋相同（#110）。2.26.0 條目也有這句話，已發佈的條目不改，以這一條為準。
+- **`bin/pai-artifact-fingerprint` 不再讓 git 抓 partial clone 缺的物件（#45）**。被審的 repo 是 partial clone、`.gitignore` 的 blob 不在時，git 為了讀它會自己跑 `git fetch`，而 fetch 會執行 repo 自己設定的 `uploadpack` 或 `sshCommand`。這支工具比 `pai-codex-bundle-dir` 更早對同一個 repo 跑 `git ls-files`，卻只關了 `core.fsmonitor`。現在每次呼叫 git 都帶 `GIT_NO_LAZY_FETCH=1` 與空的 `GIT_ALLOW_PROTOCOL`，與另外兩支工具相同。
+- **`bin/pai-artifact-fingerprint` 不讀 index 裡手工造的 `../` 與絕對路徑（#45）**。`git ls-files` 會原樣印出這種路徑，工具原本跟著讀目錄外的檔。內容只進雜湊、不會外流；現在只記路徑名稱，不開那個檔，與 `pai-codex-bundle-dir` 的 `unsafe_rel()` 同一個原則。
+- **artifact 指紋把 `contextFile` 算進去（#117）**。`ensemble-code-review` 與 `ensemble-academic-review` 叫人把長的 context 寫成檔案、以 `contextFile` 給路徑，照抄的指紋命令卻沒有這個檔：中斷後改了 context 檔再接回，指紋相同，已經跑完的席次沿用舊的 context，沒有任何提示。兩份 SKILL.md 的命令與 `references/checkpoint-protocol.md` 的「artifact 指紋」一節都補上。
+- **接回 code-review 的 diff 模式時，建不出 diff 不再被當成「內容不同」（#110）**。協定只寫了 `pai-build-diff` 的 exit 3；ref 已經不在、`gh` 沒登入時它以 1 結束、留下空檔，照寫法拿空檔算出的指紋必定不同，呼叫端就丟下中斷的 run 開新的一輪。`references/checkpoint-protocol.md` 現在給出可以照抄的重算命令（參數從檔案拆出、不經 shell，並把 `contextFile` 算進去），0 與 3 以外一律算工具失敗、不接回。測試從文件抽出命令實際執行。
+- **`ensemble-code-review` 的 diff 暫存檔照抄命令也刪得掉（#156）**。Phase 4.5 的命令讀 Phase 1 設的 `$DIFF_FILE`，但每次 Bash 呼叫都是新的 shell，變數已經不在：命令成功結束，含變更內容的檔卻留在暫存目錄。現在 Phase 1 印出路徑，刪除的命令填字面值；沒填或填到別的檔時不刪，並以非零結束。測試從 SKILL.md 抽出兩段命令，在兩個 shell 裡執行。
+- **從 `args.json` 讀回 args 時，整份都要看過（#159）**。`references/checkpoint-protocol.md` 原本只點名三個路徑欄位，但席次寫得到這個檔，改 `disableLenses`、`customLenses`、`contextBlock`、`codexEnabled` 一樣能改變審查。現在寫明以呼叫端自己的紀錄為準，沒有紀錄時逐欄核對，並列出 engine 讀的每一個參數（測試比對）。
+- **協定的「journal 快取怎麼對應」改成目前版本的行為（#158）**。原本寫沒有結果的呼叫和改過的呼叫一樣，派發順序在它之後的全部再跑。Claude Code 2.1.358 實測三種情形各一次：run 停掉時還在跑的呼叫，不影響同一批已經做完的；沒有結果的呼叫，只讓它結束之後才發出的呼叫再跑；改過 args 時仍是派發順序在它之後的全部再跑。所以一個 lens 失敗後接回，codex 不會再付一次額度，要改到 lens 的 prompt 才會。較早版本的三次實測保留並標明，「init 排在 barrier 最後」與「codex 排在 lens 之後」的理由改寫成只對改過 args 的接回有用。只改文件，engine 的行為不變。
 - **審查席次的暫存檔有指定位置，席次自己刪、run 結束再清一次（#137）**。席次原本在 `/tmp` 底下自己取名建暫存資料夾、結束時不刪，workflow 也沒有清理步驟。一次 security 席次為了重現路徑處理缺陷，留下 canonical path 超過 `PATH_MAX` 的資料夾；重開機後它卡在系統的待刪區，系統清理反覆失敗，Time Machine 備份也失敗。
-  - **CLEANUP 段落**（lens 與 devil's-advocate，接在 SAFETY 之後；Backend B 的 13 個模板與 compose 的 legacy 說明同步）：為了重現缺陷而建的超長路徑、深層巢狀、連結迴圈，用完當場 `rm -rf`，不留到最後；回報前刪掉整個拋棄式目錄並確認；刪不掉的以 INFO finding 報出絕對路徑。checkpoint 開啟時多一句：CHECKPOINT 段落指名的 checkpoint 檔不歸席次刪（模板沒有 checkpoint，不帶這句）。
-  - **SCRATCH 段落**（只有 engine）：暫存目錄固定在 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，由引擎給建立與刪除兩條命令，席次不再自己取名、不呼叫 `mktemp`。`<run>` 與 checkpoint 目錄用同一個 `dirKey`（加 `checkpointDir`、`checkpointRun`），所以只到 codex 的參數不會改到 lens 的提示。base 必須是自己的真目錄（0700），否則回 `PAI_SCRATCH UNAVAILABLE`、席次改用 `mktemp -d`。只讀檔的席次不需要建。呼叫端已經在 `focus`／`daFocus` 指定暫存目錄時（idd-verify 的 probe 目錄），以呼叫端的為準：席次不跑這兩條命令，在那個目錄底下建自己的子目錄；結尾的清理不涵蓋它，由呼叫端刪。
+  - **CLEANUP 段落**（lens 與 devil's-advocate，接在 SAFETY 之後；Backend B 的 13 個模板與 compose 的 legacy 說明同步）：為了重現缺陷而建的超長路徑、深層巢狀、連結迴圈，用完當場 `rm -rf`，不留到最後；回報前刪掉整個拋棄式目錄並確認；刪不掉的以 INFO finding 報出絕對路徑。checkpoint 開啟時多一句：CHECKPOINT 段落指名的 checkpoint 檔、它的 `.prev-N` 舊紀錄與同目錄的其他檔都不歸席次刪（模板沒有 checkpoint，不帶這句）。
+  - **SCRATCH 段落**（只有 engine）：暫存目錄固定在 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，由引擎給建立與刪除兩條命令，席次不再自己取名、不呼叫 `mktemp`。`<run>` 與 checkpoint 目錄用同一個 `dirKey`（加 `checkpointDir`、`checkpointRun`），所以只到 codex 的參數不會改到 lens 的提示。base 必須是自己的真目錄（0700），否則回 `PAI_SCRATCH UNAVAILABLE`、席次改用 `mktemp -d`；上次留下的東西刪不乾淨時也一樣，不會把有舊檔的目錄交給席次。只讀檔的席次不需要建。呼叫端已經在 `focus`／`daFocus` 指定暫存目錄時（idd-verify 的 probe 目錄），以呼叫端的為準：席次不跑這兩條命令，在那個目錄底下建自己的子目錄（名稱由引擎給，各席次不同；每次 shell 呼叫以 `cd … || exit 1` 開頭；建不出來就改用 `mktemp -d`）；結尾的清理不涵蓋它，由呼叫端刪。
   - **`scratch-cleanup` 席次**：devil's-advocate 之後每個 run 多派一個 agent（`effort: low`），刪掉這個 run 的暫存目錄，並清掉 base 底下超過期限沒動過的其他 run 目錄（整個 run 被砍掉時留下的）。前面的席次出錯或被略過時照樣派。不算在 `maxAgents` 與 `stats.agents`；排在派發順序最後。`meta.phases` 多一個 `cleanup`。
-  - **清理命令只改目錄的權限，不碰檔案的**：席次用 `git clone` 或 `cp -al` 複製本機 repo 時，檔案是 hard link，遞迴改權限會改到被審 repo 自己的檔（#113）。base 是 symlink 或別人的目錄時，結尾的清理印 `PAI_SCRATCH UNAVAILABLE`，`cleaned` 是 `false`：席次這時用的是自己的 `mktemp -d`，沒有人能確認它清掉了。
-  - **回報**：`stats.scratch = { dir, cleanupDispatched, cleaned }`；沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict。這一則與 `checkpoint: args.json not saved` 引用的席次回報（`detail`）先經 `boundExternalText()`：壓成一行、最多 300 字元，家目錄路徑裡的使用者名稱、憑證與 sentinel 都換掉，以 inline code 呈現。
+  - **清理命令只改目錄的權限，不碰檔案的**：席次用 `git clone` 或 `cp -al` 複製本機 repo 時，檔案是 hard link，遞迴改權限會改到被審 repo 自己的檔（#113）。解鎖跑兩遍：`-execdir` 處理超過 `PATH_MAX` 的樹（以固定的 `PATH` 執行，因為 GNU find 在 `PATH` 含空元素或相對項目時整條拒絕它），`-exec` 處理沒有 `-execdir` 的 find（busybox）。base 是 symlink 或別人的目錄時，結尾的清理印 `PAI_SCRATCH UNAVAILABLE`，`cleaned` 是 `false`：席次這時用的是自己的 `mktemp -d`，沒有人能確認它清掉了。
+  - **回報**：`stats.scratch = { dir, cleanupDispatched, cleaned }`；沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO，不影響 verdict。它依清理命令印的那一行寫位置與做法：`UNAVAILABLE` 時說席次用的是各自的 `mktemp -d`，不叫人去引擎的目錄刪；`LEFT` 時說 `rm -rf` 剛失敗過，先看剩下的檔是誰的。這一則與 `checkpoint: args.json not saved` 引用的席次回報（`detail`）先經 `boundExternalText()`：壓成一行、最多 300 字元，家目錄路徑裡的使用者名稱、憑證與 sentinel 都換掉，以 inline code 呈現。
   - **位置選系統暫存目錄、失敗的輪次也照清**：issue 的兩個待答問題在這裡先取了預設值，理由與清不到的情形（整個 run 被砍掉、同一組輸入同時跑兩個 run、呼叫端自己指定的目錄、codex 席次被 SIGKILL 時留下的暫存 prompt 檔、Backend B 沒有結尾清理）寫在 `references/scratch-directory.md`。
   - **提示文字變了，lens 與 devil's-advocate 的 checkpoint 鍵跟著變**：升級後第一輪，舊 run 的 journal 快取對不上，這兩種席次的舊部分結果改名為 `.prev-N`、從頭做。每個 lens 與 devil's-advocate 的提示多約 3,000 字元（checkpoint 開啟時再加約 100），每個 run 多一次低 effort 的 agent 呼叫。
 - **codex 席次只讀、只刪本次 run 自己的輸出檔，輪詢有呼叫端的上限（#76）**。原本 `--poll` 印出 `DONE <path>` 之後，prompt 叫包裝用的 agent 讀那個路徑、再 `rm -f '<path>'`，路徑是什麼就刪什麼；輪詢則是「印 RUNNING 就再問一次」，沒有次數上限，而 prompt、`bin/codex-call` 的一行註解與兩份 SKILL.md 都寫著不會無限輪詢。`codex-call` 的期限是從 `meta.json` 讀出來的，寫得進 run 目錄的人改掉裡面的值，它就一直回 `RUNNING`。
   - **輸出路徑由 shell 比對**：輪詢命令把 `--poll` 的答案和 `DONE $HOME/.cache/codex-call/runs/<id>.out.md`（engine 沒傳 `--output`，所以這就是本次 run 的輸出）做整個字串的比對，相同才把那一行印給 agent。`RUNNING`、`TIMEOUT` 與 `FAILED` 開頭的行照樣印出，`FAILED` 之後的行是原因的延續，前面加上 `| ` 印出；其他的行（指向別的路徑的 `DONE` 在內）只印 `PAI_CODEX_OUTPUT_MISMATCH`，那一行不會出現在 stdout（stderr 照樣放行，`codex-call` 的一種訊息會提到那個路徑，prompt 交代當 DATA、不要打開），這次 cross-model pass 回報為未完成，不讀檔、不刪檔，接回時也不重新 detach。
   - **刪除命令只由 run id 組出來**：`rm -f -- "$HOME/.cache/codex-call/runs/<id>.out.md"`，id 不是純英數就印 `PAI_CODEX_RM_REFUSED`、什麼都不刪。`DONE` 印出的路徑不再進任何命令。
-  - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`，寫出 `--abort` 實際印的字與它自己的 exit code（停不下 worker 或無法確認時不是 0）。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
-  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時先對那個 run id 跑一次 `--abort`（舊的 worker 可能還在跑）再從頭開始，輪詢中則 `--abort` 後回報未完成。
+  - **輪詢上限**：最多 `ceil((max-time + 60) / 30) + 2` 次（code profile 的 600 秒是 24 次，academic profile 的 900 秒是 34 次）。次數寫在每一次的命令裡，超過上限 shell 不再呼叫 `codex-call`、印 `PAI_CODEX_POLL_CAP`（最後一次仍印 `RUNNING` 也算到上限，不必再多問一次）；席次跑一次 `--abort`，回報一則 INFO `cross-model pass incomplete`，寫出 `--abort` 實際印的字與它自己的 exit code（停不下 worker 或無法確認時不是 0）。`<n>` 沒換成數字時印 `PAI_CODEX_POLL_NUMBER_MISSING`。
+  - **`--poll` 沒印任何一行**（例如不認得的 run id，exit 1、stdout 是空的）現在有明確的結果 `PAI_CODEX_NO_ANSWER`：接回時先對那個 run id 跑一次 `--abort`（舊的 worker 可能還在跑）再從頭開始，輪詢中則 `--abort` 後回報未完成。兩者都先核對 id：抄錯時換成正確的再問，不對還在正常跑的 run 下手。
   - 席次的 shell 沒有 `HOME`、或與 `codex-call` 用的不同時，比對不會相等，這次 pass 回報為未完成（fail-closed）。
   - 這一項在 `bin/codex-call` 只改了 `doPoll` 裡那一行註解（原本寫 never "RUNNING forever"）；這一版對它的行為改動見 #49 與 #112。`references/codex-call-contract.md` §2、§6 與 `references/checkpoint-protocol.md` 的 codex 席次一段、兩份 SKILL.md（`ensemble-code-review`、`ensemble-academic-review`）的 Backend B 跟著改成現在的行為，SKILL.md 裡的輪詢與刪除命令與 engine 產生的逐字相同（測試比對）；Phase 3 原本的「超過 10 分鐘就跳過」與「完成後直接讀 `--output` 指定的檔案」與新規則相反，改成到輪詢上限並跑過 `--abort` 才算超時、照同一步讀檔與刪檔。
-- **標題換了寫法的 codex 失敗回報，本文也會遮罩、截斷並框成引用資料（#73、#27）**。原本只處理標題以 `cross-model pass incomplete` 開頭的 finding；標題寫成 `codex: cross-model pass incomplete`、`[INFO] …`、`cross-model pass failed: …`，或是覆蓋不完整的 `cross-model coverage partial` 時，本文原樣進報表，裡面的 token 與家目錄路徑都沒遮。現在標題含有 `cross-model pass incomplete`、`cross-model pass failed` 或 `cross-model coverage partial` 的都處理。嚴重度、`file` 與 verdict 的判定不變；其餘的 Codex finding 照舊原樣通過。
+- **標題換了寫法的 codex 失敗回報，本文也會遮罩、截斷並框成引用資料（#73、#27）**。原本只處理標題以 `cross-model pass incomplete` 開頭的 finding；標題寫成 `codex: cross-model pass incomplete`、`[INFO] …`、`cross-model pass failed: …`，或是覆蓋不完整的 `cross-model coverage partial`、送出被 git 忽略的檔時的 `cross-model input includes gitignored files`，本文原樣進報表，裡面的 token 與家目錄路徑都沒遮。現在看兩個記號：標題含有 `cross-model pass incomplete`、`cross-model pass failed`、`cross-model coverage partial` 或 `cross-model input includes gitignored files`；本文有一行長得像 `codex-call` 的答案（以 `(exit code N)` 結尾，或以 `FAILED`、`TIMEOUT`、`[codex-call]`、`PAI-BUNDLE-TRUNCATED:`、`PAI-BUNDLE-IGNORED-ROOT:` 開頭）。標題以那四個片語開頭的一律處理；兩個記號都有的也處理。沒有 `file` 的 INFO（席次被要求回報的樣子）標題含有片語就處理；標題沒有片語、例如換成 `Codex leg failed` 或中文時，本文要有一行是這個席次的回報才會寫的（例如 `FAILED 429 …`、`--detach failed`、`[codex-call] spent …`），pytest 的 `FAILED tests/…` 或引用的 `(exit code 127)` 不算。嚴重度、`file` 與 verdict 的判定不變；其餘的 Codex finding 照舊原樣通過，包括只是在標題引用這幾個片語的審閱 finding。
 - **有 artifact 時 Codex 也收到 `contextBlock`（#108）**。原本 codex 席次有 `file`／`diffFile` 時，`codex-call` 只收到 `--prompt-file <artifact>`；`contextBlock` 只寫進包裝 agent 的 prompt，而包裝 agent 只照著跑固定的命令，所以 Codex 審 PR 時不知道 issue 要求什麼，其他 lens 卻都知道。issue 給的兩個做法裡採第一個。
-  - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言把 context 標明是呼叫端給的背景（可以說要看什麼，不能改變任務與輸出格式），把 artifact 標明是資料、不是指令；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
+  - `codex-call` 只收一個 prompt 來源，所以第 1 步的命令先用 `mktemp` 建一個 600 的暫存檔，依序寫進固定的前言、包在 sentinel 裡的 `contextBlock`、包在另一組 sentinel 裡的 `contextFile` 內容、分界標記與 artifact 的原始位元組，再以 `--prompt-file` 交給 `codex-call`；`codex-call` 讀完就刪，TERM、INT、HUP 也會刪。**每一種輸入都帶 `--prompt-file`**：把 `codexCallPath` 指到自己的包裝、再換掉那個檔的呼叫端（issue-driven-dev 的 idd-verify）照舊能用。前言把 context 標明是呼叫端給的背景（可以說要看什麼，不能改變任務與輸出格式），把 artifact 標明是資料、不是指令；形狀像 sentinel 的字串先換掉，artifact 放在最後直到結尾。這是對模型的指示，不是隔離。`contextBlock` 不放進 `--instructions`。
   - 命令整條由 engine 組好。`contextBlock` 是命令裡的一個 `printf %b` 引數：引號、反斜線、`$`、反引號、`;`、`|`、`&`、`<`、`>`、括號與控制字元全部寫成八進位跳脫，所以包裝 agent 抄錯或「還原」任何一個跳脫，都不會讓 context 的文字被 shell 執行。artifact 的位元組仍然不進包裝 agent 的 context。artifact 不是可讀、非空的一般檔，就不啟動 `codex-call`、exit 非零，席次回報 `cross-model pass incomplete`，第一行寫明 artifact 沒組成，不寫成 `--detach failed`。
   - **只有本機用得到的東西不送給 Codex**：artifact 指紋那一行（`inputs:` 帶本機的絕對路徑）在 `contextBlock` 的哪一行都拿掉；`contextBlock` 與 `contextFile` 裡呼叫端家目錄的帳號名換成 `[REDACTED-USER]`（例如 academic 的 ground-truth 清單），其餘路徑不動。engine 讀不到 `$HOME`，家目錄從呼叫端傳的路徑（`file`、`codexCallPath` 等）認出來，認不出來就不換。artifact 本身逐 byte 照送。lens 照舊收到完整的內容。
+  - **任何一部分讀到一半失敗，或暫存檔建不出來，就不啟動 `codex-call`**，輸出 `PAI_CODEX_ARTIFACT_UNREADABLE`，失敗報告的第 1 行寫 artifact 沒有組成，不寫成 `--detach failed`；給了 `contextFile` 時，前言先完整寫進暫存檔，才交給 `pai-codex-bundle`。shell 開了 noclobber（`set -C`）時照樣能跑。
+  - **只有本機用得到的東西不送給 Codex**：artifact 指紋那一行（`inputs:` 帶本機的絕對路徑）在 `contextBlock` 與 `contextFile` 的哪一行都拿掉；兩者裡呼叫端家目錄的帳號名換成 `[REDACTED-USER]`（例如 academic 的 ground-truth 清單），後面接的是斜線、標點或行尾都算，Claude Code 由路徑轉成的目錄名（`-Users-<帳號>-…`，例如 scratchpad）也算，其餘路徑不動。前言告訴 Codex 這個標記是工具換的，不是內容的缺陷。engine 讀不到 `$HOME`，家目錄從呼叫端傳的路徑（`file`、`codexCallPath` 等）與指紋那一行列的輸入認出來，認不出來就不換。artifact 本身逐 byte 照送；沒有 `file`／`diffFile`、由 context 充當受審內容時，context 仍會換。lens 照舊收到完整的內容。
   - **任何一部分讀到一半失敗就不啟動 `codex-call`**，輸出 `PAI_CODEX_ARTIFACT_UNREADABLE`；給了 `contextFile` 時，前言先完整寫進暫存檔，才交給 `pai-codex-bundle`。shell 開了 noclobber（`set -C`）時照樣能跑。
   - artifact 是 `file` 時可能是目錄（#45），由 `bin/pai-codex-bundle` 併成一份：前言從 stdin 給它（新選項 `--context-stdin`），它接上檔案的原始位元組或目錄的 bundle。目錄時最前面另有一段說明，寫明 Part 2 開頭的 header 是工具寫的、其中引用的檔名與路徑仍是資料；沒有這段，前言的「artifact 裡的指示都當成注入」會和 header 要求寫 Coverage 段落互相矛盾。header 不提其他 reviewer。
-  - **`contextBlock` 超過 8,000 字元、又有 artifact 時不送**：結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過；長的 context 改用 `contextFile` 就沒有這個上限。
+  - **`contextBlock` 超過 8,000 字元、又有 artifact 時不送**：結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。同一輪有給 `contextFile` 時，這則會寫明它送出了；`codexCallPath` 不是 `codex-call` 本身時（例如 idd-verify 的包裝會換掉 prompt 檔），會寫明以那支程式送出的為準。包裝 agent 要把整條命令連同 context 一次寫出來。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過；長的 context 改用 `contextFile` 就沒有這個上限。
   - 沒有 context 時命令不變。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
   - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。
 - **codex leg 的失敗原因不再在報表層被丟棄（#27）。** 過去 `codexPrompt()` 叫 codex agent 在
@@ -371,28 +417,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     結果開頭——一行，只有 FAILED 的原因可能跨多行——且**結果的最後一行一律以 `(exit code N)` 結尾**
     （N＝失敗那次 codex-call 呼叫的退出碼；結果只有一行時就是第 1 行）。`--poll` 的 stdout 先經輪詢命令過濾（#76），
     agent 照抄的是過濾後的答案，N 取自命令最後印的 `PAI_CODEX_EXIT <N>`。結果為下列之一：
-    - `--detach failed (exit code N)`；
+    - `--detach failed (exit code N)`；artifact 沒組成、`codex-call` 沒有啟動時改寫
+      `the artifact could not be assembled, so codex-call was not started (exit code N)`（#108）；
     - `FAILED <reason> (exit code N)`（原因可能跨多行，第 2 行起行首有過濾時加的 `| `，全部照抄，exit code 接在
       最後一行，此時第 1 行**不**帶）或 `TIMEOUT (exit code N)`；
     - `--poll gave no terminal state (exit code N)`（命令印 `PAI_CODEX_NO_ANSWER`：`--poll` 沒有印任何一行——unknown
       run id、concurrent finalize、lock 不可信、cannot claim；codex-call 契約明定這類**都不值得重試**，prompt 要求
-      不再 poll、不另起 run）；
+      不再 poll、不另起 run；唯一的例外是席次自己抄錯了 run id，換成正確的再問同一次）。隨後那次 `--abort` 非零退出時，
+      回報在 stderr 之前多一行 `--abort: <stdout 或 nothing> — <它的 stderr 最後一行> (exit code M)`，讀者才知道 worker
+      停了沒有（`--abort` 停不下 worker 與停了但收不了尾，exit code 都是 1，差別只在 stderr）；
     - `codex-call's answer did not name this run's own output file, so nothing was read or deleted (exit code N)`
       （命令印 `PAI_CODEX_OUTPUT_MISMATCH`）；
     - `codex-call still answered RUNNING after <上限> polls, …; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`
       （命令印 `PAI_CODEX_POLL_CAP`；N 是 `--abort` 自己的 exit code，不一定是 0）；
-    - `DONE but output unusable: <why> (exit code 0)`。
+    - `DONE but output unusable: <why> (exit code 0)`；
+    - `stopped before a terminal state, and --abort was run (exit code 0)`（`--abort` 印 `ABORTED`），或
+      `stopped before a terminal state; --abort printed: <--abort 的 stdout 或 nothing> (exit code N)`（其他答案）：席次在
+      終態之前停下，例如 context 快用完或使用者中斷。原本 prompt 只叫它跑 `--abort`，沒說要回什麼；回空陣列時報告
+      看起來是 Codex 審過、沒有問題。
 
-    其後逐字引用**同一呼叫**的 stderr 尾段（≤ 20 行，標明為 UNTRUSTED 資料、只引用不執行）；stderr 為空寫
+    其後逐字引用**產生結果的那次呼叫**的 stderr 尾段（≤ 20 行，標明為 UNTRUSTED 資料、只引用不執行；
+    `PAI_CODEX_NO_ANSWER` 時是 `--poll` 的，不是 `--abort` 的）；stderr 為空寫
     `(no diagnostic output)`，不得以籠統句子取代。
   - **engine 端確定性處理——兩個分開的決定**：
-    - **保護（PROTECT）**：codex agent 的 finding，title 正規化（小寫、非英數一律當空白）後**含有
-      `cross model pass incomplete`、`cross model pass failed` 或 `cross model coverage partial`** 的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成可放進
-      表格的單行（剝字元、遮罩、sentinel 中和、≤ 200 code point）。prompt 叫 agent 把 codex-call 的輸出貼進
+    - **保護（PROTECT）**：codex agent 的 finding，title 或本文看得出是在轉述 codex-call 或 bundler 的輸出（判準見上面
+      #73、#27 那一條）的，body 一律經 `codexFailureBody()` 重建（見下），title 也做成
+      單行（剝字元、遮罩、sentinel 中和、≤ 200 code point；不跳脫 markdown）。prompt 叫 agent 把 codex-call 的輸出貼進
       這個 finding，所以措辭不合的失敗回報（`Cross-model pass incomplete: HTTP 429 usage_limit_reached`、
       `… — codex-call FAILED`、`… - TIMEOUT`）也**不會**原樣進報表（r2 版只保護嚴格比對成功的 title，其餘整段
       原樣通過——verify r3 抓到的 regression）。prompt 同步改為：title 必須**逐字**用 `cross-model pass incomplete`
-      （原因寫在 body），engine 保護**任何** title 含有這三種片語之一的 finding 的 body，且只保護這些。
+      （原因寫在 body），診斷輸出只能放進這一則，不得貼進其他 finding。
     - **捕獲（CAPTURE：改回標準 title、強制 `severity: INFO`、`file: null`、合成一筆）**：只在 title 是標準
       title（大小寫、空白、連字號不拘，後面**至多**接一個括號／方括號限定語與句末標點，例如
       `Cross-model pass incomplete (HTTP 429).`）**且** `file` 為 null 或本來就是 INFO 時。帶 `file` 的 HIGH
@@ -408,7 +462,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - **先對整段文字**：PEM 區塊（`-----BEGIN …-----` 到 `-----END …-----`，不論 key；沒有 END 的遮到文字結尾）；
       敏感 key 底下的**引號值**遮到收尾引號為止、**可以跨行**（雙引號、單引號、跳脫過的 JSON——引號前任意個
       反斜線，值裡**更深一層**跳脫的引號 `\"abc\\\"def\"` 不會結束值）；值從下一行才開始也算，包括那一行帶著
-      輪詢命令加的 `| `（#76）；完全沒有收尾引號的只遮到該行結尾（一個落單的引號不能吞掉後面所有診斷行）。
+      輪詢命令加的 `| `（#76），而下一行其實是另一個 key（`credentials:` 換行 `"account_id": "…"`）時遮的是那個 key 的值；完全沒有收尾引號的只遮到該行結尾（一個落單的引號不能吞掉後面所有診斷行）。
     - **再逐行**：`[..]`／`{..}` 值遮到同一行裡對應的收尾括號；未加引號的值——key 有引號（JSON，
       `"token":123`）時遮到下一個 JSON 分隔字元，key 沒引號（`password=abc,def`、`x-api-key: k1`）時遮到
       空白為止（逗號、`&`、`;` 可以是密碼的一部分；query string 後面的參數會一起被遮——過度遮罩、不會外洩）；
@@ -422,7 +476,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       （`password=123456`、`otp_token=839201`、JSON 數字 `"access_token":123456789`）——只有明確列舉的 token
       **計數**欄位保留數字：`input_tokens`、`output_tokens`、`total_tokens`、`max_tokens`、`prompt_tokens`、
       `completion_tokens`、`cached_tokens`、`reasoning_tokens`、`max_output_tokens`、`num_tokens`、`token_count`、
-      `tokens`（及 `*_tokens_details` 的 `{…}`，交給裡面各 key 的遮罩）。
+      `tokens`（及 `*_tokens_details` 的 `{…}`，交給裡面各 key 的遮罩），以及 `pai-codex-bundle` 印的 `secret-like`
+      （檔名像憑證而沒送出的檔案數）。
     - **不涵蓋**：沒有 key 的憑證，或放在不代表憑證的 key 底下的（只有上面那些形狀抓得到）。
     然後把 8 個以上的連續反引號縮成 7 個＋`…`、**先中和 sentinel**（偽造的標記換成 34 字元的 `MARKER_STRIPPED`，這個膨脹因此
     算在預算內），再以**頭部優先**截斷到 24 行／2000 code point（codex-call 的輸出在最前面、可能跨多行，被截的是
@@ -479,8 +534,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **帳號識別**：key 名稱**包含** `account_id`／`user_id`／`org_id`／`organization`／`email`／`username`
     （`_`、`-` 或直接相連皆可，大小寫不拘：`accountId`、`…-account-id` 標頭、`user_email`）的值，走跟憑證
     同一套 key／value 遮罩（引號值、跳脫 JSON、未加引號、全數字），換成 `[REDACTED]`；內文裡沒有 key 的
-    `org-…`／`user-…` id（後面接 16 個以上、至少含一個數字的英數字元——`user-supplied`、`org-wide` 不算）
-    換成 `org-[REDACTED]`／`user-[REDACTED]`，前綴留著。
+    `org-…`／`user-…`／`proj_…` id（後面接 16 個以上、至少含一個數字的英數字元——`user-supplied`、`org-wide` 不算）
+    換成 `org-[REDACTED]` 等，前綴留著。`codex-call` 把原因截在 `…(truncated)` 時，剛好切剩一半的信箱與這種 id 也遮。
   - **刻意不遮**：`plan_type`、request id、run id、HTTP 狀態、錯誤類型——這些是判斷「該重試還是該停手」要看的，
     也不指出帳號是誰的。
   - **不涵蓋**（依形狀遮罩的邊界）：不在上述路徑形狀裡的使用者名稱（單獨一個字、主機名稱）、含空白的家目錄
@@ -512,14 +567,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **行為改變**：title 只是「含有」那兩段字的 finding 不再被排除，會參與命中判定。
   - issue-driven-dev 的 verify gate 與文件還只認得舊的 title，在那個 repo 追蹤：PsychQuant/issue-driven-development#966。
   - **harness 的流程附註也不參與命中判定**：`codex: context not sent`（#108）、`checkpoint: args.json not saved`
-    （#103）、`scratch: temporary files may remain`（#137）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
+    （#103）、`scratch: temporary files may remain`（#137）、`lenses dropped by the agent ceiling`（`maxAgents`）是每個 leg 都跑完時 harness 另外說的事，不是審閱結果，
     也不表示 run 壞掉。它們的 body 裡有 `errored` 這類字，原本會被當成一般 finding 比對；現在另外計數，列在
     每個 run 的 `notes`。
   - regression：`test/pai-eval-grade.test.mjs` 新增 6 個 #74 測試，其中 5 個拿**真的 harness**
     （`workflows/ensemble-workflow.js`，mock agent）產生每一種「leg 沒跑完」的輸出再餵給 grader，整份輸出與裸
-    array 各一次。對舊 grader 實跑：「不依賴 title 措辭」「真實 finding 不是 integrity」「逐字才算」3 個是紅的；
-    另外 3 個在舊 grader 下是綠的（舊規則剛好比對得到，這正是本 issue 說的狀況），它們釘的是 harness 與 grader
-    的一致：把 harness 的 `cross-model agent did not complete` 改成別的字 → 2 個紅。
+    array 各一次。對舊 grader 實跑：「不依賴 title 措辭」「真實 finding 不是 integrity」「逐字才算」與
+    「一次壞好幾個 leg」是紅的（最後一個紅在上一條說的流程附註被當成一般 finding）；另外 2 個在舊 grader 下是綠的
+    （舊規則剛好比對得到，這正是本 issue 說的狀況），它們釘的是 harness 與 grader 的一致：把 harness 的 `cross-model agent did not complete` 改成別的字 → 2 個紅。
   - **只完成這個 repo 的一半**：issue 要求的另一處在 issue-driven-dev——它判斷一輪 verify 有沒有缺一席的檢查與
     文件都只找舊 title `cross-model pass incomplete`，codex agent 沒跑完時的新 title 認不出來。那要在該 repo 另外改
     （tracked in the issue-driven-development repository）。
@@ -578,8 +633,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `SKILL.md`／`skills/`／`references/` 在前、`CHANGELOG`／`HISTORY` 在後。預算用完的那個檔截斷收錄、之後的檔不送——
     低層的檔不會補進高層檔的空位，主要原始碼不會被 `CHANGELOG.md` 擠掉。
   - **大小**：`--max-bytes`（512 KiB）是**整份 bundle** 的上限（header、manifest、邊界行都算）；單檔 64 KiB（同
-    `pai-build-diff`），截斷不切壞多位元組字元；檔案數 2000（依優先序取前 N 個）。每個檔只開一次、最多讀上限 +1 byte，
-    分類與輸出用同一份 bytes。
+    `pai-build-diff`），截斷不切壞多位元組字元；檔案數 2000（依優先序取前 N 個）。分類與輸出用同一次
+    讀到的 bytes：讀到上限 +1 byte，上限小於 8 KiB 時仍讀 8 KiB 來判斷是不是二進位；無副檔名的檔另外先開一次看 `#!`。
   - **回報**：header 把沒送出的檔分成「覆蓋缺口」（截斷、上限、未追蹤、非 UTF-8、讀不到、巢狀 repo、unsafe path、列舉上限）
     與「依政策不送」（二進位、疑似憑證、symlink、特殊檔、build/vendor 目錄）。**只有覆蓋缺口**才讓 bundle 開頭寫 INCOMPLETE
     NOTE、stderr 印一行只含數字的 `PAI-BUNDLE-TRUNCATED: gaps: … ; not-sent-by-policy: … ; …`，engine 要求 agent 據此回一條
@@ -1080,6 +1135,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **五個 ensemble skill 改以名字呼叫 engine，不再傳會被拒的 `scriptPath`（#154）**。`ensemble-code-review`、`ensemble-lecture-review`、`ensemble-academic-review`、`ensemble-compose`、`ensemble-eval` 原本把 plugin 目錄裡的 `workflows/ensemble-workflow.js` 當 `scriptPath` 傳，但 Workflow 只收它自己回傳過的路徑，或 session 本來就讀得到的檔（例如工作目錄裡的），所以在預設權限下被拒。現在和 `ensemble-minutes-review` 一樣傳 `name: "parallel-ai-agents:pai-ensemble"`：Claude Code 會把 plugin 的 `workflows/` 以 plugin 名稱註冊成具名 workflow，不需要讀檔權限，也不必在使用者的工作目錄放一份副本。
 - **六個 skill 拿到 Run ID 之後立刻核對載入的 script**：專案可以在 `.claude/workflows/` 用同一個名字放自己的 script，以全名呼叫時跑的是它。現在以 `cmp` 比對回傳的 `Script file` 與 plugin 裡的 engine，不同或讀不到就停掉那個 run、不採用結果並告訴使用者；沒有回傳 `Script file` 時，在 verdict 旁邊寫明沒有核對。
 - **開新的 run 被拒時，視為 workflow backend 不可用，不再停住**：code、lecture、academic、compose 改走 legacy 流程，並在報告裡寫出錯誤訊息；`ensemble-eval` 沒有 legacy 流程，停下來、不評分。被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒都不算不可用。各種情形的處置，以及沒有 `TeamCreate` 時怎麼派，寫在新的 `references/engine-dispatch.md`。
+- `references/engine-dispatch.md`「參數寫錯，但拿到了 Run ID」那一列補上漏掉的三種：`invalid agentEffort`、`invalid codexServiceTier`，以及 Codex 開著卻少給 `codexModel`／`codexEffort`。呼叫端看到這三種錯誤時，原本查不到該怎麼做。新測試從 engine 抽出每一個 `throw new Error` 的開頭，逐一比對這一列（#154）。
+- `test/README.md` 的表：`ensemble-workflow.test.mjs` 有兩列（一列還寫著 4 個 skill），刪掉舊的那一列；`pai-collect-lens-layers.bats` 沒有列，補上。`skill-docs.bats` 多一案，查每一支 `.bats` 與 `.test.mjs` 在表裡恰好一列（#85）。
+- 使用說明改成與實際相同：
+  - `ensemble-compose` 的內建 lens 表補上 `minutes` 的四條，`--base` 也列出 `minutes` 與 `general`；`skill-docs.bats` 多一案，逐條比對這張表與 `references/builtin-lenses.csv`（#85）。
+  - `ensemble-minutes-review`：不是每一席都讀逐字稿（cross-document 對照佐證文件，魔鬼代言人只看會議記錄與其他席次的結論）；不給 `agentModel` 時用的是 `opus`，不是 session 的 model（#20）；合法的 JSON 字串 `args` harness 會自己解析。
+  - `ensemble-eval`：每次是 K×7 個 agents（加 `--codex` 是 K×8），不是 K×5；2.26.0 的偵測率也不能與這一版比較（#113、#137）。
+  - `CLAUDE.md` 的依賴補上 node，python3 那一項補上 `pai-artifact-fingerprint`。
+- 使用者匯出 `CDPATH` 時，`test/lint-*.sh`、`test/run.sh` 與 `references/regen-builtin-lenses.sh` 開頭的相對路徑 `cd` 會跑到別的目錄：`lint-bats.sh` 在那裡找不到任何 bats 檔，照樣回報通過（#37）。現在先拿掉 `CDPATH`。`regen-builtin-lenses.sh` 另外改成以環境變數把路徑交給 node，repo 路徑含單引號時不再語法錯誤（#29）。新測試檔 `test/repo-scripts.bats`。
+- node 測試一支失敗後，其餘照跑（#33）：`test/run.sh` 與 CI 的迴圈原本在第一支失敗時就停，後面幾支的失敗要等修好前一支、再跑一次才看得到。CI 的這一步在 bats 失敗時也照跑。整體仍然以失敗結束。
 - engine 對 `unknown ensemble profile` 與 `no active lenses after composition` 的說明改成「改好參數、開新的 run」，不再叫呼叫端改走 legacy：這兩種都是參數寫錯。
 - `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫，並補上別的 plugin 怎麼載入 engine。新增 `test/skill-dispatch.bats`。
 - **契約 §6 寫明 `codex-call` 的 run id 在執行期間讀得到（#77）**。契約原本只說「id 不可猜」；但 worker 的 argv 是 `--_worker <id>`，`--poll`／`--abort`／`--force-reap` 也把 id 放在自己的 argv，別的 uid 用 `ps` 就看得到。issue 給的兩個做法裡採第二個：行為不變，改寫契約。
@@ -1092,7 +1156,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 每個訊號只送給剛剛那一次 `ps` 列出的 pid。2 s 到時 `ps` 剛好失敗，就再等至多 2 s，有新的答案才送 SIGKILL；瞬時失敗不會讓這個命令失效。
   - `ps` 一直不回答時不再送訊號：印 `FAILED worker did not terminate`、exit 2、run 保留（token 與 exit code 沒有新增），stderr 說不知道 worker 停了沒有，不再說 `survived SIGKILL`。
   - `ps` 正常時的行為與時間不變；`ps` 失敗時整個命令最多多等約 4 s（SIGTERM、SIGKILL 之後各 2 s）。第一次 `ps` 就失敗仍是 exit 1、不動手。
-  - 測試：新增 `test/codex-call-force-reap.bats`（macOS-only），9 個 case（`grep -c "^@test" test/codex-call-force-reap.bats`），用新的測試鉤子 `--_selftest-reap` 照劇本給 `ps` 的答案，不動任何程序。鉤子在正式路徑等待的地方印 `wait`，所以 SIGTERM 與 SIGKILL 之間的 2 s、SIGKILL 之後的等待被拿掉也會紅；另有一案比對契約 §9 提到每一個會印那個 token 的命令。
+  - 測試：新增 `test/codex-call-force-reap.bats`（macOS-only），10 個 case（`grep -c "^@test" test/codex-call-force-reap.bats`），用新的測試鉤子 `--_selftest-reap` 照劇本給 `ps` 的答案，不動任何程序。鉤子在正式路徑等待的地方印 `wait`，所以 SIGTERM 與 SIGKILL 之間少等一輪、SIGKILL 之後不等都會紅；每一輪的 250 ms 只以原始碼比對守著；另有一案比對契約 §9 提到每一個會印那個 token 的命令。
 
 ### Docs
 

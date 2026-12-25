@@ -92,6 +92,30 @@ row() { grep -F "| **$1" "$DISPATCH"; }
   [[ "$(row '有 Run ID，席次跑到一半')" == *'不是 backend 不可用'* ]]
 }
 
+# engine 開頭的參數檢查：每一個 `throw new Error` 的訊息，取到第一個 `${` 為止
+throw_prefixes() {
+  python3 -I - "$ENGINE" <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+for m in re.finditer(r"^ *throw new Error\(\s*(.)", src, re.M):
+    lit = re.match(r"`([^`$]+)", src[m.start(1):])
+    if not lit: sys.exit("看不懂的 throw：" + src[m.start():m.start() + 80])
+    print(lit.group(1).strip())
+PY
+}
+
+@test "engine 因為參數寫錯而丟出的每一種錯誤，處置表那一列都列出來（#154）" {
+  local line p n=0
+  line="$(row '參數寫錯，但拿到了 Run ID')"
+  throw_prefixes > "$BATS_TEST_TMPDIR/prefixes"
+  while IFS= read -r p; do
+    n=$((n + 1))
+    [[ "$line" == *"\`$p"* ]] || { echo "處置表沒有列：$p"; return 1; }
+  done < "$BATS_TEST_TMPDIR/prefixes"
+  echo "throw 的個數：$n"
+  [ "$n" -ge 7 ]
+}
+
 @test "engine-dispatch.md：拿到 Run ID 就核對；停下來時只有開新的 run 才刪暫存檔（#154）" {
   local text
   text="$(sed -n '/^## 啟動後先核對/,/^## 停下來時/p' "$DISPATCH" | tr -d '\n')"

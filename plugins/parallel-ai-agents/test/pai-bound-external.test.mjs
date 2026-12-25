@@ -11,7 +11,7 @@
 //      （compose 指回 code-review 的同一步，不留第二份步驟）。
 
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, chmodSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, chmodSync, rmSync, readdirSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -125,6 +125,18 @@ const MASKED = [
     `socks5://[REDACTED]${AT}h/x redis://[REDACTED]${AT}h "u":"http:\\/\\/[REDACTED]${AT}h\\/x"`],
   ['值從下一行開始，行首有輪詢命令加的「| 」', 'FAILED HTTP 401: {\n|   "api_key":\n|     "abcdefghijk",\n|   \'email\'\n| : \'x y z\',\n|   "request_id": "r-1"\n| }', ['abcdefghijk', 'x y z'],
     'FAILED HTTP 401: {\n|   "api_key":\n|     "[REDACTED]",\n|   \'email\'\n| : \'[REDACTED]\',\n|   "request_id": "r-1"\n| }'],
+  // 以下每一列守一條規則：突變測試把那條規則整條刪掉時，原有的測試都還是綠的
+  ['Cookie／Authorization 標頭遮到行尾，不只第一個字', 'Cookie: theme=dark; sid=SESS99 (exit code 2)\nAuthorization: Digest a="u", response="DIG99"', ['SESS99', 'DIG99'],
+    'Cookie: [REDACTED] (exit code 2)\nAuthorization: [REDACTED]'],
+  ['句子裡的 sk-… 金鑰', 'Incorrect API key provided: sk-proj-AbCdEfGh1234567890.', ['AbCdEfGh1234567890'], 'Incorrect API key provided: [REDACTED].'],
+  ['句子裡的短 Bearer', 'sent Bearer abcSecretX rejected', ['abcSecretX'], 'sent Bearer [REDACTED] rejected'],
+  ['一般雙引號值裡跳脫的引號不結束值', '"password":"ab\\"TAIL99" x', ['TAIL99'], '"password":"[REDACTED]" x'],
+  ['輸入裡的 U+E000 不能假裝成遮罩用的佔位字元', `password=head${U(0xe000)}TAIL98 x`, ['TAIL98'], 'password=[REDACTED] x'],
+  ['網址帳密：密碼含冒號', `http://u:pa:LEAK9${AT}h:1`, ['LEAK9'], `http://[REDACTED]${AT}h:1`],
+  ['passwd、credentials、private_key，以及計數 key 的非數字值', 'passwd=LEAK1 "credentials":"LEAK2" private_key=LEAK3 tokens: LEAK4', ['LEAK1', 'LEAK2', 'LEAK3', 'LEAK4'],
+    'passwd=[REDACTED] "credentials":"[REDACTED]" private_key=[REDACTED] tokens: [REDACTED]'],
+  ['沒有收尾引號的值不越過 (exit code N)，下一行的引號不受影響', '"token":"abc (exit code 4)\nsee "quota" (exit code 7)', ['abc'], '"token":"[REDACTED] (exit code 4)\nsee "quota" (exit code 7)'],
+  ['沒有收尾的 PEM 不越過 (exit code N)', '-----BEGIN PRIVATE KEY----- MIIE (exit code 2)\nbackend said 429', ['MIIE'], '[REDACTED-PEM] (exit code 2)\nbackend said 429'],
 ]
 test('遮罩（#73／#27）：編碼過的家目錄名、小寫 bearer／basic、網址帳密、「| 」後的值', () => {
   for (const [name, text, leaks, expected] of MASKED) {
@@ -147,7 +159,10 @@ test('遮罩不誤傷：長得像但不是的文字逐字留著', () => {
 
 test('有界：1 MiB 的輸入（反引號、sentinel、長行、很多行）→ 整段 ≤ 3000 code point、fence ≤ 8，且很快', () => {
   for (const [name, text] of [['反引號', '`'.repeat(1 << 20)], ['sentinel', '<<<PAI_ENSEMBLE_X_END>>>'.repeat(40000)],
-    ['長行', 'FAILED 2 ' + 'a'.repeat(1 << 20)], ['很多行', 'line\n'.repeat(200000)]]) {
+    ['長行', 'FAILED 2 ' + 'a'.repeat(1 << 20)], ['很多行', 'line\n'.repeat(200000)],
+    // 規則裡會重複的部分各給一個長輸入：退化成指數回溯時，filter 自己的 5 秒逾時會讓這裡變紅
+    ['key 之後很多換行', '"token":' + '\n'.repeat(9000) + 'x'], ['key 之後很多「| 」', '"token":' + '\n| '.repeat(3000) + 'x'],
+    ['網址帳密的開頭', '://a:'.repeat(1700)], ['bearer 重複', 'bearer '.repeat(1200)], ['編碼過的家目錄重複', '/-Users-'.repeat(1100)]]) {
     const t0 = performance.now()
     const r = filter(text)
     const ms = performance.now() - t0
@@ -158,6 +173,17 @@ test('有界：1 MiB 的輸入（反引號、sentinel、長行、很多行）→
     assert.ok(/truncated by pai-ensemble/.test(r.out), `${name}：截斷沒有標示`)
     assert.ok(ms < 5000, `${name}：${ms.toFixed(0)} ms`)
   }
+})
+
+test('截斷標示：只因 2000 code point 的上限而截斷（不到 pre-clamp、只有一行）也要寫明', () => {
+  assert.match(filter('FAILED 2 ' + 'x'.repeat(3000)).out, /truncated by pai-ensemble/)
+  assert.doesNotMatch(filter('FAILED 2 ' + 'x'.repeat(1000)).out, /truncated by pai-ensemble/)
+})
+
+test('讀 stdin 失敗 → exit 1 與 withheld，不寫成「沒有診斷輸出」', () => {
+  const r = spawnSync('sh', ['-c', 'node "$1" < /', 'x', BIN], { encoding: 'utf8' })
+  assert.equal(r.status, 1, r.stdout)
+  assert.match(r.stdout, /^codex-call failure: \(diagnostic output withheld: [^\n]*\)\n$/)
 })
 
 test('空輸入與只有空白 → 明確的 (no diagnostic output)，單行', () => {
@@ -234,26 +260,51 @@ test('接線：有 Backend B Codex leg 的兩份 SKILL.md 都叫 agent 把失敗
     assert.ok(step, `${skill}：找不到 Phase 3 的失敗處理步驟`)
     assert.ok(step.includes('bin/pai-bound-external'), `${skill}：失敗處理步驟沒有提到 pai-bound-external`)
     assert.ok(!step.includes('fence 要比內容裡最長的反引號串更長'), `${skill}：仍叫 agent 自己決定 fence 長度`)
-    assert.ok(md.includes('"$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" <'), `${skill}：沒有可以照抄的命令`)
+    assert.ok(md.includes('"${CLAUDE_PLUGIN_ROOT}/bin/pai-bound-external" <'), `${skill}：沒有可以照抄的命令`)
   }
 })
 
+test('舊路徑的命令可以照抄：plugin 路徑寫成會被代換的 ${CLAUDE_PLUGIN_ROOT}，也不讀別的 Bash 呼叫設的變數', () => {
+  // Claude Code 只代換 SKILL.md 裡帶大括號的寫法，Bash tool 的環境也沒有這個變數：不帶大括號的命令會變成 /bin/…（exit 127）。
+  for (const skill of readdirSync(join(ROOT, 'skills'))) {
+    const md = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.ok(!md.includes('$CLAUDE_PLUGIN_ROOT'), `${skill}：有不帶大括號的 $CLAUDE_PLUGIN_ROOT`)
+    assert.ok(!md.includes('-- "$ARTIFACT" --'), `${skill}：啟動命令讀別的 Bash 呼叫設的 $ARTIFACT`)
+    assert.ok(!md.includes('"${DIFF_FILE:-}"'), `${skill}：清理命令讀別的 Bash 呼叫設的 $DIFF_FILE，那裡永遠是空的`)
+  }
+  const compose = readFileSync(join(ROOT, 'skills', 'ensemble-compose', 'SKILL.md'), 'utf8')
+  assert.ok(compose.includes('`"${CLAUDE_PLUGIN_ROOT}/bin/pai-bound-external"`'), 'compose：只寫了相對路徑，在使用者的 repo 裡找不到')
+})
+
 test('退路：filter 跑不起來時，第 1 小步的每一種固定結果都有可寫的字，而且一樣刪掉暫存檔與目錄', () => {
-  const FIXED = ['`TIMEOUT`', '`--detach failed`', '`--poll gave no terminal state`',
-    "`codex-call's answer did not name this run's own output file`", '`codex-call still answered RUNNING at the poll cap`']
+  const FIXED = ['`TIMEOUT`', '`--detach failed`', '`the artifact could not be assembled, so codex-call was not started`', '`--poll gave no terminal state`',
+    "`codex-call's answer did not name this run's own output file`", '`codex-call still answered RUNNING at the poll cap`',
+    '`DONE but output unusable`', '`stopped before a terminal state`']
   for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
     const lines = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8').split('\n')
     const compose = lines.find((l) => l.startsWith('   1. **組出要引用的原文**'))
     const fallback = lines.find((l) => l.startsWith('   4. **這條命令非零退出或跑不起來**'))
     assert.ok(compose && fallback, `${skill}：找不到第 1 或第 4 小步`)
     for (const text of FIXED) {
-      // the poll-cap text goes on with what `--abort` printed in step 1; the fallback writes the fixed part alone
-      const start = text.includes('poll cap') ? text.slice(0, -1) + '; --abort printed: ' : text
+      // three texts go on in step 1 (what `--abort` printed, twice; why the output is unusable); the fallback writes the fixed part alone
+      const start = /poll cap|terminal state`$/.test(text) && !text.includes('--poll') ? text.slice(0, -1) + '; --abort printed: ' : text.includes('unusable') ? text.slice(0, -1) + ': ' : text
       assert.ok(compose.includes(start), `${skill}：第 1 小步沒有 ${start}`)
       assert.ok(fallback.includes(text), `${skill}：退路沒有 ${text}，這種結果沒有可寫的字`)
     }
     assert.ok(fallback.includes('`FAILED`'), `${skill}：退路沒有 FAILED`)
     assert.ok(/`rm -f`.*`rmdir`/.test(fallback), `${skill}：退路沒有要求刪掉暫存檔與目錄（裡面是未遮罩的原文）`)
+  }
+})
+
+test('Backend B 的第 2、4 步與 engine 的席次規則相同：抄錯 id 換正確的再問；早停也記一則未完成；--abort 的答案只寫進那一則', () => {
+  for (const skill of ['ensemble-code-review', 'ensemble-academic-review']) {
+    const md = readFileSync(join(ROOT, 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.ok(!md.includes('不要記成 finding'), `${skill}：第 4 步仍說早停不要記成 finding，報告會像 Codex 審過、沒有問題`)
+    assert.match(md, /stderr 說 id 不認得或不合法，而且你填的 <id> 與第 1 步印的不同：換成正確的，用同一個 <n> 再跑一次/, `${skill}：沒有抄錯 id 的處理`)
+    assert.match(md, /早停一樣記一則失敗回報/, `${skill}：沒說早停要回什麼`)
+    const compose = md.split('\n').find((l) => l.startsWith('   1. **組出要引用的原文**'))
+    assert.ok(compose.includes('`stopped before a terminal state; --abort printed: <--abort 的 stdout，空的寫 nothing>`'), `${skill}：第 1 小步沒有早停的結果`)
+    assert.ok(compose.includes('`--abort: <它的 stdout，空的寫 nothing> — <它的 stderr 最後一行> (exit code M)`'), `${skill}：第 1 小步沒有 --abort 失敗的那一行`)
   }
 })
 

@@ -1,5 +1,13 @@
 // 測試用的虛構檔，不是官方原始碼。
+pub struct ResponsesStreamEvent<'a> {
+    pub(crate) kind: String,
+}
+
 impl<'a> ResponsesStreamEvent<'a> {
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
     pub fn quote_as_char(&self) -> char {
         '"'
     }

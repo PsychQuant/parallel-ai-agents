@@ -3,6 +3,7 @@ const FAILED_KIND: &str = "response.failed";
 
 async fn run_websocket_response_stream(ws_stream: &mut WsStream) -> Result<(), ApiError> {
     let kind = event.as_ref().ok().map(ResponsesStreamEvent::kind);
+    t.on_ws_text_event(&text, kind, poll_duration);
     if matches!(kind, Some("error") | None)
         && let Some(error) = parse_wrapped(&text)
     {

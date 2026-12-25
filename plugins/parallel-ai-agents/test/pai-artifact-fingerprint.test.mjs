@@ -5,9 +5,9 @@
 
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -420,6 +420,83 @@ test('不可信的目錄：core.fsmonitor 不會被執行（同一個 repo 直�
   rmSync(d, { recursive: true, force: true })
 })
 
+// 被審的 repo 是 partial clone，.gitignore 是 skip-worktree 而且 blob 不在：git 為了讀它會自己跑
+// `git fetch origin`，而 fetch 會執行 remote.origin.uploadpack（與 pai-codex-bundle.bats 的 round4 #1 同一個設置）。
+const lazyFetchRepo = (marker) => {
+  const d = repo()
+  const blob = git(d, 'rev-parse', 'HEAD:.gitignore').trim()
+  git(d, 'update-index', '--skip-worktree', '.gitignore')
+  rmSync(join(d, '.gitignore'))
+  rmSync(join(d, '.git', 'objects', blob.slice(0, 2), blob.slice(2)), { force: true })
+  for (const [k, v] of [
+    ['core.repositoryformatversion', '1'],
+    ['extensions.partialClone', 'origin'],
+    ['remote.origin.promisor', 'true'],
+    ['remote.origin.url', join(d, 'nowhere')],
+    ['remote.origin.uploadpack', `touch '${marker}'; false`],
+    ['protocol.file.allow', 'always'], // repo 自己的設定，蓋得過 -c protocol.allow=never
+  ]) git(d, 'config', k, v)
+  return d
+}
+
+test('不可信的目錄：partial clone 缺物件時不去抓，repo 設定的 uploadpack 不會被執行（#45）', () => {
+  const marker = join(scratch(), 'uploadpack-ran')
+  const d = lazyFetchRepo(marker)
+  // 前提：同一條命令不加防護時真的會執行。Claude Code 的 git 包裝自己就會擋下，那裡只能略過；CI 上不准略過。
+  spawnSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: d })
+  if (existsSync(marker)) {
+    rmSync(marker)
+    run([d])
+    assert.ok(!existsSync(marker), 'pai-artifact-fingerprint 讓 git 執行了 repo 設定的 uploadpack')
+  } else {
+    assert.ok(!process.env.CI, '前提不成立：直接跑 git ls-files 沒有觸發 uploadpack')
+    console.log('  略過：這個環境的 git 不會在 ls-files 時執行 uploadpack')
+  }
+  for (const x of [d, dirname(marker)]) rmSync(x, { recursive: true, force: true })
+})
+
+// PATH 上的替身 git：rev-parse 說是 work tree，ls-files 印出給定的清單；每次呼叫記下兩個環境變數。
+const withFakeGit = (names) => {
+  const stub = scratch()
+  writeFileSync(join(stub, 'list'), names.map((n) => n + '\0').join(''))
+  writeFileSync(join(stub, 'git'), `#!/bin/sh
+echo "NO_LAZY_FETCH=$GIT_NO_LAZY_FETCH ALLOW_PROTOCOL=\${GIT_ALLOW_PROTOCOL-unset}" >> '${stub}/log'
+case " $* " in *" rev-parse "*) echo true;; *" ls-files "*) cat '${stub}/list';; esac
+`)
+  chmodSync(join(stub, 'git'), 0o755)
+  return { stub, opts: { env: { ...process.env, PATH: `${stub}:${process.env.PATH}`, GIT_ALLOW_PROTOCOL: 'file' } } }
+}
+
+test('每一次呼叫 git 都帶 GIT_NO_LAZY_FETCH=1 與空的 GIT_ALLOW_PROTOCOL，環境裡原來的值蓋不過（#45）', () => {
+  const d = plainDir()
+  const { stub, opts } = withFakeGit(['a.txt'])
+  const r = run([d], opts)
+  assert.equal(r.status, 0, r.stderr)
+  const log = readFileSync(join(stub, 'log'), 'utf8').trim().split('\n')
+  assert.ok(log.length >= 2, '替身 git 沒有被呼叫')
+  assert.deepEqual([...new Set(log)], ['NO_LAZY_FETCH=1 ALLOW_PROTOCOL='])
+  for (const x of [d, stub]) rmSync(x, { recursive: true, force: true })
+})
+
+test('git index 裡手工造的 ../ 與絕對路徑只記名字，不讀目錄外的檔（#45）', () => {
+  const d = plainDir()
+  const outside = join(d, '..', `outside-${process.pid}.txt`)
+  writeFileSync(outside, 'one\n')
+  for (const name of [`../${basename(outside)}`, `sub/../../${basename(outside)}`, resolve(outside)]) {
+    const { stub, opts } = withFakeGit(['a.txt', name])
+    const before = run([d], opts)
+    assert.equal(before.status, 0, before.stderr)
+    writeFileSync(outside, 'two\n')
+    assert.equal(run([d], opts).stdout, before.stdout, `讀了目錄外的檔：${name}`)
+    writeFileSync(outside, 'one\n')
+    writeFileSync(join(stub, 'list'), 'a.txt\0')
+    assert.notEqual(run([d], opts).stdout, before.stdout, `index 多了這個路徑，指紋卻沒變：${name}`)
+    rmSync(stub, { recursive: true, force: true })
+  }
+  rmSync(outside, { force: true })
+  rmSync(d, { recursive: true, force: true })
+})
+
 test('不可信的目錄：diff 與 filter 類的設定也不會被執行', () => {
   const d = repo()
   const marker = join(d, '..', `marker-${process.pid}-exec`)
@@ -572,11 +649,11 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
   const d = scratch()
   const [a, b, c] = ['main', 'with space', 'third'].map((n) => { const p = join(d, n); writeFileSync(p, n + '\n'); return p })
   // 每個情形：殼層變數、預期等於直接給哪些檔
-  const none = { FILE: a, FILE_OR_DIR: a, SRT_FILE: '', GROUND_TRUTH: [], DOCS: [] }
+  const none = { FILE: a, FILE_OR_DIR: a, SRT_FILE: '', GROUND_TRUTH: [], DOCS: [], CONTEXT_FILE: '' }
   // 變數根本沒設定也要能跑：zsh 對沒設定的變數，"${X[@]}" 會給一個空字串參數
   const table = {
-    'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]]],
-    'code-review': [[{ ...none }, [a]]],
+    'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]], [{ ...none, GROUND_TRUTH: [b], CONTEXT_FILE: c }, [a, b, c]]],
+    'code-review': [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, CONTEXT_FILE: b }, [a, b]]],
     compose: [[{ ...none }, [a]]],
     'lecture-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'minutes-review': [[{ ...none, SRT_FILE: b }, [a, b]], [{ FILE: a, SRT_FILE: b }, [a, b]], [{ ...none, SRT_FILE: b, DOCS: [c] }, [a, b, c]]],
@@ -597,6 +674,22 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
     }
   }
   rmSync(d, { recursive: true, force: true })
+})
+
+test('文件：叫人用 contextFile 的 skill，指紋那一段也要把它算進去；協定的「artifact 指紋」一節寫出規則（#117）', () => {
+  let n = 0
+  for (const s of readdirSync(join(ROOT, 'skills'))) {
+    const text = readFileSync(join(ROOT, 'skills', s, 'SKILL.md'), 'utf8')
+    if (!text.includes('`contextFile`')) continue
+    n++
+    const para = text.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)
+    assert.ok(para, `${s} 沒有「artifact 指紋」那一段`)
+    assert.ok(para[0].includes('`contextFile`'), `${s} 叫人用 contextFile，指紋那一段卻沒有提到它`)
+  }
+  assert.ok(n >= 2, `只找到 ${n} 個 skill`)
+  const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
+  const section = protocol.slice(protocol.indexOf('## artifact 指紋'), protocol.indexOf('## 已知限制'))
+  assert.ok(section.includes('`contextFile`'), '協定的「artifact 指紋」一節沒有寫 contextFile')
 })
 
 test('文件：輸入不存在（exit 3）時不派發、照原樣寫出路徑，其他工具失敗才改用 checkpoint: false；接回時工具失敗就不接回；checkpoint: false 時沒有這一行（#110）', () => {
@@ -639,6 +732,64 @@ test('文件：協定與 CHANGELOG 不再說裁決待確認；inputs: 是資料�
   assert.ok(!/academic 的分析檔/.test(protocol), '已知限制把有給指紋工具的檔說成不在雜湊裡')
   const skill = readFileSync(join(ROOT, 'skills', 'ensemble-code-review', 'SKILL.md'), 'utf8')
   assert.ok(!/\d+ 個 bats 測試/.test(skill), 'code-review 還寫死 bats 的個數')
+})
+
+test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 diff 是工具失敗，不是「不同」（#110、#117）', () => {
+  const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
+  const m = protocol.match(/```bash\n(D="\$\(mktemp[\s\S]*?)\n```/)
+  assert.ok(m, '協定找不到 diff 模式的重算命令')
+  assert.match(protocol, /\*\*接回時工具失敗\*\*（[^）]*`pai-build-diff` 以 0 與 3 以外的碼結束也算/)
+  const skill = readFileSync(join(ROOT, 'skills', 'ensemble-code-review', 'SKILL.md'), 'utf8')
+  assert.match(skill.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)[0], /0 與 3 以外是工具失敗/)
+  const d = scratch()
+  const repo = join(d, 're po'), tmp = join(d, 'tmp'), ctx = join(d, 'con text')
+  for (const p of [repo, tmp]) mkdirSync(p)
+  for (const a of [['init', '-q'], ['config', 'user.email', 't@example.invalid'], ['config', 'user.name', 't'], ['commit', '-q', '--allow-empty', '-m', 'base']]) {
+    execFileSync('git', ['-C', repo, ...a])
+  }
+  writeFileSync(join(repo, 'a.txt'), 'one\n')
+  writeFileSync(ctx, 'context\n')
+  const run = (args, context) => {
+    const inputs = join(d, 'inputs.txt')
+    writeFileSync(inputs, spawnSync('python3', ['-I', '-c', 'import shlex, sys; print(shlex.join(sys.argv[1:]))', 'pai-build-diff', '-C', repo, ...args], { encoding: 'utf8' }).stdout)
+    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, TMPDIR: tmp }
+    delete env.CONTEXT_FILE
+    if (context) env.CONTEXT_FILE = context
+    const r = spawnSync('bash', ['-c', m[1].replace('<inputs 檔>', inputs)], { cwd: d, env, encoding: 'utf8' })
+    assert.deepEqual(readdirSync(tmp), [], '暫存的 diff 沒有刪掉')
+    return r
+  }
+  // 與開始審閱時的做法比：mktemp 建的檔（0600）加上選填的 context 檔
+  const diff = join(d, 'diff')
+  writeFileSync(diff, execFileSync('bash', [join(ROOT, 'bin', 'pai-build-diff'), '-C', repo, '--diff']), { mode: 0o600 })
+  assert.equal(run(['--diff']).stdout.trim(), fp(diff))
+  assert.equal(run(['--diff'], ctx).stdout.trim(), fp(diff, ctx))
+  const none = run(['--commits', '1'])
+  assert.equal(none.status, 3, '現在沒有變更要回 3')
+  assert.equal(none.stdout, '')
+  for (const r of [run(['--base', 'no-such-ref']), run(['--diff'], join(d, 'missing'))]) {
+    assert.ok(r.status !== 0 && r.status !== 3, `工具失敗要與「沒有變更」分得開，得到 ${r.status}`)
+    assert.equal(r.stdout, '', '工具失敗時不得印出指紋')
+  }
+  rmSync(d, { recursive: true, force: true })
+})
+
+test('文件：從 args.json 讀回時整份都要看過；engine 讀的每一個參數都點名（#159）', () => {
+  const engine = readFileSync(join(ROOT, 'workflows', 'ensemble-workflow.js'), 'utf8')
+  // 註解不算；`A[k]` 讀的兩個寫在字串陣列裡，一併抽
+  const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const names = new Set([...code.matchAll(/\bA\.([A-Za-z]+)/g)].map((m) => m[1]))
+  for (const m of code.matchAll(/\[('[A-Za-z]+'(?:, '[A-Za-z]+')*)\]\.filter\(\(k\) => typeof A\[k\]/g)) {
+    for (const n of m[1].matchAll(/'([A-Za-z]+)'/g)) names.add(n[1])
+  }
+  assert.ok(names.size >= 20 && names.has('codexModel'), `只抽到 ${[...names]}`)
+  const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
+  const start = protocol.indexOf('以呼叫端自己的紀錄為準')
+  assert.ok(start > 0, '協定沒有寫以自己的紀錄為準')
+  const part = protocol.slice(start, protocol.indexOf('檔名裡的雜湊不防竄改', start))
+  assert.match(part, /整份都要看過/)
+  const missing = [...names].filter((n) => !part.includes('`' + n + '`'))
+  assert.deepEqual(missing, [], '協定沒有點名的參數')
 })
 
 test('文件：inputs: 照 shlex.join 寫、shlex.split 拆；協定給的重算命令照抄就能跑，結束碼照傳（#110）', () => {

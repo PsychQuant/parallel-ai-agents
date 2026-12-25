@@ -399,3 +399,40 @@ make_caller_repo() {
   [ "$status" -eq 0 ]
   diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
 }
+
+# ── SKILL.md 的暫存檔：建立與刪除在不同的 Bash 呼叫（#156）──────────
+
+# $1 = 用來認出那一段的字串；印出 SKILL.md 裡第一個含有它的 bash 區塊
+skill_block() {
+  awk -v want="$1" '/^```bash$/ {f=1; buf=""; next} f && /^```$/ {if (index(buf, want)) {printf "%s", buf; exit} f=0; next} f {buf = buf $0 "\n"}' \
+    "${BATS_TEST_DIRNAME}/../skills/ensemble-code-review/SKILL.md"
+}
+
+@test "SKILL.md 照抄就能刪掉 diff 暫存檔：路徑由 Phase 1 印出，不靠前一次 Bash 的變數（#156）" {
+  local create delete path tmp="${BATS_TEST_TMPDIR}/t mp"
+  create="$(skill_block 'pai-build-diff" "$MODE"')"; [ -n "$create" ]
+  delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
+  mkdir "$tmp"; dirty
+  export CLAUDE_PLUGIN_ROOT="${BATS_TEST_DIRNAME}/.." TMPDIR="$tmp"
+  run bash -c "cd '$REPO' && MODE=--diff; $create"
+  [ "$status" -eq 0 ]
+  path="$(sed -n 's/^DIFF_FILE=//p' <<<"$output")"
+  [ -f "$path" ]
+  # 新的 shell：Phase 1 的變數不在；填上印出的字面值就刪得掉
+  run env -u DIFF_FILE bash -c "${delete//<Phase 1 印出的路徑>/$path}"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ ! -e "$path" ]
+  [ -z "$(ls -A "$tmp")" ]
+}
+
+@test "SKILL.md 的刪檔命令：沒填路徑、填到別的檔時不刪，並以非零結束（#156）" {
+  local delete other="${BATS_TEST_TMPDIR}/keep.txt"
+  delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
+  run bash -c "$delete"
+  [ "$status" -ne 0 ]
+  printf 'x\n' > "$other"
+  run bash -c "${delete//<Phase 1 印出的路徑>/$other}"
+  [ "$status" -ne 0 ]
+  [ -f "$other" ]
+}

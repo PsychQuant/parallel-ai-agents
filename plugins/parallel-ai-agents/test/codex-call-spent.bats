@@ -118,6 +118,29 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
   [ "$(spent_of "$stderr")" = '[codex-call] spent wall_clock=unknown model=model-x effort=low usage unknown' ]
 }
 
+@test "spent: --abort of a run whose worker had already died cannot know when it stopped" {
+  detach --_selftest-sleep 0
+  wait_status "$BASE/$id"; rm "$BASE/$id/status"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+  [ "$(spent_of "$stderr")" = '[codex-call] spent wall_clock=unknown model=model-x effort=low usage unknown' ]
+}
+
+@test "spent: --abort of a run that was already reported prints no spent line" {
+  detach --_selftest-sleep 0
+  wait_status "$BASE/$id"; echo "DONE x" >"$BASE/$id/reported"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  [ -z "$(spent_of "$stderr")" ]
+}
+
+@test "spent: a start time in the future is an unknown wall clock, not a negative one" {
+  detach --_selftest-sleep 0 --_selftest-fail
+  wait_status "$BASE/$id"; set_meta "$BASE/$id" started_at 9999999999
+  run --separate-stderr "$BIN" --poll "$id"
+  [ "$(spent_of "$stderr")" = '[codex-call] spent wall_clock=unknown model=model-x effort=low usage unknown' ]
+}
+
 @test "spent: meta values that are absurd or not plain text neither crash --abort nor reach stderr" {
   detach --_selftest-sleep 60
   set_meta "$BASE/$id" started_at -9223372036854775808
@@ -147,6 +170,69 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
     | grep -qF 'spent wall_clock=9s model=model-x effort=low usage input=11 cached_input=5 output=13 reasoning=7'
 }
 
+@test "spent: the GC reports what is known of a run whose worker was killed before it wrote a status" {
+  detach --_selftest-sleep 0; old="$id"
+  wait_status "$BASE/$old"; rm "$BASE/$old/status"
+  sleep 2
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-gc-age 0 "p"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BASE/$old" ]
+  grep -F "gc: run $old never finished" <<<"$stderr" | grep -qF 'spent wall_clock=unknown model=model-x effort=low usage unknown'
+}
+
+@test "--poll and --abort still name the result when nobody reads stderr" {
+  # 用量行與花費行在 run 已經記成回報過、也刪掉之後才寫；寫不出去就中止的話，付過錢的結果再也問不到
+  detach --_selftest-sleep 0 --_selftest-usage; a="$id"
+  detach --_selftest-sleep 60; b="$id"
+  wait_status "$BASE/$a"
+  run python3 - "$BIN" "$a" "$b" <<'PY'
+import os, subprocess, sys
+for op, run in (("--poll", sys.argv[2]), ("--abort", sys.argv[3])):
+    r, w = os.pipe(); os.close(r)                    # 寫到 w 會得到 EPIPE／SIGPIPE
+    p = subprocess.run([sys.argv[1], op, run], stdout=subprocess.PIPE, stderr=w)
+    os.close(w)
+    print(p.returncode, p.stdout.decode().strip())
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "0 DONE $BASE/$a.out.md
+0 ABORTED" ]
+}
+
+# run 目錄裡的檔被換成 FIFO：開檔讀取會等一個永遠不來的寫入者（macOS 沒有 `timeout`，用 perl 的 alarm）
+within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec @ARGV' "$s" "$@"; }
+
+@test "a FIFO as meta.json of a stale run does not hang the GC of a later --detach" {
+  detach --_selftest-sleep 0; old="$id"
+  wait_status "$BASE/$old"
+  rm "$BASE/$old/meta.json"; mkfifo "$BASE/$old/meta.json"; touch -t 202001010000 "$BASE/$old"
+  within 30 "$BIN" --detach --model m --effort e --_selftest-sleep 0 "p"
+  [ "$status" -eq 0 ]
+  [ ! -e "$BASE/$old" ]
+  grep -F "gc: run $old finished but was never reported" <<<"$stderr" | grep -qF 'model=unknown effort=unknown usage unknown'
+}
+
+@test "a FIFO as meta.json or status does not hang --poll or --abort" {
+  detach --_selftest-sleep 0; a="$id"
+  detach --_selftest-sleep 0; b="$id"
+  wait_status "$BASE/$a"; wait_status "$BASE/$b"
+  rm "$BASE/$a/status"; mkfifo "$BASE/$a/status"
+  rm "$BASE/$b/meta.json"; mkfifo "$BASE/$b/meta.json"
+  within 30 "$BIN" --poll "$a"
+  [ "$status" -eq 2 ]; [ "$output" = "FAILED status missing" ]
+  within 30 "$BIN" --abort "$b"
+  [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+}
+
+@test "--abort of a run whose claim file cannot be trusted does not promise that the GC will remove it" {
+  detach --_selftest-sleep 60
+  rm "$BASE/$id/claim"; mkdir "$BASE/$id/claim"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *"the worker was terminated"*"Remove it with \`--force-reap $id\` or by hand"* ]]
+  run --separate-stderr "$BIN" --force-reap "$id"
+  [ "$status" -eq 0 ]; [ "$output" = "REAPED" ]
+}
+
 # ── 串流失敗時已知的用量 ───────────────────────────────────────────────────────
 
 sse() { local f="$1" e; shift; : >"$f"; for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done; }
@@ -170,4 +256,29 @@ stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "
   run --separate-stderr stream "$T/b.sse" -- hi
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"boom"* ]]; [[ "$stderr" != *"usage"* ]]
+}
+
+@test "usage: a later error event without usage does not lose the usage that had arrived" {
+  sse "$T/a.sse" "$DELTA" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",$USAGE}}"
+  sse "$T/late.sse" '{"type":"error","message":"late"}'; cat "$T/late.sse" >>"$T/a.sse"
+  local cut; cut=$(($(wc -c <"$T/a.sse") - $(wc -c <"$T/late.sse")))
+  run --separate-stderr stream "$T/a.sse" --_selftest-cuts "$cut" -- hi       # 同一段裡的多個終端事件誰勝出另見 #100
+  [[ "$stderr" == *"usage input=10 cached_input=4 output=20 reasoning=8"* ]]
+}
+
+@test "usage: a reply that is refused below still reports what it cost, before the error" {
+  sse "$T/empty.sse" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",$USAGE}}"
+  run --separate-stderr stream "$T/empty.sse" -- hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == "[codex-call] usage input=10 cached_input=4 output=20 reasoning=8"$'\n'"error: "* ]]
+}
+
+@test "usage: a count that cannot be a token count makes the line unknown" {
+  local bad
+  for bad in -1 1000000000000 1e30; do
+    sse "$T/a.sse" "$DELTA" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":$bad,\"output_tokens\":2}}}"
+    run --separate-stderr stream "$T/a.sse" -- hi
+    [ "$status" -eq 0 ]
+    grep -qxF '[codex-call] usage unknown' <<<"$stderr"
+  done
 }

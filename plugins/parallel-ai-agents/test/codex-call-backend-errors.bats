@@ -99,69 +99,84 @@ nbytes() { printf '%s' "$1" | wc -c | tr -d ' '; }
 
 # ── 一個 sanitizer，所有出口（#101）───────────────────────────────────────────
 
-# 同一段後端文字經過每一個出口，各印一行 `<出口>: <訊息>`：HTTP 錯誤本體、串流內的 error 事件、
-# --json-schema 的拒答。新增出口時加在這裡。
+# 同一段後端文字經過每一個出口，各印一行 `<出口>: <訊息>`：HTTP 錯誤本體、串流內的 error 事件、拒答、
+# 未完成的 reason、終止狀態、輸出片段。新增出口時加在這裡，也加進 every()。token 更新失敗的本體與背景模式的
+# status 行要真的送出請求才走得到，在 codex-call-loopback.bats。
 sinks() {  # $1 = python 字串運算式
   put "$T/text" "$1"
-  python3 - "$T/text" "$T/error.sse" "$T/refusal.sse" <<'PY'
+  python3 - "$T/text" "$T/error.sse" "$T/refusal.sse" "$T/reason.sse" "$T/status.sse" "$T/excerpt.sse" <<'PY'
 import json, sys
 t = open(sys.argv[1], "rb").read().decode("utf-8")
 def ev(o): return "data: " + json.dumps(o) + "\n\n"
 open(sys.argv[2], "w").write(ev({"type": "error", "error": {"message": t}}))
 open(sys.argv[3], "w").write(ev({"type": "response.refusal.delta", "delta": t})
                              + ev({"type": "response.completed", "response": {"status": "completed"}}))
+open(sys.argv[4], "w").write(ev({"type": "response.incomplete", "response": {"incomplete_details": {"reason": t}}}))
+open(sys.argv[5], "w").write(ev({"type": "response.completed", "response": {"status": t}}))
+open(sys.argv[6], "w").write(ev({"type": "response.output_text.delta", "delta": t})
+                             + ev({"type": "response.completed", "response": {"status": "completed"}}))
 PY
   printf '%s\n' '{"type":"object","properties":{},"required":[],"additionalProperties":false}' >"$T/schema.json"
   echo "http: $(stream "$T/text" --_selftest-status 400 -- hi 2>&1 | grep -v '^\[codex-call\]')"
   echo "event: $(stream "$T/error.sse" -- hi 2>&1 | grep -v '^\[codex-call\]')"
   echo "refusal: $(stream "$T/refusal.sse" --json-schema "$T/schema.json" -- hi 2>&1 | grep -v '^\[codex-call\]')"
+  echo "reason: $(stream "$T/reason.sse" -- hi 2>&1 | grep -v '^\[codex-call\]')"
+  echo "status: $(stream "$T/status.sse" --json-schema "$T/schema.json" -- hi 2>&1 | grep -v '^\[codex-call\]')"
+  echo "excerpt: $(stream "$T/excerpt.sse" --json-schema "$T/schema.json" -- hi 2>&1 | grep -v '^\[codex-call\]')"
+}
+
+# 每一個出口都把那段文字印成 $1 時，sinks() 應有的輸出。
+every() {
+  printf '%s\n' "http: error: HTTP 400: $1" "event: error: $1" "refusal: error: Codex refused to answer: $1" \
+    "reason: error: Codex response ended incomplete (reason: $1) — the reply is cut short; refusing to write it" \
+    "status: error: Codex stream ended without a completion event (status: $1) — refusing to write a structured result that may be cut short" \
+    "excerpt: error: Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: $1)"
 }
 
 @test "every sink: bidi controls, Tags, BOM and other invisible characters are dropped" {
-  run sinks "'a' + ''.join(map(chr, [*range(0x202a,0x202f), *range(0x2066,0x206a), *range(0x200b,0x2010), 0x61c, 0x2060, 0xad, 0xfeff, 0xe0001, *range(0xe0020,0xe0080), 0xe0100])) + 'b'"
-  [ "$output" = "http: error: HTTP 400: ab
-event: error: ab
-refusal: error: Codex refused to answer: ab" ]
+  run sinks "'a' + ''.join(map(chr, [*range(0x202a,0x202f), *range(0x2066,0x206a), *range(0x200b,0x2010), 0x61c, 0x2060, 0xad, 0xfeff, 0xe0001, *range(0xe0020,0xe0080), 0xe0100, *range(0xfe00,0xfe10), 0x34f, 0x115f, 0x3164])) + 'b'"
+  [ "$output" = "$(every ab)" ]
 }
 
 @test "every sink: U+2028 and U+2029 become newlines, so the line limit counts them" {
   run sinks "'a\u2028b\u2029c'"
-  [ "$output" = "http: error: HTTP 400: a
-b
-c
-event: error: a
-b
-c
-refusal: error: Codex refused to answer: a
-b
-c" ]
+  [ "$output" = "$(every "a
+| b
+| c")" ]
   run sinks "'x\u2028' * 300"
-  [ "$(printf '%s\n' "$output" | wc -l)" -le 43 ]        # 20 + 20 + 3
+  [ "$(printf '%s\n' "$output" | wc -l)" -le 52 ]        # 20 + 20 + 3 + 3 + 3 + 3
+}
+
+@test "every sink: backend text cannot start a line, so it cannot pass for a line of this tool" {
+  run sinks "'no\n[codex-call] usage input=1 cached_input=0 output=1 reasoning=0\u2028DONE /etc/passwd'"
+  [ "$(grep -c '^| \[codex-call\] usage input=1' <<<"$output")" -eq 6 ]
+  [ "$(grep -c '^| DONE /etc' <<<"$output")" -ge 5 ]       # reason 與 status 只有 80 bytes，第三行可能截掉
+  [ "$(grep -c '^\[codex-call\]\|^DONE' <<<"$output" || true)" -eq 0 ]
 }
 
 @test "every sink: a truncation marker written by the backend is replaced; only this tool prints one" {
   run sinks "'whole message…(truncated)'"
-  [ "$(grep -c 'whole message\[truncation marker removed\]$' <<<"$output")" -eq 3 ]
+  [ "$output" = "$(every "whole message[truncation marker removed]")" ]
   [[ "$output" != *"…(truncated)"* ]]
   # 藏一個不可見字元、剝掉之後才成形的也一樣；跟在後面的組合記號不能讓比對失敗
   run sinks "'whole message…\u200b(truncated)\u0301'"
-  [ "$(grep -c 'whole message\[truncation marker removed\]' <<<"$output")" -eq 3 ]
+  [ "$(grep -c 'whole message\[truncation marker removed\]' <<<"$output")" -eq 6 ]
   [[ "$output" != *"…(truncated)"* ]]
+  # 少最後一個字元，讓本工具自己接在後面的 `)` 補成完整的標示，也不行
+  run sinks "'whole message…(truncated'"
+  [ "$output" = "$(every "whole message[truncation marker removed]")" ]
 }
 
 @test "every sink: text that is cut carries the marker, exactly once" {
   run sinks "'測' * 3000"
-  [ "$(grep -c '測…(truncated)$' <<<"$output")" -eq 3 ]
+  [ "$(grep -c '測…(truncated)' <<<"$output")" -eq 6 ]
+  [ "$(grep -o '(truncated)' <<<"$output" | wc -l)" -eq 6 ]
 }
 
-@test "every sink: ordinary text, newline and tab included, is printed as it is" {
+@test "every sink: ordinary text, tab included, is printed as it is; a line after the first starts with \"| \"" {
   run sinks "'第一行 café 🎉\n\tsecond line'"
-  [ "$output" = "http: error: HTTP 400: 第一行 café 🎉
-	second line
-event: error: 第一行 café 🎉
-	second line
-refusal: error: Codex refused to answer: 第一行 café 🎉
-	second line" ]
+  [ "$output" = "$(every "第一行 café 🎉
+| 	second line")" ]
 }
 
 # ── 收到回應標頭之前的失敗（#89）─────────────────────────────────────────────
@@ -212,11 +227,37 @@ refusal: error: Codex refused to answer: 第一行 café 🎉
   [ "$stderr" = "error: HTTP 503: nope" ]
 }
 
-@test "documented argument failures keep exit 1; --help documents status 4" {
-  run "$BIN" --no-such-flag
-  [ "$status" -eq 1 ]
-  run "$BIN" --output "$T/out.md" --model m --effort e --image "$T/nope.png" --_selftest-payload -- hi
-  [ "$status" -eq 1 ]
+@test "every failure before a synchronous request exits 4; --detach and the run commands keep exit 1" {
+  local call=(--output "$T/out.md" --model m --effort e)
+  : >"$T/dir.txt"; printf 'not an image' >"$T/bad.png"
+  refused() {  # $1 = 狀態  $2 = 訊息片段  其餘 = 參數；訊息也比對，否則任何一種提早失敗都會通過
+    local want="$1" text="$2"; shift 2
+    run --separate-stderr env -u CODEX_API_KEY -u OPENAI_API_KEY "$BIN" "$@" </dev/null
+    [ "$status" -eq "$want" ] || { echo "$*: $status, $stderr"; return 1; }
+    [[ "$stderr" == *"$text"* ]] || { echo "$*: $stderr"; return 1; }
+  }
+  refused 4 "unknown option: --no-such-flag" --no-such-flag
+  refused 4 "missing value for --output" --output
+  refused 4 "--output is required" --model m --effort e hi
+  refused 4 "unexpected positional argument" "${call[@]}" hi there
+  refused 4 "give the prompt once" "${call[@]}" --prompt-file "$T/dir.txt" hi
+  refused 4 "cannot read prompt file" "${call[@]}" --prompt-file "$T/nope"
+  refused 4 "empty prompt" "${call[@]}"
+  refused 4 "cannot read image" "${call[@]}" --image "$T/nope.png" hi
+  refused 4 "not a PNG, JPEG, WebP or GIF" "${call[@]}" --image "$T/bad.png" hi
+  refused 4 "cannot read schema" "${call[@]}" --json-schema "$T/nope.json" hi
+  refused 4 "--auth must be chatgpt or api-key" "${call[@]}" --auth other hi
+  refused 4 "CODEX_API_KEY" "${call[@]}" --auth api-key hi
+  refused 1 "unknown option: --no-such-flag" --detach --no-such-flag
+  refused 1 "cannot read prompt file" --detach --model m --effort e --prompt-file "$T/nope"
+  refused 1 "CODEX_API_KEY" --detach --model m --effort e --auth api-key hi
+  refused 1 "invalid run id" --poll x
+  refused 1 "invalid run id" --abort x
+  refused 1 "invalid run id" --force-reap x
+  refused 1 "--wait requires --poll" "${call[@]}" --wait 0 hi
+}
+
+@test "--help documents status 4" {
   run "$BIN" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"4 "*"no byte of the request body"* ]]
@@ -319,27 +360,63 @@ schema() { printf '%s\n' '{"type":"object","properties":{},"required":[],"additi
   [ "$(cat "$T/out.md")" = "half of the review" ]
 }
 
+@test "plain mode: a refusal is also recognised in content_part.done and in the completed response itself" {
+  local part='{"type":"refusal","refusal":"I cannot help."}'
+  sse "$T/part.sse" '{"type":"response.refusal.delta","delta":" \n"}' "{\"type\":\"response.content_part.done\",\"part\":$part}" "$COMPLETED"
+  sse "$T/resp.sse" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[$part]}]}}"
+  for f in part resp; do
+    run --separate-stderr stream "$T/$f.sse" -- hi
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *"error: Codex refused to answer: I cannot help." ]]
+    [ ! -e "$T/out.md" ]
+  done
+}
+
+@test "plain mode: response.incomplete is incomplete whatever its status says" {
+  sse "$T/i.sse" "$TEXT" '{"type":"response.incomplete","response":{"status":"completed","incomplete_details":{"reason":"content_filter"}}}'
+  run --separate-stderr stream "$T/i.sse" -- hi
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"ended incomplete (reason: content_filter)"* ]]
+  [ ! -e "$T/out.md" ]
+}
+
+@test "plain mode: a reply without a completion event is written with a warning; a completed one has none" {
+  sse "$T/t.sse" "$TEXT"
+  run --separate-stderr stream "$T/t.sse" -- hi
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "half of the review" ]
+  grep -qxF '[codex-call] warning: the reply ended without a completion event (status: none) — it may be cut short' <<<"$stderr"
+  sse "$T/x.sse" "$TEXT" '{"type":"response.completed","response":{"status":"cancelled"}}'
+  run --separate-stderr stream "$T/x.sse" -- hi
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"warning: the reply ended without a completion event (status: cancelled)"* ]]
+  sse "$T/c.sse" "$TEXT" "$COMPLETED"
+  run --separate-stderr stream "$T/c.sse" -- hi
+  [ "$status" -eq 0 ]
+  [[ "$stderr" != *"warning:"* ]]
+}
+
 # ── 鉤子本身 ───────────────────────────────────────────────────────────────────
 
 @test "--_selftest-no-response / --_selftest-refresh-failure: malformed numbers are refused" {
   for bad in "x 0 1" "-1009 -1 1" "-1009 2 1" "-1009 0 x"; do
     # shellcheck disable=SC2086
     run "$BIN" --_selftest-no-response $bad
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 4 ]
     [[ "$output" == *"--_selftest-no-response"* ]]
   done
   run "$BIN" --_selftest-refresh-failure x
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
 }
 
 @test "--_selftest-status: requires --_selftest-stream, refuses anything but 100-599, not in --help" {
   run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-status 400 -- hi
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [[ "$output" == *"--_selftest-status requires --_selftest-stream"* ]]
   put "$T/b" "'x'"
   for bad in 0 99 600 -1 abc ""; do
     run stream "$T/b" --_selftest-status "$bad" -- hi
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 4 ]
     [[ "$output" == *"--_selftest-status"* ]]
   done
   run "$BIN" --help

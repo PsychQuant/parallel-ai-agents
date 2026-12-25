@@ -116,10 +116,12 @@ make_caller_repo() {
   diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
 }
 
-@test "每一支會跑 git init 的 bats 檔，setup() 都先拿掉 GIT_*（#121）" {
-  local f bad=""
+@test "每一支會跑 git 的 bats 檔，setup() 都先拿掉 GIT_*（#121）" {
+  local f bad="" n=0
   for f in "${BATS_TEST_DIRNAME}"/*.bats; do
-    grep -q 'git init' "$f" || continue
+    # 只看 `git init` 不夠：`git -C <目錄> init`、`git -C <目錄> rev-parse` 一樣會照 GIT_DIR 去看別的 repo
+    grep -vE '^[[:space:]]*#' "$f" | grep -qE '(^|[^[:alnum:]_./-])git +(-[Cc] +("[^"]*"|[^ ]+) +)*[a-z]' || continue
+    n=$((n + 1))
     # setup() 裡、第一個 git 命令之前；註解裡提到它不算
     awk '/^[[:space:]]*#/ {next} /^setup\(\) *\{/ {s=1} s && /for v in \$\(git rev-parse --local-env-vars\)/ {ok=1; exit}
          s && /(^|[^[:alnum:]_-])git / {exit} s && /^\}/ {exit} END {exit !ok}' "$f" || bad="$bad ${f##*/}"
@@ -129,5 +131,9 @@ make_caller_repo() {
     # 在第一次呼叫 git init 之前
     awk '/^[[:space:]]*\/\// {next} /--local-env-vars/ && /delete process\.env/ {ok=1; exit} /\047init\047/ {exit} END {exit !ok}' "$f" || bad="$bad ${f##*/}"
   done
+  # run.sh 是整套測試的入口，同一個理由要在 cd 之後、跑任何檢查之前拿掉
+  awk '/^[[:space:]]*#/ {next} /for v in \$\(git rev-parse --local-env-vars\)/ {ok=1; exit} /^(bash|bats|shellcheck|node|python3) / {exit} END {exit !ok}' \
+    "${BATS_TEST_DIRNAME}/run.sh" || bad="$bad run.sh"
   [ -z "$bad" ] || { echo "缺少 git rev-parse --local-env-vars 的 unset：$bad"; false; }
+  [ "$n" -ge 4 ] || { echo "只找到 $n 支會跑 git 的 bats 檔，條件寫壞了"; false; }
 }
