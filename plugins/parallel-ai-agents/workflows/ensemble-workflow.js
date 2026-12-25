@@ -904,7 +904,7 @@ const CLEANUP_RULE =
   'INFO) with its absolute path.'
 // Appended only when checkpointing is on: a seat's partial file lies outside the reviewed checkout too, and a
 // seat that deleted it before returning could not be resumed. The templates have no checkpoint, so no such line.
-const CLEANUP_EXCEPTION = ' The checkpoint file named in the CHECKPOINT section below is not yours to remove: leave it where it is.'
+const CLEANUP_EXCEPTION = ' The checkpoint file named in the CHECKPOINT section below, its `.prev-N` copies and everything else in that directory are not yours to remove: leave them where they are.'
 const cleanupRule = (ck) => CLEANUP_RULE + (ck ? CLEANUP_EXCEPTION : '')
 
 // ── Scratch directory (#137) ──
