@@ -2433,6 +2433,16 @@ test('#76／#27 到輪詢上限時寫出 --abort 實際印的字與它自己的 
   }
 })
 
+test('#27／#76 提早停止、以及最後一次輪詢仍是 RUNNING，都要回那一則失敗 finding，不是空陣列（空陣列在報告裡就是「Codex 審過、沒有問題」）', async () => {
+  for (const [args, cap] of [[{}, 24], [{ checkpoint: false, codexMaxTime: 900 }, 34]]) {
+    const p = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', ...args })
+    assert.match(p, /or if the output is unusable, or if you stopped early \(step 4\), return EXACTLY one failure finding/)
+    assert.match(p, /Whenever you stop early, still return the one failure finding of step 3, never an empty list; its result line is `stopped before a terminal state; --abort printed: <its stdout, or nothing> \(exit code N\)`/)
+    // 規定最多輪詢 cap 次，而 PAI_CODEX_POLL_CAP 要第 cap + 1 次才印得出來：守上限的 agent 也要知道下一步
+    assert.ok(p.includes(`A poll ${cap} that still answers RUNNING is the cap too: treat it as \`PAI_CODEX_POLL_CAP\`.`), '守住上限的 agent 沒有下一步')
+  }
+})
+
 test('#76 文件：兩份 SKILL.md 的 Backend B 輪詢與刪除命令與 engine 產生的相同；prompt、codex-call 的註解、SKILL.md 都不再保證不會無限輪詢', async () => {
   const root = join(__dirname, '..')
   for (const [skill, args] of [
