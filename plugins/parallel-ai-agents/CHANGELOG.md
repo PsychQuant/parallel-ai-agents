@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。
+  - **做法**：`oracle_selfcheck.py` 加 `--only 代號,…`（只跑那幾項：項次，或編號之前六組檢查的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`；認不得的代號 rc=2、什麼都不跑）與 `--list`（代號、稱呼、說明，JSON 一行）；有項目紅時最後一行列出**全部**紅的代號。`mutation_check.py` 從說明第一個 `→` 之後讀出點名的項目（「selfcheck 77」「第 1 項」、探針檔名、`--selftest-aud`、「…」裡的說明片段），先只跑它們。162 靶每一靶都點得出至少一項（五個靶的說明補了探針檔名）。
+  - **判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅就跑整套，由整套決定。說明點錯、點漏、點到在這個平台被跳過的項目，代價只是慢，不會變成存活；那時證據會寫「點名的 N 沒有紅，跑了整套」。
+  - **取的預設，待維護者裁決**：(1) 發版前的量測（`--no-cache`）**不**先跑點名的項目，每一靶都跑整套，證據與先前一樣是整套的；要比對開著與關著的判定，關著用 `--no-cache`，開著用 `--cache <新檔>`。(2) 範圍只有 `oracle-inverted`，`oracle`（24 靶，每靶跑全部 fixture）沒有做。
+  - **連帶**：`oracle_selfcheck.py` 不再寫 `.pyc`。點名的項目幾秒就跑完，換上突變與還原可以落在同一秒，長度又相同時 `load_oracle()` 會讀到另一份的編譯結果。`main()` 的迴圈抽成 `run_items()` 與 `check_groups()`，四個 `selfcheck-matcher` 靶重新錨定。
+  - **沒有做的**：開著與關著各跑一次全輪的逐靶比對。
+  - **測試**：`--selftest-matcher` 加「逐項執行」4 案與 `--list`、`--only`、編譯結果的檢查；`selfcheck-matcher` 加十個突變靶（737 → 747），十個都被殺。`test_validate.py` 加五條（說明的三種寫法、每一靶都點得出存在的項目、先跑點名的項目而判定不變、`--jobs` 的 worker 收到同一個選擇、紅的項目那一行兩邊字樣一致）。
+  - **合併後要重量的範圍**：`oracle_selfcheck.py` 是 `oracle`、`oracle-inverted`、`selfcheck-matcher`、`history-matcher` 四組的輸入，`mutation_check.py` 與 `test_validate.py` 是另外三組的輸入：除了 `lint`（313 靶）以外都要重跑，範圍與 #109 相同。`mutation-cache.json` 沒有動。
+
 - **`mutation-cache.json` 記下人看得懂的環境指紋，鍵對不上時說得出是哪一項變了（#91 建議 1）**。快取檔只存雜湊：環境指紋曾在一次重開機之後變了，變的是哪一項沒有釘出來；#118 的語系那一次是另寫一支只算鍵的腳本才看出來的，工具自己的輸出只有「沿用 0 靶、重跑 737 靶」。
   - **存什麼**：存檔時在快取檔最外層加一個 `fingerprint` 欄位：`sha256`（指紋全文的雜湊）與 `items`（指紋逐行：每一支 bash 的路徑與版本行、python、PyYAML、平台、`sandbox-exec`、`/bin/sh`、`ORACLE_*`、`TMPDIR`／`TEMP`／`TMP`）。逐行的那一份遮過本機路徑（家目錄記成 `~`、暫存目錄記成 `<TMPDIR>`，同殺手證據用的 `_mask_local_paths`），不可列印的字元改成跳脫寫法、單行上限 400 字、最多 64 行：快取檔進公開的 repo，`test_committed_mutation_cache_has_no_per_user_paths` 會擋含家目錄的快取檔。
   - **鍵沒有變**：這個欄位只給人看，沿用與否仍然只看鍵（鍵裡的是指紋全文）；鍵的算法、`version`（仍是 1）、`load_cache(path)` 的回傳都沒有變。`load_cache(path, with_fingerprint=True)` 另回指紋與它的問題，逐項檢查形狀（兩個鍵、64 位十六進位、1 到 64 行、每行 400 字以內且不含控制字元）；不合規格就當成沒有記並說出原因，結果照樣讀進來。

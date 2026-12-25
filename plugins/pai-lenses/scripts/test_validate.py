@@ -2898,6 +2898,170 @@ print("JSON " + json.dumps({"rc": rc, "dash": dash, "items": items, "ran": sorte
         self.assertEqual(info["rc"], 1, "其餘項目由樁回報失敗，rc=1（證明迴圈真的跑過沒被跳過的項目）")
         self.assertGreater(len(set(info["ran"])), 50)
 
+    # ── #119：`oracle-inverted` 的靶先跑說明點名的項目 ──
+
+    _FAKE_SELFCHECK = r"""
+import json, pathlib, sys
+td = pathlib.Path(__file__).resolve().parent
+mut = "MUT" in (td / "u.py").read_text()
+args = sys.argv[1:]
+if args == ["--list"]:
+    print(json.dumps([["grp", ["稱呼 組"], "一組檢查"], ["7", ["probe-seven"], "第七項：量超時"], ["8", [], "第八項"], ["9", ["--selftest-nine"], "第九項"]]))
+    sys.exit(0)
+with open(td / "calls.log", "a") as f:
+    f.write(("突變 " if mut else "原樣 ") + (args[1] if args[:1] == ["--only"] else "整套") + "\n")
+rules = json.loads((td / "rules.json").read_text())
+red = [i for i in (args[1].split(",") if args[:1] == ["--only"] else ["grp", "7", "8", "9"]) if rules.get(i) == "mut" and mut]
+for i in red:
+    print("✗ 第 %s 項的失敗訊息" % i)
+if red:
+    print("（紅的項目 %d 個：%s）" % (len(red), "、".join(red)))
+sys.exit(1 if red else 0)
+"""
+
+    def _item_suite_harness(self, td, desc):
+        """`oracle-inverted` 守備單位的樁：一個靶（說明是 `desc`）、一支收 `--list`／`--only` 的假 selfcheck。`rules.json` 決定哪一項紅（`"mut"`＝突變時紅）。
+        回 `(run, calls)`：`run(rules, *旗標)` 跑一輪 `main()`（快取檔每次都是新的），`calls()` 是前置檢查之後的每一次執行（哪一棵樹、哪些項目）。"""
+        import contextlib, io, json
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        (td / "u.py").write_text("y = 1\n")
+        chk = td / "chk.py"; chk.write_text(self._FAKE_SELFCHECK, encoding="utf-8")
+        suites = {"oracle-inverted": (td / "u.py", lambda: [sys.executable, str(chk)], td)}
+        log, seq = td / "calls.log", iter(range(1000))
+        def run(rules, *extra):
+            (td / "rules.json").write_text(json.dumps(rules)); log.write_text("")
+            keep = (M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv)
+            buf = io.StringIO()
+            try:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS = suites, [(desc, "y = 1", "y = 'MUT'", "oracle-inverted")], {"oracle-inverted": [(td, ["chk.py"])]}
+                sys.argv = ["mutation_check.py", "--cache", str(td / ("cache-%d.json" % next(seq))), *extra]
+                with contextlib.redirect_stdout(buf):
+                    rc = M.main()
+            finally:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv = keep
+            self.assertEqual((td / "u.py").read_text(), "y = 1\n", "跑完之後被突變的檔要還原")
+            return rc, buf.getvalue()
+        def calls():
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines[:1], ["原樣 整套"], "第一次是前置檢查：未突變的整套")
+            return lines[1:]
+        return run, calls
+
+    def test_mutation_named_items_reads_the_killer_from_the_description(self):
+        """#119：從靶的說明讀出點名的殺手項目。三種寫法各讀得到（編號、項目的稱呼、引號裡的說明片段）；只看第一個 `→` 之後；讀不到就是空清單（照舊跑整套）。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        rows = [("fulfil", ["逐目標履行"], "逐目標履行"), ("1", ["mustfail-wrong-reason"], "must-fail 探針的理由比對"), ("7", ["audit-x"], "已觀察到外流而分類失敗、沒有類別宣告"),
+                ("44", ["--selftest-aud"], "稽核檔解析"), ("49", ["audit-x-long"], "神諭不卡住，判量不到（儀器不可信）"), ("77", [], "通道上限的網")]
+        for desc, want in (("oracle: 甲（R37 → test/oracle_selfcheck.py 第 1 項）", ["1"]),
+                           ("oracle: 乙（R51 → selfcheck 77 釘住通道名）", ["77"]),
+                           ("oracle: 乙（R51 → selfcheck 77、49）", ["49", "77"]),
+                           ("oracle: 丙（R48 → `--selftest-aud`、逐目標履行檢查）", ["fulfil", "44"]),
+                           ("oracle: 丁（R50 → audit-x，呼叫點 judge）", ["7"]),
+                           ("oracle: 戊（R39 → oracle_selfcheck「已觀察到外流而分類失敗…」）", ["7"]),
+                           ("oracle: 分類失敗退回「量不到」（R39 → oracle_selfcheck「已觀察到外流而分類失敗、沒有類別宣告」）", ["7"]),
+                           ("oracle: 項次改了、說明沒跟著改（→ selfcheck 999）", []),
+                           ("oracle: 沒有點名（R40 → 同上）", []),
+                           ("oracle: selfcheck 77 在箭頭前面", [])):
+            self.assertEqual(M.named_items(desc, rows), want, desc)
+        self.assertEqual(M.named_items("oracle: 甲（→ selfcheck 1）", []), [], "沒有項目表就沒有點名")
+
+    def test_mutation_every_oracle_inverted_target_names_an_existing_item(self):
+        """#119：每一個 `oracle-inverted` 靶的說明都點得出至少一個存在的項目，寫著「selfcheck N」的每個 N 都是現在的項次。點不出來不影響判定（會跑整套），但每一靶多花一整套的時間；
+        `CHECKS` 的項次或探針改名而說明沒跟著改時，這一條會紅。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        if not M.SELFCHECK.is_file():
+            self.skipTest("非 monorepo 佈局，沒有 oracle_selfcheck.py")
+        _f, cmd, cwd = M.SUITES["oracle-inverted"]
+        rows = M.suite_items(cmd(), cwd)
+        self.assertGreater(len(rows), 100, "--list 讀不到項目表")
+        keys = {r[0] for r in rows}
+        targets = [e[0] for e in M.MUTATIONS if M.suite_of(e) == "oracle-inverted"]
+        self.assertGreater(len(targets), 100)
+        self.assertEqual([d for d in targets if not M.named_items(d, rows)], [], "這些靶的說明沒有點名任何一個存在的項目")
+        self.assertEqual([(n, d) for d in targets for n in re.findall(r"selfcheck\s+(\d+)", d) if n not in keys], [], "說明寫的項次不存在")
+
+    def test_mutation_oracle_inverted_runs_the_named_items_first(self):
+        """#119：被殺的靶先前也要把整套跑完。點名的項目紅了就判殺，不跑整套；沒紅才跑整套，由整套決定，所以說明點錯時該殺的照樣殺、該存活的照樣存活。
+        `--no-cache`（發版前的量測）一律跑整套，證據是整套的；兩種跑法的判定相同。"""
+        with tempfile.TemporaryDirectory() as td:
+            run, calls = self._item_suite_harness(pathlib.Path(td), "神諭的靶（R51 → selfcheck 8、probe-seven）")
+            rc, out = run({"8": "mut", "9": "mut"})
+            self.assertEqual(rc, 0, out); self.assertIn("殺掉 1 / 存活 0", out)
+            self.assertNotIn("突變 整套", calls(), "點名的項目紅了就不跑整套")
+            self.assertEqual(calls()[0], "突變 7,8", "先只跑點名的項目")
+            self.assertIn("只跑了點名的 7、8", out); self.assertIn("第 8 項的失敗訊息", out); self.assertNotIn("第 9 項的失敗訊息", out)
+            rc, out = run({"9": "mut"})
+            self.assertIn("殺掉 1 / 存活 0", out, "點名的項目沒紅、整套裡別的項目紅：照樣是殺掉")
+            self.assertEqual(calls()[:2], ["突變 7,8", "突變 整套"])
+            self.assertIn("點名的 7、8 沒有紅，跑了整套", out, "說明點錯了要看得出來"); self.assertIn("第 9 項的失敗訊息", out)
+            rc, out = run({})
+            self.assertIn("殺掉 0 / 存活 1", out, "整套全綠才是存活"); self.assertEqual(calls(), ["突變 7,8", "突變 整套"])
+            for rules, want in (({"8": "mut", "9": "mut"}, "殺掉 1 / 存活 0"), ({"9": "mut"}, "殺掉 1 / 存活 0"), ({}, "殺掉 0 / 存活 1")):
+                rc, out = run(rules, "--no-cache")
+                self.assertIn(want, out, "--no-cache 的判定要與先跑點名的項目時相同（%r）" % rules)
+                self.assertEqual(calls()[0], "突變 整套", "--no-cache 不先跑點名的項目")
+            self.assertNotIn("點名的", out)
+        with tempfile.TemporaryDirectory() as td:
+            run, calls = self._item_suite_harness(pathlib.Path(td), "沒有點名的靶（R40 → 同上）")
+            rc, out = run({"9": "mut"})
+            self.assertIn("殺掉 1 / 存活 0", out); self.assertEqual(calls()[0], "突變 整套", "沒有點名就照舊跑整套")
+
+    def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
+        """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""
+        import contextlib, io
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        seen = []
+        def fake_run(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "RESULT\t%s\tsurvived\n" % cmd[cmd.index("--only") + 1], "")
+        keep = (M.subprocess, M.shutil)
+        try:
+            M.subprocess = type("P", (), {"run": staticmethod(fake_run)}); M.shutil = type("H", (), {"copytree": staticmethod(lambda *a, **k: None), "ignore_patterns": staticmethod(lambda *a: None), "rmtree": staticmethod(shutil.rmtree)})
+            for flag, want in ((True, False), (False, True)):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    M.run_parallel([0], 1, named_first=flag)
+                self.assertIn("--worker", seen[-1]); self.assertEqual("--no-cache" in seen[-1], want)
+        finally:
+            M.subprocess, M.shutil = keep
+
+    def test_mutation_red_line_matches_what_oracle_selfcheck_prints(self):
+        """#119：`mutation_check.RED_RE` 讀的是 `oracle_selfcheck.py` 印的「紅的項目」那一行，兩邊各寫一份字樣，這條把它們接起來：真的 `main()` 迴圈與真的 `CHECKS`，
+        只有神諭與六組檢查以樁取代。`--only` 只跑點名的；全綠時沒有那一行；認不得的代號 rc=2、什麼都不跑。"""
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        driver = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import oracle_selfcheck as S
+reds = set(sys.argv[2].split(","))
+S.missing_tool = lambda files: None
+numbers = {id(c[2]): str(n) for n, c in enumerate(S.CHECKS, 1)}
+want = {str(n): c for n, c in enumerate(S.CHECKS, 1)}
+def fake_run_check(extra, files, mut):
+    n = numbers[id(files)]
+    print("跑 " + n)
+    return (None, "測試樁：紅") if n in reds else (want[n][3], "樁")
+S.run_check = fake_run_check
+S.text_ok = lambda w, out: True
+for key, name in (("matcher", "matcher_problems"), ("manifest", "sentinel_manifest_problems_real"), ("xrun", "xrun_probe_problems_real"), ("history", "payload_history_problems_real"), ("fulfil", "target_fulfillment_problems_real")):
+    setattr(S, name, lambda key=key: ["測試樁：紅"] if key in reds else [])
+sys.argv = ["oracle_selfcheck.py"] + sys.argv[3:]
+sys.exit(S.main())
+"""
+        def drive(reds, *args):
+            r = subprocess.run([sys.executable, "-c", driver, str(M.SELFCHECK.parent), reds, *args], capture_output=True, text=True, timeout=300)
+            return r.returncode, r.stdout, r.stdout.count("跑 ")
+        rc, out, n = drive("71,manifest,7,8,9,10,11")
+        self.assertEqual((rc, M.red_items(out)), (1, ["manifest", "7", "8", "9", "10", "11", "71"]), "紅的項目要全部列出、不截三條：%s" % out[-800:])
+        self.assertGreater(n, 100, "不給 --only 就是整套")
+        self.assertEqual((drive("")[0], M.red_items(drive("")[1])), (0, []))
+        rc, out, n = drive("71", "--only", "71,44")
+        self.assertEqual((rc, M.red_items(out), n), (1, ["71"], 2), out)
+        rc, out, n = drive("71", "--only", "44,fulfil")
+        self.assertEqual((rc, M.red_items(out), n), (0, [], 1), "沒點到的項目紅不紅不影響")
+        rc, out, n = drive("71", "--only", "71,no-such-item")
+        self.assertEqual((rc, M.red_items(out), n), (2, [], 0), "認不得的代號：rc=2，不是紅")
+        self.assertEqual(M.red_items("（紅的項目 3 個：7、8）\n"), [], "項數對不上的行不採用")
+
     def test_sandbox_exec_state_distinguishes_five_states(self):
         """R62 Codex 預審 LOW：`_sandbox_exec_state` 的五個狀態各有直接的單元測試（前一版只驗『指紋裡有一行以 `sandbox-exec=` 開頭』，狀態對不對沒人看）。
         用假的 `sandbox-exec`（一支 shell 腳本）：不存在→`absent`；跑得起來（rc=0）→`usable`；跑了但失敗（rc≠0）→`unusable`；跑得比逾時久→`timeout`；存在但不可執行（`OSError`）→`error`。
