@@ -473,6 +473,58 @@ test('mergeDedup robust to malformed severity (no crash, finding kept, FINDINGS)
   assert.equal(out.verdict, 'FINDINGS') // 'BOGUS' !== 'INFO'
 })
 
+// ── 同檔同標題的 finding 合併（#27 第二輪驗證時發現）─────────────────────────
+const bySeat = (map) => async (_p, o) => (o && map[o.label] ? { findings: map[o.label] } : { findings: [] })
+const at = (line, body, severity = 'HIGH', title = '缺少輸入驗證') => ({ severity, title, file: 'a.py', line, body })
+const CODEX_FULL = { profile: 'code', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call' }
+
+test('合併：同檔同標題、行號不同的兩筆仍是一筆，但另一處的行號與內容留在 body', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({ codex: [at(10, 'load() 直接開啟路徑'), at(90, 'run() 把字串交給 shell')] }))
+  const fs = out.findings.filter((f) => f.file === 'a.py')
+  assert.equal(fs.length, 1)
+  assert.equal(fs[0].line, 10)
+  assert.equal(fs[0].severity, 'HIGH')
+  assert.ok(fs[0].body.startsWith('load() 直接開啟路徑\n'), fs[0].body)
+  assert.match(fs[0].body, /Also reported at line 90 \(codex, HIGH\):\nrun\(\) 把字串交給 shell$/)
+  assert.deepEqual(Object.keys(fs[0]).sort(), ['body', 'file', 'lens', 'line', 'severity', 'title'], '多了欄位')
+})
+
+test('合併：嚴重度高的留下，另一處由嚴重度高的那筆代表，每一處只寫一次', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({
+    'review:architecture': [at(10, 'A', 'MEDIUM')],
+    'review:correctness': [at(90, 'B', 'LOW')],
+    'review:security': [at(50, 'C', 'HIGH'), at(90, 'D', 'MEDIUM')],
+  }))
+  const [f, ...more] = out.findings.filter((x) => x.file === 'a.py')
+  assert.equal(more.length, 0)
+  assert.deepEqual([f.lens, f.severity, f.line], ['security', 'HIGH', 50])
+  assert.equal(f.body, 'C\n\nAlso reported at line 10 (architecture, MEDIUM):\nA\n\nAlso reported at line 90 (security, MEDIUM):\nD')
+})
+
+test('合併：同一行（或沒有行號而文字相同）是同一處，body 一字不變', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({
+    'review:architecture': [at(10, 'A'), at(null, '同一段話', 'LOW', '用詞')],
+    'review:correctness': [at(10, '另一種說法'), at(undefined, ' 同一段話\n', 'LOW', '用詞')],
+  }))
+  assert.deepEqual(out.findings.filter((x) => x.file === 'a.py').map((x) => x.body), ['A', '同一段話'])
+})
+
+test('合併：沒有行號而內容不同，兩段都留；行號不同而文字相同，不重複那段文字', async () => {
+  const out = await runEnsemble(CODEX_FULL, bySeat({
+    'review:architecture': [at(null, '表 2 與內文不符'), at(null, '表 3 與內文不符'), at(5, '拼錯', 'LOW', '用詞'), at(8, '拼錯', 'LOW', '用詞'), at(9, '漏字', 'LOW', '用詞'), at(12, '漏字', 'LOW', '用詞')],
+    codex: [
+      { severity: 'INFO', title: 'cross-model pass failed', file: null, body: 'FAILED 429 quota (exit code 2)' },
+      { severity: 'INFO', title: 'cross-model pass failed', file: null, body: 'TIMEOUT (exit code 3)' },
+    ],
+  }))
+  const body = (t) => out.findings.filter((x) => x.title === t).map((x) => x.body)
+  assert.deepEqual(body('缺少輸入驗證'), ['表 2 與內文不符\n\nAlso reported under the same title (architecture, HIGH):\n表 3 與內文不符'])
+  assert.deepEqual(body('用詞'), ['拼錯\n\nAlso reported at line 8 (architecture, LOW), in the same words.\n\nAlso reported at line 9 (architecture, LOW):\n漏字\n\nAlso reported at line 12 (architecture, LOW), in the same words.'])
+  const [failed, ...rest] = body('cross-model pass failed')
+  assert.equal(rest.length, 0)
+  assert.ok(failed.includes('429 quota') && failed.includes('TIMEOUT (exit code 3)'), `有一個原因不見了：${failed}`)
+})
+
 // ── #29 lens-layer override semantics ───────────────────────────────────────
 // 三層 lens 疊加（built-in → lens pack → user）在 harness 內折疊，所以「撞名時誰勝出」
 // 是 harness 的不變式，不是 skill 側的膠水。lens pack 的 CSV 用 override 欄宣告取代意圖。
@@ -3305,6 +3357,9 @@ test('#108 contextBlock 超過 8,000 字元時不送給 Codex：命令維持 --p
   // codexCallPath 指向會換掉 prompt 檔的包裝（idd-verify）：引擎不知道 Codex 實際收到什麼，不能一口咬定
   const [wrapped] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat' }, allPass))
   assert.match(wrapped.body, /codexCallPath is not codex-call itself: .*what that program sent/)
+  // repo 模式不跑 codexCallPath 那支程式，只用它的目錄（#125）
+  const [repo] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat', codexMode: 'repo' }, allPass))
+  assert.match(repo.body, /left it out of what it handed to pai-codex-repo; .*contextFile has no such limit\.$/)
   assert.equal(rOver.stats.integrity, 0, '這則 INFO 不算 integrity gap')
   // codex 關閉、或沒有 artifact（context 本身就是 codex-call 的 prompt）時沒有這則 INFO
   assert.deepEqual(note(await runEnsemble({ ...base, contextBlock: over, codexEnabled: false }, allPass)), [])
@@ -4463,8 +4518,11 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   })
   assert.ok(hole.findings.some((f) => f.title === 'kept'))
   assert.ok(!hole.findings.some((f) => f.title === 'codex: read the repository itself'))
-  const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined }, repoSeat({ findings: [] }))
-  assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  // 沒有東西可審：指紋行與空白不算（席次也是這樣判斷的）
+  for (const contextBlock of [undefined, `artifact sha256: ${'0'.repeat(64)} inputs: --diff\n\n`]) {
+    const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined, contextBlock }, repoSeat({ findings: [] }))
+    assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  }
 })
 
 test('#125 engine 組的命令實跑 bin/pai-codex-repo（codex 是替身）：啟動 → 輪詢 → 讀 → 刪除；沒有 codex 時第一步就失敗', async () => {
