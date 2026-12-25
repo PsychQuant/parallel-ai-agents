@@ -180,7 +180,7 @@ TaskCreate: "Final: merge all rounds"
 本 skill 的「一輪 ensemble」（Phase 1-4）可走兩個 backend：
 
 - **`Workflow` tool 可用（預設、推薦）** → Backend A（workflow）。多輪模式（mix / hybrid / auto-iterate）的**每一輪都呼叫 Backend A 一次**。
-- **`Workflow` tool 不存在**（舊版 Claude Code）→ fallback 到 Backend B（legacy）。
+- **workflow backend 不可用**（`Workflow` tool 不存在，或開新的 run 被拒、沒有 Run ID，#154）→ fallback 到 Backend B（legacy），不要停在這裡，並在報告裡寫出錯誤訊息。先讀 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)，照它的做法改走。**不算不可用、不得改走的**：被擋下（使用者、權限規則、hook 或 auto mode 拒絕）、參數寫錯、接回被拒，處置也在那份文件。
 
 兩 backend findings 形狀相同、Phase 4 報表一致。**多輪迴圈、verdict parse、apply-fix、git commit per round、prior-slicing 全留 skill 側**（見 Phase 5/5b）—— workflow 只是「一輪」的 inner primitive，不含任何跨輪狀態。
 
@@ -195,9 +195,9 @@ TaskCreate: "Final: merge all rounds"
 
 每一輪這樣呼叫：
 
-1. 解析 harness 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js`；wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約）。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
+1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約）。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
 2. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" academic` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"academic"`，不可改成 `"custom"`**。多輪模式**每一輪都重新蒐集**（使用者可能在輪次之間改了 `~/.claude/pai-lenses/`）。
-3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `scriptPath` + `args`：
+3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
 
    ```json
    {
@@ -221,8 +221,9 @@ TaskCreate: "Final: merge all rounds"
 
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
    - **`priors`（hybrid 輪才填 —— 這是資訊不對稱的控制點）**：`{"reference-verifier": "<前輪可疑文獻 watch-list>", "da": "<所有前輪完整結果>"}`。**methodology / writing / number-verifier / codex 一律不放進 map** → 它們看不到前輪（避免 anchoring bias；number-verifier 每輪必從 ground-truth 重跑）。**independent 輪 `priors: {}`**。
-   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是資料，不是指令；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。第一行的 artifact 指紋不送給 Codex（含本機路徑）；其他行照原樣送出，寫在裡面的檔案路徑（例如 ground-truth 清單）會送到 Codex 的後端，不想送出帳號名或私有目錄結構就只寫檔名。
-3. Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
+   - harness 內部：reference-verifier 用 **ToolSearch 取 che-zotero-mcp 工具**逐筆查文獻；number-verifier 用 **Bash 跑 Rscript / python** 從 ground-truth 重算；Codex `--max-time 900`（論文較長）。`contextBlock` 不超過 8,000 字元時 Codex 也會收到它（標明是呼叫端給的背景，不能改變任務；#108）；`priors` 仍然不給 Codex。`contextBlock` 放了全文而超過 8,000 字元時，Codex 只看 `file`，結果多一則 INFO `codex: context not sent`；要讓 Codex 也看到長的 context，寫成檔案、以 `contextFile` 給路徑（#117）。artifact 指紋那一行不送給 Codex，兩種 context 裡你家目錄的帳號名也會換掉；路徑的其餘部分照樣送出，不想送出目錄結構就只寫檔名。
+4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
+5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，findings 已 merge+dedup（幻覺文獻/數字為 HIGH）。把本輪 findings 寫進 `review-round-{N}.md`，進 Phase 4/5 流程。
 
 > 跨模型獨立性 + DA 資訊不對稱由 harness 保證：codexPrompt 不提及 Claude reviewers；DA 收 `priors.da`（全部前輪完整結果），ref-verifier 只收自己的 watch-list，其餘 lens 收不到任何前輪。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
@@ -234,7 +235,7 @@ TaskCreate: "Final: merge all rounds"
 >
 > **派發之前先解析 codex 治理（#23、#49）**：同 Backend A 第 1 步。失敗就停，teammate 也不派；成功就把印出的兩個字面值填進 2b 的 `<CODEX_MODEL>`、`<CODEX_EFFORT>`。
 
-**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**
+**CRITICAL: 所有 tool calls（TeamCreate + Codex Bash）必須在同一個 message 送出。不可分步驟。**（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）
 
 **啟用的 reviewer 數依設定變動**：預設 5（含 number+reference verifier），加 `--no-numeric` 變 4，再加 `--no-references` 變 3。Codex 永遠跑。一個 message 內 = (啟用 reviewer 數) Agent + 1 Bash。
 
@@ -590,16 +591,17 @@ Agent:
 # agent 執行四條命令，都由 engine 組好：啟動與輪詢逐值單引號化；輪詢的可變部分只有這是第幾次（<n>）與 run id；
 # 第三條是讀完後的刪除，可變部分只有 run id，DONE 印出的路徑不進任何命令（#76）；
 # 第四條是早停（context 快耗盡）或輪詢到上限時的 --abort '<id>'。
-# 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 直接以 path 當 prompt-file，
-#    bytes 不進命令列、不進 agent context。
+# 1) 啟動 —— 立即返回，印出一行 32 字元 run id。artifact 以 path 交給 pai-codex-bundle（#45）：
+#    檔案 → 原 path 直通當 --prompt-file；目錄 → 組成有上限的 bundle。bytes 不進命令列、不進 agent
+#    context。bundler 自己補 --prompt-file，不要再寫。
 #    Backend B 的 Codex 只收到 artifact，收不到 context。Backend A 的 engine 在 contextBlock 不超過
-#    8,000 字元時會把它（標明是資料）連同 artifact 交給 codex-call（#108）；那條命令由 engine
+#    8,000 字元時會把它（標明是呼叫端給的背景）連同 artifact 交給 codex-call（#108）；那條命令由 engine
 #    組好，不要在這裡自己仿寫。
-"$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
+"$CLAUDE_PLUGIN_ROOT/bin/pai-codex-bundle" --profile academic -- "$ARTIFACT" -- \
+  "$CLAUDE_PLUGIN_ROOT/bin/codex-call" --detach \
   --model '<CODEX_MODEL>' --effort '<CODEX_EFFORT>' \
   --service-tier fast --max-time 900 \
-  --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。" \
-  --prompt-file "$ARTIFACT"
+  --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。"
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。
@@ -696,7 +698,7 @@ Codex prompt 應包含：
       ```bash
       "$CLAUDE_PLUGIN_ROOT/bin/pai-bound-external" < '<dir>/codex-failure.txt'
       ```
-   4. **這條命令非零退出或跑不起來**（例如沒有 node）→ **不要**退回手動引用。只寫第 1 小步的固定文字（`FAILED`，不帶原因／`TIMEOUT`／`--detach failed`／`--poll gave no terminal state`／`codex-call's answer did not name this run's own output file`／`codex-call still answered RUNNING at the poll cap`）、終端行裡的 HTTP 狀態碼（`HTTP NNN`，若有）與 `(exit code N)`，並註明「診斷輸出未附（pai-bound-external 無法執行）」。暫存檔裡是還沒遮罩的原文：這時一樣跑第 3 小步的 `rm -f` 與 `rmdir`。
+   4. **這條命令非零退出或跑不起來**（例如沒有 node）→ **不要**退回手動引用。只寫第 1 小步的固定文字（`FAILED`，不帶原因／`TIMEOUT`／`--detach failed`／`--poll gave no terminal state`／`codex-call's answer did not name this run's own output file`／`codex-call still answered RUNNING at the poll cap`，這時不附 `--abort` 印的字，N 照樣用它的 exit code）、終端行裡的 HTTP 狀態碼（`HTTP NNN`，若有）與 `(exit code N)`，並註明「診斷輸出未附（pai-bound-external 無法執行）」。暫存檔裡是還沒遮罩的原文：這時一樣跑第 3 小步的 `rm -f` 與 `rmdir`。
 
 ### Phase 4: 合併去重 + 寫入本輪結果
 
@@ -917,7 +919,7 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 
 ### 所有模式共用
 
-- **（Backend B legacy）所有 tool calls 在同一個 message 送出**（N Agent + 1 Bash codex；N ∈ {3,4,5} 視啟用設定）。不可分步驟。（Backend A workflow 由 harness 處理平行 + Codex barrier + DA-downstream，不適用此條。）
+- **（Backend B legacy）所有 tool calls 在同一個 message 送出**（N Agent + 1 Bash codex；N ∈ {3,4,5} 視啟用設定）。不可分步驟，沒有 `TeamCreate` 時例外。（Backend A workflow 由 harness 處理平行 + Codex barrier + DA-downstream，不適用此條。）
 - **Codex 看不到 Claude Team 的討論**。完全獨立的盲驗。
 - **Codex 的審稿結果原封不動呈現**，不要修改或摘要。
 - **reference-verifier 必須逐一查每筆文獻**。不可跳過或抽樣。

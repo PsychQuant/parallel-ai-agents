@@ -11,6 +11,9 @@ import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+// #121: run from a hook or `git rebase --exec`, git's own variables point at the CALLER's repository, and the
+// `git init` / `config` / `commit` below would write into it
+for (const v of spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean)) delete process.env[v]
 const ROOT = join(__dirname, '..')
 const TOOL = join(ROOT, 'bin', 'pai-artifact-fingerprint')
 const HEX = /^[0-9a-f]{64}\n$/
@@ -177,6 +180,7 @@ test('失敗一律是 stdout 空、exit 非零、stderr 說原因，不輸出常
   const fifo = join(d, 'fifo'); assert.equal(spawnSync('mkfifo', [fifo]).status, 0)
   const missing = join(d, 'no-such-path')
   const dangling = join(d, 'dangling'); symlinkSync(join(d, 'gone'), dangling)
+  const loop = join(d, 'loop'); symlinkSync('loop', loop) // stat 回 ELOOP：不是「不存在」
   const cases = [
     [2, []],
     [2, ['--exclude']],
@@ -197,6 +201,8 @@ test('失敗一律是 stdout 空、exit 非零、stderr 說原因，不輸出常
     [3, [good, '']],
     [3, [fifo, missing]], // 先檢查完所有 INPUT 才雜湊：前面有無法雜湊的，不存在的仍回 3
     [3, [emptyDir, missing]],
+    [1, [loop]],
+    [3, [loop, missing]], // 前面的連 stat 都失敗，也不蓋過不存在的
   ]
   for (const [code, args] of cases) {
     const r = refuses(args)

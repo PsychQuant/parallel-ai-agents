@@ -285,7 +285,7 @@ test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯
   const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
   assert.deepEqual(none.stats.retriedSeats, [])
   for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
-    "You've hit your monthly spend limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
+    "You've hit your monthly spend limit", "You've hit your weekly limit · resets Monday", "You've hit your limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
     const m = failTimes('review:security', 2, new Error(msg))
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
     assert.equal(m.calls.get('review:security'), 1, `「${msg}」被重派`)
@@ -2166,6 +2166,76 @@ test('#117 contextFile 讀不到 → 不啟動 codex-call，exit 非零；沒有
   rmSync(dir, { recursive: true, force: true })
 })
 
+test('#117 contextFile 讀到一半失敗 → 不啟動 codex-call（artifact 不會接在沒有收尾的 context 後面），暫存檔刪掉', async () => {
+  const dir = tmpHome()
+  const art = join(dir, 'a.diff')
+  const ctx = join(dir, 'ctx.txt')
+  writeFileSync(art, 'diff\n')
+  writeFileSync(ctx, 'context\n')
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'sed'), "#!/bin/sh\nprintf 'half of the'\nexit 4\n", { mode: 0o755 }) // 守門通過、讀取中途失敗
+  const base = { profile: 'code', checkpoint: false, contextFile: ctx, codexCallPath: promptFileStub(dir), codexBundlePath: fileURLToPath(new URL('../bin/pai-codex-bundle', import.meta.url)) }
+  for (const a of [{ file: art }, { diffFile: art }, {}, { file: dir }]) {
+    const t = mkdtempSync(join(dir, 't-'))
+    for (const shell of SHELLS) {
+      const r = runC(shell, startCommand(await codexPromptFor({ ...base, ...a })).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: t, PATH: `${bin}:${process.env.PATH}` })
+      const what = `${shell} ${JSON.stringify(a)}`
+      assert.notEqual(r.code, 0, what)
+      assert.equal(r.out, '', what)
+      assert.match(r.err, /^PAI_CODEX_ARTIFACT_UNREADABLE: /m, what)
+      assert.ok(!existsSync(join(dir, 'args')), `${what}: codex-call 仍被啟動`)
+      assert.deepEqual(readdirSync(t), [], `${what}: 暫存檔沒有刪掉`)
+    }
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('#117／#108 shell 開了 noclobber（set -C）時，有 context 的啟動命令照樣能寫 mktemp 建好的暫存檔', async () => {
+  const dir = tmpHome()
+  const art = join(dir, 'a.diff')
+  const ctx = join(dir, 'ctx.txt')
+  writeFileSync(art, 'diff\n')
+  writeFileSync(ctx, 'context\n')
+  const base = { profile: 'code', checkpoint: false, codexCallPath: promptFileStub(dir), codexBundlePath: fileURLToPath(new URL('../bin/pai-codex-bundle', import.meta.url)) }
+  for (const a of [{ diffFile: art, contextBlock: 'c' }, { diffFile: art, contextFile: ctx }, { file: art, contextFile: ctx }, { file: art, contextBlock: 'c' }, { contextBlock: 'c' }]) {
+    for (const shell of SHELLS) {
+      const r = runC(shell, 'set -C\n' + startCommand(await codexPromptFor({ ...base, ...a })).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: dir })
+      assert.equal(r.code, 0, `${shell} ${JSON.stringify(a)}: ${r.err}`)
+      assert.equal(r.out, RUN_ID + '\n')
+    }
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('#117／#108 送給 codex-call 的 context 不帶只有本機用得到的東西：指紋行在哪一行都拿掉，呼叫端家目錄裡的帳號名換掉；其他路徑與 artifact 不動', async () => {
+  const dir = tmpHome()
+  const ctx = join(dir, 'ctx.txt')
+  const art = join(dir, 'a.diff')
+  writeFileSync(art, 'diff /Users/some.one/p/x\n')
+  const line = 'artifact sha256: 0123abcd inputs: /Users/some.one/private-project/a.diff'
+  const text = `前言\n${line}\n\uFEFF${line}\nground truth: /Users/some.one/p/data.rds、/Users/someXone/p、/home/settings`
+  const safe = 'ground truth: /Users/[REDACTED-USER]/p/data.rds、/Users/someXone/p、/home/settings'
+  writeFileSync(ctx, text)
+  // 引擎讀不到 $HOME，家目錄由呼叫端給的路徑認出來
+  const base = { profile: 'code', checkpoint: false, diffFile: art, codexCallPath: promptFileStub(dir), checkpointDir: '/Users/some.one/ck' }
+  for (const shell of SHELLS) {
+    const run = async (a) => {
+      const r = runC(shell, startCommand(await codexPromptFor({ ...base, ...a })).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: dir })
+      assert.equal(r.code, 0, `${shell}: ${r.err}`)
+      const seen = readFileSync(join(dir, 'seen'), 'utf8')
+      assert.ok(seen.endsWith('diff /Users/some.one/p/x\n'), `${shell}: artifact 被改動`)
+      return seen.slice(0, seen.indexOf('<<<PAI_ENSEMBLE_ARTIFACT_BEGIN>>>'))
+    }
+    const block = await run({ contextBlock: text })
+    assert.ok(block.includes(`\n前言\n${safe}\n`), `${shell}: ${block}`)
+    assert.ok(!block.includes('some.one'), `${shell}: 帳號名送給了外部模型`)
+    const file = await run({ contextFile: ctx })
+    assert.ok(file.includes(safe) && !file.includes('some.one'), `${shell}: contextFile 裡的帳號名送給了外部模型`)
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
 test('#117 contextBlock 與 contextFile 同時給 → 兩者都交付（區塊在前），DA 收不到區塊內容與讀檔指示', async () => {
   const r = await promptsFor({ ...BASE, codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call', contextBlock: 'artifact sha256: abc', contextFile: '/tmp/c.txt' })
   for (const label of ['review:architecture', 'codex']) {
@@ -2464,7 +2534,7 @@ test('#108 有 artifact 也有 contextBlock：codex-call 的 --prompt-file 是�
     assert.ok(!existsSync(tmp), `${shell}: 暫存的 prompt 檔沒有刪掉`)
     assert.match(readFileSync(join(dir, 'mode'), 'utf8'), /^-rw-------/, `${shell}: 暫存檔不是 600`)
     assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').split('\n'),
-      ['--detach', '--model', "m'1", '--effort', 'test-effort', '--service-tier', 'fast', '--max-time', '45', '--instructions', '你是嚴謹的程式碼審閱者，用繁體中文輸出，逐點列出問題並標注嚴重性。', '--prompt-file', tmp, ''],
+      ['--detach', '--model', "m'1", '--effort', CODEX_ARGS.codexEffort, '--service-tier', 'fast', '--max-time', '45', '--instructions', '你是嚴謹的程式碼審閱者，用繁體中文輸出，逐點列出問題並標注嚴重性。', '--prompt-file', tmp, ''],
       `${shell}: codex-call 的 argv 不對`)
     const got = readFileSync(join(dir, 'seen'))
     const head = got.subarray(0, got.length - bytes.length).toString('utf8')
@@ -2686,7 +2756,8 @@ test('#27 T1 codexPrompt 的失敗配方：每一支都帶 (exit code N)、引�
   assert.ok(!/Line 1 ALWAYS ends in/.test(p), '仍宣稱第 1 行一律以 (exit code N) 結尾，與多行 FAILED 的規則矛盾')
   assert.ok(/append the exit code to the last one — line 1 then does NOT end in it/.test(p), '多行 FAILED 的 exit code 位置沒講清楚')
   for (const branch of ['`--detach failed (exit code N)`', '`FAILED <reason> (exit code N)`', '`TIMEOUT (exit code N)`',
-    '`--poll gave no terminal state (exit code N)`', '(exit code 0)`']) {
+    '`--poll gave no terminal state (exit code N)`', '(exit code 0)`',
+    '`the artifact could not be assembled, so codex-call was not started (exit code N)`']) {
     assert.ok(p.includes(branch), `失敗配方缺少這一支（或沒帶 exit code）：${branch}`)
   }
   // #9：FAILED 的原因可能跨行；--poll 以 exit 1 結束（無終態）時不要重試
@@ -3334,7 +3405,7 @@ test('#45 T1 path 模式（file）經 pai-codex-bundle 交給 codex-call，不�
     'args.file 仍被直接當 --prompt-file —— 目錄時 codex-call 讀不了，這正是 #45')
 })
 
-test('#45 T2 path 模式仍不叫 agent 讀 artifact／組 shell（#37 不變式延伸到目錄）', async () => {
+test('#45 T2 沒有 context 的 path 模式仍不叫 agent 讀 artifact／組 shell（#37 不變式延伸到目錄）', async () => {
   const p = await codexPromptFor({ profile: 'code', file: '/repo/src' })
   for (const phrase of ['read it fully with your file-read tool', 'to get the content under review', 'read every source file']) {
     assert.ok(!p.includes(phrase), `codex prompt 仍要求讀 artifact 進 context（命中 "${phrase}"）`)
@@ -3358,6 +3429,7 @@ test('#45 T3 diff 模式不變：diffFile 仍直接 --prompt-file，不經 bundl
 test('#45 T4 覆蓋不完整要在報告裡明說：PAI-BUNDLE-TRUNCATED → INFO「cross-model coverage partial」', async () => {
   const p = await codexPromptFor({ profile: 'code', file: '/repo/src' })
   assert.ok(p.includes('PAI-BUNDLE-TRUNCATED:'), '沒有交代 bundler 的截斷訊號')
+  assert.ok(p.includes('PAI-BUNDLE-IGNORED-ROOT:') && p.includes('title:"cross-model input includes gitignored files"'), '沒有交代「root 被 git 忽略、照樣送出」的訊號')
   assert.ok(/cross-model coverage partial/.test(p), '沒有指定覆蓋不完整時的 INFO finding')
   // diff 模式不經 bundler，不該出現這段（避免 agent 找一個不會出現的訊號）
   const d = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })

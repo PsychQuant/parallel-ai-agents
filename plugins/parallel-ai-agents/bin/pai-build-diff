@@ -57,7 +57,9 @@ esac
 REPO="$(git -c core.fsmonitor=false -C "$repo_arg" rev-parse --show-toplevel 2>/dev/null)" \
   || { err "不在 git repo 內（-C='$repo_arg'）→ 改路徑模式或 cd 進 repo"; exit 1; }
 
-GIT() { GIT_NO_LAZY_FETCH=1 git -C "$REPO" --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never "$@"; }   # --no-pager + DIFF 的 --no-color：杜絕 ANSI 污染輸出
+# GIT_ALLOW_PROTOCOL=''（任何 transport 都不准）：舊版 git 不認得 GIT_NO_LAZY_FETCH，而 -c protocol.allow=never 會被 repo 自己的
+# protocol.<名稱>.allow 蓋過（#45）。
+GIT() { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL='' git -C "$REPO" --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.allow=never "$@"; }   # --no-pager + DIFF 的 --no-color：杜絕 ANSI 污染輸出
 DIFF() { GIT diff --no-color --no-ext-diff --no-textconv "$@"; }
 
 # ── 內部 buffer：synchronous，trap EXIT 清理安全（與 skill 的 async DIFF_FILE 無關） ──
