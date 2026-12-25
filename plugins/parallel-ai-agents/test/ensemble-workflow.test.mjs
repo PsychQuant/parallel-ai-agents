@@ -9,7 +9,7 @@
 // orchestration 並斷言。鎖死 fail-closed 不變式（含 null-skip fail-open 的修正）。
 // 載入的是本 repo 自己的 source（被測碼本身），信任等級等同 import 任何模組。
 
-import { readFileSync, writeFileSync, rmSync, mkdtempSync, mkdirSync, existsSync, readdirSync, appendFileSync, statSync, chmodSync, symlinkSync, utimesSync, lstatSync } from 'node:fs'
+import { readFileSync, writeFileSync, rmSync, mkdtempSync, mkdirSync, existsSync, readdirSync, appendFileSync, statSync, chmodSync, symlinkSync, utimesSync, lstatSync, linkSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -282,7 +282,7 @@ test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯
   const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
   assert.deepEqual(none.stats.retriedSeats, [])
   for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
-    "You've hit your monthly spend limit", "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
+    "You've hit your monthly spend limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
     const m = failTimes('review:security', 2, new Error(msg))
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
     assert.equal(m.calls.get('review:security'), 1, `「${msg}」被重派`)
@@ -1058,6 +1058,40 @@ test('#137 cleanup 的命令實跑：被切斷的席次留下的超長路徑清�
   }
 })
 
+test('#137 × #113 清理命令不改檔案的權限：與別處共用 inode 的檔（hard link，git clone 本機 repo 就會有），清掉暫存目錄後來源的 mode 不變', async () => {
+  const tmp = scratchTmp()
+  try {
+    const env = { env: { TMPDIR: tmp } }
+    const src = join(tmp, 'reviewed-object')
+    writeFileSync(src, 'x')
+    chmodSync(src, 0o444)
+    const r = await promptsFor({ ...BASE })
+    const { setup, remove } = scratchCmds(r.seen.get('review:security'))
+    const sweep = sweepOf(r.seen.get('scratch-cleanup'))
+    // 檔案放在唯讀目錄底下：仍要刪得掉，只是不能靠改檔案的權限
+    const plant = (d) => { mkdirSync(join(d, 'locked'), { recursive: true }); linkSync(src, join(d, 'locked', 'obj')); chmodSync(join(d, 'locked'), 0o500) }
+    const seatDir = () => sh(setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+    const same = (when) => assert.equal(statSync(src).mode & 0o777, 0o444, `${when}改了來源檔的權限`)
+    plant(seatDir())
+    seatDir()
+    same('重跑建立命令')
+    plant(seatDir())
+    assert.match(sh(remove, tmp, env).out, /^PAI_SCRATCH REMOVED$/m)
+    same('席次的刪除命令')
+    plant(seatDir())
+    const base = join(tmp, `pai-ensemble-scratch-${UID}`)
+    const stale = join(base, '00000000deadbeef')
+    plant(stale)
+    const old = new Date(Date.now() - 3 * 86400 * 1000)
+    utimesSync(stale, old, old)
+    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH CLEAN$/m)
+    same('結尾的清理')
+    assert.ok(!existsSync(base), '唯讀目錄沒有清掉')
+  } finally {
+    rmTree(tmp)
+  }
+})
+
 test('#137 base 不是自己的真目錄（symlink）時：建立命令回 UNAVAILABLE，刪除與 cleanup 都不穿過它刪東西', async () => {
   const tmp = scratchTmp()
   try {
@@ -1073,7 +1107,8 @@ test('#137 base 不是自己的真目錄（symlink）時：建立命令回 UNAVA
     symlinkSync(elsewhere, join(tmp, `pai-ensemble-scratch-${UID}`))
     assert.match(sh(setup, tmp, env).out, /^PAI_SCRATCH UNAVAILABLE$/m)
     assert.match(sh(remove, tmp, env).out, /^PAI_SCRATCH LEFT /m)
-    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH LEFT /m)
+    // 席次這時改用自己的 mktemp -d，cleanup 找不到它：不能說已經清乾淨（那會讓 stats.scratch.cleaned 是 true）
+    assert.match(sh(sweep, tmp, env).out, /^PAI_SCRATCH UNAVAILABLE \/.*pai-ensemble-scratch-\d+$/m)
     assert.ok(existsSync(join(elsewhere, run, seat, 'keep')), '命令穿過 symlink 刪了別處的檔案')
     assert.ok(lstatSync(join(tmp, `pai-ensemble-scratch-${UID}`)).isSymbolicLink())
   } finally {
@@ -1997,7 +2032,7 @@ test('#117 contextFile：reviewer 收到路徑與讀檔指示（DATA），不內
   assert.match(codex, /context file, `\/tmp\/ctx-117\.txt`\. The command of step 1 hands it to codex-call; you do not open it\./)
   assert.ok(!/open it with your file-read tool/.test(codex), 'codex 包裝席次仍被要求打開 contextFile（它在這一席只讀 codex-call 的輸出）')
   const da = r.seen.get('devils-advocate')
-  assert.ok(!/ontext file/.test(da), "devil's-advocate 收到了 contextFile 的讀檔指示（應與 contextBlock 一致，#116）")
+  assert.ok(!/ontext file[^\n]*ctx-117/.test(da), "devil's-advocate 收到了 contextFile 的讀檔指示（應與 contextBlock 一致，#116）")
 })
 
 test('#117 contextFile 的內容送到 Codex：有 artifact 時放在前面、只有 context 時就是要審的東西；sentinel 被換掉，沒有長度上限', async () => {

@@ -890,7 +890,11 @@ const cleanupRule = (ck) => CLEANUP_RULE + (ck ? CLEANUP_EXCEPTION : '')
 const SCRATCH_BASE_SH =
   't="${TMPDIR:-/tmp}"; case "$t" in /*) ;; *) t=/tmp ;; esac\n' +
   'b="${t%/}/pai-ensemble-scratch-$(id -u)"'
-const SCRATCH_UNLOCK_SH = (v) => `if [ -d "$${v}" ] && [ ! -L "$${v}" ]; then chmod -R u+rwx "$${v}" 2>/dev/null; fi`
+// Only directories get their permission bits back, which is all a recursive delete needs. Never the files:
+// a seat that copies a local repository with `git clone` or `cp -al` shares inodes with it (hard links),
+// so a recursive chmod here changed the mode of the reviewed repository's own files. One directory at a
+// time (`\;`), so that find can descend into a directory it has just unlocked.
+const SCRATCH_UNLOCK_SH = (v) => `if [ -d "$${v}" ] && [ ! -L "$${v}" ]; then find "$${v}" -type d ! -perm -700 -exec chmod u+rwx {} \\; 2>/dev/null; fi`
 function scratchFor(dirKey, ckDir, runLabel) {
   // [A-Za-z0-9._-] only (hex keys + fileTag), so it is safe inside the double-quoted paths below.
   const run =
@@ -929,11 +933,14 @@ function scratchFor(dirKey, ckDir, runLabel) {
         'if [ -d "$b" ] && [ -O "$b" ] && [ ! -L "$b" ]; then',
         '  ' + SCRATCH_UNLOCK_SH('r'),
         '  rm -rf -- "$r"',
-        '  find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +1 -exec chmod -R u+rwx {} + 2>/dev/null',
+        '  find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +1 2>/dev/null | while IFS= read -r d; do ' + SCRATCH_UNLOCK_SH('d') + '; done',
         '  find "$b" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null',
         '  rmdir "$b" 2>/dev/null',
-        'fi',
-        'if [ -e "$r" ] || [ -L "$r" ]; then echo "PAI_SCRATCH LEFT $r"; else echo "PAI_SCRATCH CLEAN"; fi',
+        '  if [ -e "$r" ] || [ -L "$r" ]; then echo "PAI_SCRATCH LEFT $r"; else echo "PAI_SCRATCH CLEAN"; fi',
+        // A base this user does not own, or a link: the seats got UNAVAILABLE and used `mktemp -d`, which
+        // nobody but the seat can find again, so CLEAN would claim something this command cannot know.
+        'elif [ -e "$b" ] || [ -L "$b" ]; then echo "PAI_SCRATCH UNAVAILABLE $b"',
+        'else echo "PAI_SCRATCH CLEAN"; fi',
       ].join('\n'),
   }
 }
@@ -2118,7 +2125,8 @@ if (replicas < requested) {
 //   5xx, overloaded). The script cannot tell it from the first, so a seat the user skipped is asked
 //   once more; skipping it again leaves it not completed.
 // - a rejection, unless its message reads like a usage limit, a refusal, a cancellation or an
-//   interruption (the patterns below: some are strings the client prints, the rest are guesses, and
+//   interruption, or like the caller's token budget being spent (the Workflow docs: further agent() calls
+//   then throw, so a second one cannot be dispatched) (the patterns below: some are strings the client prints, the rest are guesses, and
 //   whether they ever arrive as a rejection is not documented); with no message it is retried.
 //   A usage limit that arrives as null carries no message either, and costs one more call.
 // The retry happens inside the seat's own thunk, so the barrier — and with it the devil's-advocate —
@@ -2128,7 +2136,7 @@ if (replicas < requested) {
 // or starts over when the first call had already written `done`.
 // Not retried: the codex seat (non-blocking, and a retry would pay for a second codex-call),
 // checkpoint-init and scratch-cleanup (their failure is only an INFO note).
-const NO_RETRY_MESSAGE = /usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your limit|cancell?ed|\babort|interrupt/i
+const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|hit your limit|cancell?ed|\babort|interrupt/i
 const retriedSeats = []
 function agentRetryOnce(prompt, opts) {
   const again = () => {
