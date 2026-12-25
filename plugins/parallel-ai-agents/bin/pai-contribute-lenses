@@ -43,7 +43,7 @@ PACK = "plugins/pai-lenses"
 MAIN = "plugins/parallel-ai-agents"
 MANIFESTS = (f"{PACK}/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json")
 COLUMNS = ["key", "focus", "needsSrt", "override"]
-PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]*")            # 會被接成檔名（同 pai-collect-lens-layers）
+PROFILE = re.compile(r"[a-z0-9][a-z0-9-]*")             # 會被接成檔名；與 pai-collect-lens-layers 的 PROFILE_NAME 相同
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")     # 會進分支名，也會逐字進 reviewer prompt
 
 
@@ -310,7 +310,7 @@ def parse_args():
     ap.add_argument("--override-reason", action="append", default=[], metavar="KEY=理由")
     args = ap.parse_args()
     if not PROFILE.fullmatch(args.profile):
-        ap.error(f"profile 名只能是小寫英數與 _ -（收到 {args.profile!r}）")
+        ap.error(f"profile 名只能是小寫英數與 -、英數開頭（收到 {args.profile!r}）")
     for key in args.key:
         if not KEY.fullmatch(key):
             ap.error(f"公共 pack 的 key 只能是英數、_、-，英數開頭，最長 64 字（收到 {key!r}）；請先改本機那一列的 key")

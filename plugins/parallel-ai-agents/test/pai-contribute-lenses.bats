@@ -499,3 +499,15 @@ PY
   contribute code perf --push
   [ "$status" -eq 2 ]
 }
+
+@test "profile 名與 collector 用同一個字元集：底線、斜線、大寫 → exit 2，一個 git 指令都沒跑" {
+  local want got p
+  want=$(sed -n 's/^PROFILE_NAME = re.compile(r"\(.*\)")$/\1/p' "${BATS_TEST_DIRNAME}/../bin/pai-collect-lens-layers")
+  got=$(sed -n 's/^PROFILE = re.compile(r"\([^"]*\)").*$/\1/p' "$BIN")
+  [ -n "$want" ] && [ "$got" = "$want" ]
+  for p in a_b ../x Code; do
+    contribute "$p" perf
+    [ "$status" -eq 2 ]
+    [ ! -s "$CALLS" ]
+  done
+}
