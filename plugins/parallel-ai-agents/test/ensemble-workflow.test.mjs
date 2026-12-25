@@ -749,6 +749,9 @@ test('#122 codexServiceTier 進 codex-call 命令列並回報在 stats；沒給�
     assert.equal(await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', codexServiceTier: v }), base, `codexServiceTier=${JSON.stringify(v)} 改了 codex 的 prompt`)
   }
   assert.ok(base.includes(`--service-tier 'fast' `))
+  for (const v of ['x'.repeat(64), 'tier-2027.q1_x']) { // 新的 tier 名稱不必改引擎就能用
+    assert.ok((await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff', codexServiceTier: v })).includes(`--service-tier '${v}' `), v)
+  }
   const on = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc', codexServiceTier: 'flex' }, allPass)
   assert.equal(on.stats.codexServiceTier, 'flex')
   const dflt = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' }, allPass)
@@ -761,7 +764,7 @@ test('#122 codexServiceTier 進 codex-call 命令列並回報在 stats；沒給�
 })
 
 test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也一樣）', async () => {
-  for (const bad of ["fast'; id", 'fast tier', 'x'.repeat(65), 3, true, ['fast'], { t: 'fast' }]) {
+  for (const bad of ["fast'; id", 'fast tier', 'a/b', 'fast\nid', 'fast\n', 'x'.repeat(65), 3, true, ['fast'], { t: 'fast' }]) {
     for (const codexEnabled of [true, false]) {
       let calls = 0
       await assert.rejects(
