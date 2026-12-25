@@ -205,7 +205,9 @@ upstream_edit() {
   printf 'key,focus,needsSrt,override\nperf,查效能,,true\n' > "$MINE/code.csv"
   contribute code perf
   [ "$status" -eq 0 ]
-  [[ "$output" == *"新增 perf"* && "$output" == *"override"* ]]
+  [[ "$output" == *"新增 perf"* && "$output" == *"override 欄留空"* ]]
+  run grep override "$TMPDIR"/pai-contribute-*/pr-body.md
+  [ "$status" -eq 1 ]
   tail -1 "$(clone)/$PACK" | grep -qx 'perf,查效能,,'
 }
 
@@ -269,7 +271,7 @@ upstream_edit() {
   contribute code perf --override-reason perf=理由
   [ "$status" -eq 0 ]
   [[ "$output" == *"理由沒有用到"* ]]
-  run grep 取代 "$TMPDIR"/pai-contribute-*/pr-body.md
+  run grep -E '取代|理由' "$TMPDIR"/pai-contribute-*/pr-body.md
   [ "$status" -eq 1 ]
 }
 
@@ -465,6 +467,8 @@ upstream_edit() {
   contribute code perf cache
   [ "$status" -eq 0 ]
   [[ "$output" == *"略過 perf"* && "$output" == *"新增 cache"* ]]
+  run grep perf "$TMPDIR"/pai-contribute-*/pr-body.md
+  [ "$status" -eq 1 ]
   run git -C "$(clone)" diff --numstat origin/main HEAD -- "$PACK"
   [ "$(printf '%s' "$output" | cut -f1,2)" = $'1\t0' ]
 }

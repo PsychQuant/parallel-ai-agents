@@ -197,15 +197,15 @@ def bump(repo):
 
 
 def sort_out(mine, pack, builtin, reasons):
-    """→ (要寫的 lens, 每條的說明)。比對對象是上游現在生效的那一條：pack 有就是 pack 的，否則 built-in。"""
-    send, notes, unanswered = [], [], []
+    """→ (要寫的 lens, 每條做了什麼（也進 PR 描述）, 只給使用者看的附註)。比對對象是上游現在生效的那一條：pack 有就是 pack 的，否則 built-in。"""
+    send, did, asides, unanswered = [], [], [], []
     for lens in mine:
         key, has_flag = lens["key"], lens.pop("override", False)
         there = pack.get(key) or builtin.get(key)
         same = there and (there["focus"], there.get("needsSrt")) == (lens["focus"], lens.get("needsSrt"))
         where = "pack" if key in pack else "built-in"
         if same:
-            notes.append(f"略過 {key}：上游已經有相同內容（{where}）")
+            asides.append(f"略過 {key}：上游已經有相同內容（{where}）")
             continue
         if there and key not in reasons:
             unanswered.append(f"{key} 會取代上游 {where} 的同名 lens，對所有人生效。先看過被取代的原文，"
@@ -213,17 +213,19 @@ def sort_out(mine, pack, builtin, reasons):
                               f"    原文：{there['focus']}")
             continue
         if there:
-            notes.append(f"取代 {key}（{where} 的那條），理由：{reasons[key]}")
+            did.append(f"取代 {key}（{where} 的那條），理由：{reasons[key]}")
         else:
-            notes.append(f"新增 {key}"
-                         + ("；本機標了 override，但上游沒有同名的 lens，override 欄留空" if has_flag else "")
-                         + ("；上游沒有同名的 lens，給的理由沒有用到" if key in reasons else ""))
+            did.append(f"新增 {key}")
+            if has_flag:
+                asides.append(f"{key} 在本機標了 override，但上游沒有同名的 lens，override 欄留空")
+            if key in reasons:
+                asides.append(f"{key} 在上游沒有同名的 lens，給的理由沒有用到")
         send.append({**lens, **({"override": True} if key in builtin else {})})
     if unanswered:
         raise Stop("需要取代理由，什麼都還沒做：\n  " + "\n  ".join(unanswered), 3)
     if not send:
-        raise Stop("\n  ".join(["沒有東西要送：", *notes]), 4)
-    return send, notes
+        raise Stop("\n  ".join(["沒有東西要送：", *asides]), 4)
+    return send, did, asides
 
 
 # ── 主流程 ──
@@ -247,7 +249,7 @@ def prepare(tmp, profile, mine, reasons, env):
     # ── 先全部算好，再寫 ──
     parser, csv_rel = repo / MAIN / "bin/pai-parse-lens-csv", f"{PACK}/lenses/{profile}.csv"
     before = parse(parser, repo / csv_rel, env)
-    send, notes = sort_out(mine, {l["key"]: l for l in before}, builtin_lenses(repo, profile), reasons)
+    send, did, asides = sort_out(mine, {l["key"]: l for l in before}, builtin_lenses(repo, profile), reasons)
     digest = hashlib.sha256(json.dumps([profile, send], sort_keys=True).encode()).hexdigest()[:8]
     branch = f"lens/{profile}-{send[0]['key']}-{digest}"          # 內容決定名字：同樣的東西重跑不會變成第二條
     if run([*git, "branch", "--remotes", "--list", f"origin/{branch}"], "讀不到上游的分支", env=env).strip():
@@ -278,7 +280,7 @@ def prepare(tmp, profile, mine, reasons, env):
     body = tmp / "pr-body.md"
     body.write_text("\n".join([
         f"## `{profile}` 的 lens（pai-lenses {old} → {new}）", "",
-        *(f"- {note}" for note in notes), "",
+        *(f"- {line}" for line in did), "",
         "## 這條 lens 抓什麼、既有的 lens 為什麼抓不到", "",
         "（開 PR 前補上）", "",
         "`validate.py` 只檢查形狀。`focus` 會逐字成為 reviewer 的指令，請逐字讀過再合併。", ""]), encoding="utf-8")
@@ -286,7 +288,7 @@ def prepare(tmp, profile, mine, reasons, env):
     q = lambda s: shlex.quote(str(s))                    # noqa: E731
     print("\n".join([
         f"上游：{url} 的 {main_branch}（{base[:12]}）",
-        *(f"  {note}" for note in notes),
+        *(f"  {line}" for line in did + asides),
         f"  pai-lenses {old} → {new}（兩處）",
         *(f"  validate.py 的提醒：{line.split('::', 2)[2]}" for line in checked.splitlines() if line.startswith("::warning")),
         "",
