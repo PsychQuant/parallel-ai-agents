@@ -98,7 +98,8 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 
    > ⚠️ **層 ②③ 的 lens 會讀到本 skill 的全部輸入** —— 會議錄音逐字稿、佐證文件，以及 contextBlock
    > 裡「哪些內容是刻意不記錄的」這類敏感說明。lens 的 `focus` 逐字成為 reviewer 的角色級指令、
-   > **不經 sentinel 包裹**（結構性修法追蹤於 [#36](https://github.com/PsychQuant/parallel-ai-agents/issues/36)），
+   > **不經 sentinel 包裹**（這是決定，不是待辦：lens 等同程式碼，由 PR 審查把關，
+   > [#36](https://github.com/PsychQuant/parallel-ai-agents/issues/36)；層 ③ 是使用者自己的檔案，沒有人替他審過），
    > 而 reviewer 有 Read / Bash。所以：
    > - pack lens 的界線是 `pai-lenses` 的 README「界線：封閉列舉，不是總括判準」
    >   （[repo 上的版本](https://github.com/PsychQuant/parallel-ai-agents/blob/main/plugins/pai-lenses/README.md)；
