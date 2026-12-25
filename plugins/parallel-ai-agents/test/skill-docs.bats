@@ -129,3 +129,15 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [[ "$sec" == *"處置是 \`ignored\`"* ]]
   [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
 }
+
+@test "叫人把長的 context 寫成檔案的 skill，都寫明放在被審的目錄之外、報告完成後才刪（#117）" {
+  local f p n=0
+  for f in "$SKILLS"/*/SKILL.md; do
+    grep -q 'contextFile' "$f" || continue
+    n=$((n + 1))
+    p="$(grep -F '**context 檔放在哪裡、何時刪**' "$f")" || { echo "沒寫：$f"; return 1; }
+    [[ "$p" == *'`mktemp -d`'*'不要放在被審的目錄'*'接回'*'才刪'* ]] || { echo "$f：$p"; return 1; }
+    grep -q '"contextFile":' "$f" || { echo "args 範本沒有 contextFile：$f"; return 1; }
+  done
+  [ "$n" -ge 2 ]
+}

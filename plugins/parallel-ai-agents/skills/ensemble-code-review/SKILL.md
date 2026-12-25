@@ -160,6 +160,8 @@ esac
 
 準備 `contextBlock`：focus 指示 + 內容類型 emphasis +（diff 模式時）一句「以下是 diff；需要時用 Read 工具看周邊檔案補 context」。
 
+`contextBlock` 超過 8,000 字元時 Codex 收不到它：較長的背景寫成一個檔、以 `contextFile` 給路徑（#117）。**context 檔放在哪裡、何時刪**：跑 `mktemp -d`，寫成 `<印出的目錄>/context.md`，`contextFile` 與指紋命令的 `$CONTEXT_FILE` 都用這個絕對路徑。不要放在被審的目錄或 repo 裡：會被當成 artifact 一起審、一起送給 Codex，也可能被 commit。中斷之後要接回還需要它，所以報告印出來、確定不接回之後才刪；刪的時候填印出的那個目錄，不靠前一次 Bash 的變數。
+
 ### Phase 2: 派發審閱（雙 backend）
 
 先選 backend：
@@ -193,6 +195,7 @@ esac
      "checkpointRun": "<路徑模式：這次審閱開始時的臺北時間 YYYYMMDD-HHMM；diff 模式省略>",
      "customLenses": "<pai-collect-lens-layers 的 lenses（層 ②③）；無則省略>",
      "contextBlock": "artifact sha256: <工具的輸出> inputs: <給工具的參數>\n<focus + 內容類型 emphasis（見 Phase 1 表）>",
+     "contextFile": "<較長的背景寫成的檔（絕對路徑，見 Phase 1）；不需要就省略>",
      "codexEnabled": true,
      "codexCallPath": "${CLAUDE_PLUGIN_ROOT}/bin/codex-call",
      "codexModel": "<依 references/codex-governance.md 解析（codex-pro 契約；#23）>",
