@@ -1517,7 +1517,9 @@ func doAbort(id: String) -> Never {
 /// worker and delete the run (rm/replace) — and afterwards no command can stop that worker
 /// from spending. So this path trusts `lock` not at all. Identity comes from a second source:
 /// same uid AND argv `--_worker <id>` as two adjacent tokens (a 32-char CSPRNG id cannot collide
-/// with another run, and cannot be planted on a victim's argv). It never signals a pid taken
+/// with another run). The id is readable in argv while the run lives, and `ps` output is text: another
+/// uid that read it can name a file `x --_worker <id>`, and a program of ours given that name as an
+/// argument is taken for the worker (#77; disclosed in contract §6). It never signals a pid taken
 /// from F_GETLK — a victim's lock file `rename`d into `<run>/lock` passes every integrity check
 /// (§4), and an escape hatch must not turn into the kill-a-victim primitive the rest of the
 /// design spent rounds avoiding. It deletes without a claim and lands no `reported`; that is

@@ -71,9 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。`bin/codex-call` 沒有改。
 - **契約 §6 寫明 `codex-call` 的 run id 在執行期間讀得到（#77）**。契約原本只說「id 不可猜」；但 worker 的 argv 是 `--_worker <id>`，`--poll`／`--abort`／`--force-reap` 也把 id 放在自己的 argv，別的 uid 用 `ps` 就看得到。issue 給的兩個做法裡採第二個：行為不變，改寫契約。
   - §6 的跨 uid 列現在說：id 不可猜但不是秘密；擋住別的 uid 的是 base 的 owner 與 `0700`；與 HOME 注入的組合裡，「不可猜」不構成任何阻力，上界不變。§3 的 id 那一條指向它。
+  - 讀到 id 的別的 uid 能做的一件事也寫明了：`--force-reap` 比對的是 `ps` 印出的文字，他在共用目錄放一個檔名含 ` --_worker <id>` 的檔，受害者以那個檔名為參數的程序就會在受害者自己執行 `--force-reap` 時被終止。§2 與 `bin/codex-call` 的註解原本說「植不進 victim 的 argv」，跟著改正。這個行為一直都在，這次沒有改。
   - 沒有改成不經 argv 傳 id：三個命令在 argv 收 id 是穩定介面，只改 worker 一處 id 照樣讀得到，而 `--force-reap` 靠 worker 的 argv 找程序。
   - `bin/codex-call` 這一項只改註解。
-  - 測試：新增 `test/contract-run-id.bats`，3 個 case（`grep -c "^@test" test/contract-run-id.bats`）：worker 的 argv 帶 id 而契約沒揭露、或 argv 不再帶 id 而契約還這樣寫，都會紅。只比對文字，Linux 上也跑。
+  - 測試：新增 `test/contract-run-id.bats`，4 個 case（`grep -c "^@test" test/contract-run-id.bats`）：worker 的 argv 帶 id 而契約沒揭露、argv 不再帶 id 而契約還這樣寫、或漏掉上面的檔名植入，都會紅。只比對文字，Linux 上也跑。
 - **`codex-call --force-reap` 不再對舊清單上的 pid 送 SIGKILL（#53）**。等待 worker 結束的迴圈每 250 ms 查一次 `ps`；`ps` 失敗時原本沿用上一次的清單（最多 2 s 前），然後對它送 SIGKILL，pid 若已退出、被別的程序拿去用就會殺錯。issue 給的三個做法裡採第二個：那一輪跳過，下一輪重查。
   - 每個訊號只送給剛剛那一次 `ps` 列出的 pid。2 s 到時 `ps` 剛好失敗，就再等至多 2 s，有新的答案才送 SIGKILL；瞬時失敗不會讓這個命令失效。
   - `ps` 一直不回答時不再送訊號：印 `FAILED worker did not terminate`、exit 2、run 保留（token 與 exit code 沒有新增），stderr 說不知道 worker 停了沒有，不再說 `survived SIGKILL`。
