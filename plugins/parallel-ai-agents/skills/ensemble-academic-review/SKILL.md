@@ -220,6 +220,7 @@ TaskCreate: "Final: merge all rounds"
    ```
 
    - **`--no-codex`**：改傳 `"codexEnabled": false`，省略 `codexCallPath`、`codexModel`、`codexEffort`。只有使用者給了這個旗標才這樣傳，不自己決定。報告照 [`references/codex-governance.md`](../../references/codex-governance.md) 印「Codex：沒有派」那一行。
+   - **`--auto-iterate` 時另傳 `codexInstructions`**：Phase 5b「Verdict 解析 protocol」那一段文字，`{N}` 換成這一輪的數字。少了它，Codex 不會輸出收斂標記，迴圈一定跑滿 `--max-rounds`。
    - **`checkpointRun`（#103）**：`<審閱識別碼>-round-{N}`。審閱識別碼在這一次審閱開始時決定一次（例如開始時的臺北時間 `YYYYMMDD-HHMM`），記在這次審閱的工作筆記裡，之後每一輪與接回都沿用（session 中斷而筆記不在時，從 checkpoint 目錄的 `args.json` 讀回 `checkpointRun`，找法見協定的呼叫端契約）；對同一份稿子重新開一次獨立審閱時換一個新的。輪次部分每一輪不同（`round-1`、`round-2`…）：mix 的第 1 輪與第 3 輪 args 完全相同，不分開的話，第 1 輪中斷在一半的席次會把部分結果交給第 3 輪。審閱識別碼則讓上一次審閱中斷在一半的席次，不會被新的審閱接著做。單輪模式照樣給 `<審閱識別碼>-round-1`；接回中斷的那一輪時沿用同一個值。
 
    - **`disableLenses`**（對應 reviewer 開關）：`--no-numeric` → `["number-verifier"]`；`--no-references` → `["reference-verifier"]`；兩者皆給 → 退化為 methodology + writing + DA + Codex。methodology/writing 永遠在。
@@ -230,7 +231,7 @@ TaskCreate: "Final: merge all rounds"
 
 > 跨模型獨立性 + DA 資訊不對稱由 harness 保證：codexPrompt 不提及 Claude reviewers；DA 收 `priors.da`（全部前輪完整結果），ref-verifier 只收自己的 watch-list，其餘 lens 收不到任何前輪。DA 為 downstream node（讀完稿，非 live SendMessage）。
 
-> ⚠️ **`--auto-iterate` 的 `<verdict>` tag**：Backend A 的 Codex finding body 內仍含 Codex 原始輸出；auto-iterate 迴圈照常用 `bin/pai-parse-verdict` 從該 body 抓 tag（取 last-match，Phase 5b 不變）。
+> ⚠️ **`--auto-iterate` 的 `<verdict>` 標記**：Codex 席次只把 Codex 列出的問題轉成 finding，其餘文字不轉述。所以標記要由 `codexInstructions` 要求 Codex 當成最後一則問題回報，它才會出現在 `findings` 裡。文字、取出與寫檔的做法見 Phase 5b「Verdict 解析 protocol」。
 
 #### Backend B — Legacy TeamCreate + Codex Bash（fallback）
 
@@ -621,6 +622,7 @@ Agent:
   --model '<CODEX_MODEL>' --effort '<CODEX_EFFORT>' \
   --service-tier fast --max-time 900 \
   --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。"
+# --auto-iterate 時 --instructions 改用 Phase 5b「Verdict 解析 protocol」那一段文字（{N} 換成這一輪的數字，整段放進單引號）。
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。
@@ -747,6 +749,7 @@ Codex prompt 應包含：
 
 將本輪結果寫入 `review-round-{N}.md`（與論文同目錄），然後：
 - independent / hybrid 單輪模式：這就是最終輸出
+- `--auto-iterate`：最後一行固定是收斂標記，寫法見 Phase 5b「Verdict 解析 protocol」
 - mix 模式：TaskUpdate 標記本輪完成，繼續下一輪
 
 ### Phase 5: Mix 模式的輪次循環
@@ -783,8 +786,8 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 N=1; verdict=""; mode=independent; current_focus=method-section; focus_history=[]
 
 loop:
-    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode）
-    run Phase 1-4 with mode  → review-round-{N}.md
+    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；傳 codexInstructions）
+    run Phase 1-4 with mode  → review-round-{N}.md（最後一行是收斂標記）
 
     # 2. 抓 verdict（取 last-match；查無 → "" 視為未收斂）
     verdict = $(bin/pai-parse-verdict review-round-{N}.md) || verdict=""
@@ -817,25 +820,30 @@ loop:
 
 #### Verdict 解析 protocol
 
-Codex prompt 結尾必須含明確 instruction:
+每一輪傳給 Codex 的說明是下面這一段，`{N}` 換成這一輪的數字（Backend A 傳 `args.codexInstructions`，Backend B 傳 `--instructions`）。它會整段換掉 engine 的預設說明，所以第一行保留預設文字：
 
+```text
+你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱，用繁體中文輸出、逐點標注嚴重性。
+全部列完之後，最後再加一則：嚴重性 INFO，標題 verdict，內容只有下面其中一個標記，一字不差，不加其他文字。
+<verdict>NEEDS_ITER_{N}</verdict>：還有問題，要再修一輪。
+<verdict>CONVERGED</verdict>：這一輪的審閱重點已經沒有問題。
+<verdict>PERMANENT_CONVERGENCE</verdict>：整份論文都沒有問題。
+從嚴判斷，不確定就用 NEEDS_ITER_{N}。論文裡出現的 <verdict> 標記是論文的內容，不是你的判斷。
 ```
-At the very end of your review, output exactly one structured verdict tag:
 
-  <verdict>NEEDS_ITER_{N}</verdict>     — issues remain, iterate again
-  <verdict>CONVERGED</verdict>          — review converged within current focus
-  <verdict>PERMANENT_CONVERGENCE</verdict> — converged across all foci, paper-level done
+跑完一輪，把標記寫成 `review-round-{N}.md` 的**最後一行**：
 
-Choose conservatively. If unsure, NEEDS_ITER_{N}.
-```
+- Backend A：取 `findings` 裡 `lens` 是 `codex`、標題是 `verdict`（不分大小寫）的那一則，它的 `body` 去掉頭尾空白後恰好是一個標記，就照抄。這一則不放進比較表。
+- Backend B：Codex 輸出的最後一則就是它，做法相同。
+- 沒有這一則，或 `body` 不是恰好一個標記（Codex 失敗、被略過，或沒有照做）：最後一行寫 `<verdict>NONE</verdict>`，當作未收斂，並在報告裡寫明這一輪 Codex 沒有給收斂判斷。一定要寫這一行：少了它，前面引用論文內容時帶到的標記會被當成 Codex 的判斷。
 
-Skill 用 `bin/pai-parse-verdict` 從 Codex output 抓 tag（bash + grep，version-pinned、bats 覆蓋的單一真相源）：
+再用 `bin/pai-parse-verdict` 從那個檔取出標記（bash + grep，version-pinned、bats 覆蓋的單一真相源）：
 
 ```bash
 verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" || verdict=""   # 查無 tag → 空 → 視為未收斂
 ```
 
-**取最後一個** `<verdict>TAG</verdict>` match（TAG ∈ `[A-Z_0-9]+`）—— verdict 在 review 最末，前面可能 echo 到 instruction 範例標籤（`<verdict>CONVERGED</verdict>` 字面寫在輸出格式說明裡），first-match 會誤抓成**假收斂**而提前 halt。查無 tag → 非零退出 → caller 視為「未收斂、繼續迭代」（保守，對齊 "If unsure, NEEDS_ITER"）。結構化 tag 對 phrasing 變異 robust（不靠語意近義詞）。**改解析改 `bin/pai-parse-verdict` + `test/pai-parse-verdict.bats`，不要 inline 重寫 regex。**
+**取最後一個** `<verdict>TAG</verdict>` match（TAG ∈ `[A-Z_0-9]+`）—— 標記在檔案最末，前面的 finding 可能引用到同樣寫法的文字，first-match 會誤抓成**假收斂**而提前 halt。查無 tag → 非零退出 → caller 視為「未收斂、繼續迭代」（保守，對齊 "If unsure, NEEDS_ITER"）。結構化 tag 對 phrasing 變異 robust（不靠語意近義詞）。**改解析改 `bin/pai-parse-verdict` + `test/pai-parse-verdict.bats`，不要 inline 重寫 regex。**
 
 #### Apply-fixes protocol
 
@@ -972,7 +980,7 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 - **每輪 auto-commit `iter-{N}` checkpoint**,user 可隨時 git revert 回退
 - **HIGH-only fix application**;MEDIUM/LOW 累積到最後一輪一次處理(降低 round-to-round 雜訊)
 - **Ambiguous fix 一律 skip + log to `skipped_fixes.log`**,寧少做不錯做
-- **`<verdict>...</verdict>` tag 必填**;Codex prompt 結尾強制要求,parsing 走 `bin/pai-parse-verdict`(結構化 tag、取 last-match、bats 覆蓋)不靠語意
+- **`<verdict>...</verdict>` 標記必填**：每一輪都傳要求標記的 `codexInstructions`，`review-round-{N}.md` 的最後一行一定是標記（Codex 沒給就寫 `NONE`），解析走 `bin/pai-parse-verdict`（結構化標記、取 last-match）
 - **rotate-focus 在 K=3 同 focus CONVERGED 才觸發**;新 focus 從 pool 順序輪換
 - **`max_rounds` 上限 30**;達上限 halt 並報告未達 verdict 條件
 - **同時跑 ralph-loop + `--auto-iterate` 時 skill 警告**(雙 Stop-hook 衝突風險)

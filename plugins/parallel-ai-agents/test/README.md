@@ -27,6 +27,7 @@ ensemble-* 的程式表面看似都是「LLM 驅動的編排」，不可測。�
 | `pai-collect-lens-layers.bats` | `../bin/pai-collect-lens-layers`（三層 lens 疊加的層 ②③ 蒐集器：lens 包與使用者自己的 lens；#29）。全部用拋棄式的假 cache 與假使用者目錄 |
 | `pai-parse-verdict.bats` | `../bin/pai-parse-verdict`（ensemble-academic-review `--auto-iterate` 的 verdict tag 解析器）|
 | `pai-iterate-decide.test.mjs` | `../bin/pai-iterate-decide`（`--auto-iterate` 主迴圈的純狀態機：halt / 套 fix / mode 交替 / focus-rotation）|
+| `auto-iterate-verdict.test.mjs` | `ensemble-academic-review` 的 `--auto-iterate` 收斂標記：從 SKILL.md 抽出交給 Codex 的說明，跑真的 engine（agent 是 mock）、`pai-parse-verdict` 與 `pai-iterate-decide`，確認標記走得到停下的決策 |
 | `pai-iter-commit.bats` | `../bin/pai-iter-commit`（`--auto-iterate` 的 per-round checkpoint commit + 空輪防護）|
 | `pai-eval-grade.test.mjs` | `../bin/pai-eval-grade`（eval 評分器：detect 容差聚合 / fix 修稿驗證 —— eval 裡唯一確定性、可單元測的部分）。#74：integrity 紀錄的判定用**真的 harness 輸出**釘住（每一種「leg 沒跑完」各跑一次）——harness 改 title 而 grader 沒跟上會紅 |
 | `pai-bound-external.test.mjs` | `../bin/pai-bound-external`（舊路徑 Backend B 把 codex-call 失敗輸出截斷、遮罩、加 fence 的 filter；#72）。它載入 harness 裡 `pai-external-text` 標記之間那一段，所以這裡釘的是**兩邊一致**（同一批輸入經真的 harness 與經這支，body 相同）、fail-closed（harness 壞掉時絕不把輸入原樣印出）與兩份 SKILL.md 的接線 |
