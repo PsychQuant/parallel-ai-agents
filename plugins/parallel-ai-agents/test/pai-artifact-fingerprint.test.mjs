@@ -776,8 +776,8 @@ test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 d
 
 test('文件：從 args.json 讀回時整份都要看過；engine 讀的每一個參數都點名（#159）', () => {
   const engine = readFileSync(join(ROOT, 'workflows', 'ensemble-workflow.js'), 'utf8')
-  // 註解不算；`A[k]` 讀的兩個寫在字串陣列裡，一併抽
-  const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  // 註解不算（只認從行首開始的區塊註解：shell 片段裡有 `"$b"/*`）；`A[k]` 讀的兩個寫在字串陣列裡，一併抽
+  const code = engine.replace(/^\s*\/\*[\s\S]*?\*\//gm, '').replace(/^\s*\/\/.*$/gm, '')
   const names = new Set([...code.matchAll(/\bA\.([A-Za-z]+)/g)].map((m) => m[1]))
   for (const m of code.matchAll(/\[('[A-Za-z]+'(?:, '[A-Za-z]+')*)\]\.filter\(\(k\) => typeof A\[k\]/g)) {
     for (const n of m[1].matchAll(/'([A-Za-z]+)'/g)) names.add(n[1])
