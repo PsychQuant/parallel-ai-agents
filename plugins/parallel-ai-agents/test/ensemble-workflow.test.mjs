@@ -3411,6 +3411,25 @@ test('#73 T6b pre-clamp 不能把信箱截成沒遮的 local part＋半個網域
   assert.equal(inner, 'FAILED 2 mention of x' + AT + 'y')
 })
 
+test('#73 T6c codex-call 自己把原因截在 …(truncated)：切剩一半的信箱與 org-／user-／proj_ id 也遮', async () => {
+  const cut = U(0x2026) + '(truncated)'
+  for (const [head, half, want] of [['User ', mailOf('acct.one', 'exam'), R_MAIL], ['User ', 'acct.one' + AT, R_MAIL],
+    ['organization ', 'org-AbCdEf1', 'org-[REDACTED]'], ['for ', 'user-Zz', 'user-[REDACTED]'], ['Project ', 'proj_Ab1', 'proj_[REDACTED]']]) {
+    const { inner } = await relayed(`FAILED 403 HTTP 403: ${head}${half}${cut} (exit code 2)`)
+    assert.equal(inner, `FAILED 403 HTTP 403: ${head}${want}${cut} (exit code 2)`)
+  }
+  // 截斷處前面是一般文字就原樣留著
+  const plain = `FAILED 2 the org-wide limit of a user-supplied value was hit${cut} (exit code 2)`
+  assert.equal((await relayed(plain)).inner, plain)
+})
+
+test('#73 T3b 內文裡的 OpenAI 專案 id（proj_…）與 org-／user- 一樣遮，前綴留著', async () => {
+  const { inner } = await relayed('FAILED 403 HTTP 403: Project `proj_AbCdEfGh1234567890abcdef` does not have access to model m-1 (exit code 2)')
+  assert.equal(inner, 'FAILED 403 HTTP 403: Project `proj_[REDACTED]` does not have access to model m-1 (exit code 2)')
+  const plain = 'FAILED 2 cannot open proj_config and proj_abcdefghijklmnopqrstuvwx (exit code 2)'
+  assert.equal((await relayed(plain)).inner, plain)
+})
+
 test('#73 T7 線性時間：大量 /Users/、很長的路徑名稱、大量 @、很長的 local part／網域、大量 org-／user-、大量帳號 key', async () => {
   const N = 7900
   const rep = (s) => s.repeat(Math.ceil(N / s.length)).slice(0, N)

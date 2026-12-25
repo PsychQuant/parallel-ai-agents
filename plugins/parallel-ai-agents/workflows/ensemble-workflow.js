@@ -694,9 +694,10 @@ function maskSecrets(s) {
 //     as `-` is masked only up to there.
 //   - an email address (ASCII local part @ dotted domain), whole — and, when the pre-clamp cut the
 //     text, an address the cut left unfinished at the very end (local part @ partial domain);
-//   - an account id standing in prose, in the backend's own format: org-… / user-… followed by 16+
-//     alphanumerics with at least one digit (so user-supplied, org-wide and the like are not ids).
-//     The prefix is kept.
+//   - an account id standing in prose, in the backend's own format: org-… / user-… / proj_… followed by
+//     16+ alphanumerics with at least one digit (so user-supplied, org-wide and the like are not ids).
+//     The prefix is kept;
+//   - either of the last two cut short by codex-call itself, which ends a clipped reason in …(truncated).
 // Account ids under a key (account_id, user_id, …) are IDENTITY_WORDS, handled by maskSecrets.
 // NOT covered: a user name outside these path shapes (a bare word, a host name), a home directory
 // somewhere else (/root, /var/root, a custom location), UUID-shaped ids with no key, and the
@@ -706,11 +707,13 @@ const HOME_PATH_RE = /([\\/](?:Users|home)[\\/]+)[^\\/\s"'`<>|:*?,;()[\]{}=&#\u2
 const ENCODED_HOME_RE = /([\\/]-(?:Users|home)-)[^\\/\s"'`<>|:*?,;()[\]{}=&#\u2018\u2019\u201C\u201D\uE000-]+/g
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/g
 const EMAIL_CUT_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$/
-const BARE_ACCOUNT_ID_RE = /(?<![A-Za-z0-9])(org|user)-(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,}/g
+const BARE_ACCOUNT_ID_RE = /(?<![A-Za-z0-9])(org-|user-|proj_)(?=[A-Za-z]*[0-9])[A-Za-z0-9]{16,}/g
+const CLIPPED_EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*(?=\u2026\(truncated\))/g
+const CLIPPED_ID_RE = /(?<![A-Za-z0-9])(org-|user-|proj_)[A-Za-z0-9]+(?=\u2026\(truncated\))/g
 function maskLocalIdentity(s, cut = false) {
   let t = s.replace(HOME_PATH_RE, '$1[REDACTED-USER]').replace(ENCODED_HOME_RE, '$1[REDACTED-USER]').replace(EMAIL_RE, '[REDACTED-EMAIL]')
   if (cut) t = t.replace(EMAIL_CUT_RE, '[REDACTED-EMAIL]')
-  return t.replace(BARE_ACCOUNT_ID_RE, `$1-${REDACTED}`)
+  return t.replace(CLIPPED_EMAIL_RE, '[REDACTED-EMAIL]').replace(BARE_ACCOUNT_ID_RE, `$1${REDACTED}`).replace(CLIPPED_ID_RE, `$1${REDACTED}`)
 }
 function neutraliseSentinels(s) {
   return s.replace(SENTINEL_RE, '<<<PAI_ENSEMBLE_MARKER_STRIPPED>>>')
