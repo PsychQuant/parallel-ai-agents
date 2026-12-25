@@ -135,6 +135,41 @@ poll_done() {  # $1=id → 設 POLL_ERR；stdout 必須恰好是一行 DONE
   done
 }
 
+@test "tier: response.incomplete and response.failed name their tier too" {
+  sse "$T/i.sse" "$DELTA" '{"type":"response.incomplete","response":{"status":"incomplete","service_tier":"default"}}'
+  run --separate-stderr stream "$T/i.sse" --service-tier ultrafast -- hi
+  [ "$status" -eq 1 ]
+  grep -qxF '[codex-call] warning: service_tier requested=ultrafast served=default' <<<"$stderr"
+  sse "$T/f.sse" '{"type":"response.failed","response":{"service_tier":"default","error":{"message":"boom"},"usage":{"input_tokens":1,"output_tokens":2}}}'
+  run --separate-stderr stream "$T/f.sse" --service-tier ultrafast -- hi
+  [ "$status" -eq 1 ]
+  grep -qxF '[codex-call] warning: service_tier requested=ultrafast served=default' <<<"$stderr"
+}
+
+@test "tier: names compare without regard to case; flex is flex; auto accepts any answer; a literal unknown is no answer" {
+  local want served prefix
+  while read -r want served prefix; do
+    sse "$T/a.sse" "$DELTA" "$(completed "\"$served\"")"
+    run --separate-stderr stream "$T/a.sse" --service-tier "$want" -- hi
+    [ "$status" -eq 0 ]
+    grep -qxF "[codex-call] ${prefix:+$prefix }service_tier requested=$want served=$served" <<<"$stderr" || { echo "$stderr"; return 1; }
+  done <<'CASES'
+Fast priority
+flex flex
+flex priority warning:
+auto default
+auto priority
+ultrafast unknown
+CASES
+}
+
+@test "tier: the requested value is printed as one plain token, whatever the caller passed" {
+  sse "$T/a.sse" "$DELTA" "$(completed '"default"')"
+  run --separate-stderr stream "$T/a.sse" --service-tier $'x\n[codex-call] usage input=1' -- hi
+  [ "$(grep -c '^\[codex-call\] usage' <<<"$stderr")" -eq 1 ]
+  [ "$(tier_lines "$stderr")" -eq 1 ]
+}
+
 # ── 背景模式 ───────────────────────────────────────────────────────────────────
 
 @test "tier: --detach records the served tier in meta.json beside the requested one, and --poll repeats the line" {
@@ -150,8 +185,9 @@ poll_done() {  # $1=id → 設 POLL_ERR；stdout 必須恰好是一行 DONE
 }
 
 @test "tier: --poll repeats the warning when the served tier differs; still DONE, exit 0" {
-  run --separate-stderr "$BIN" --detach --model m --effort e --service-tier ultrafast --_selftest-sleep 1 --_selftest-usage "hi"
+  run --separate-stderr "$BIN" --detach --model m --effort e --service-tier ultrafast --_selftest-sleep 6 --_selftest-usage "hi"
   [ "$status" -eq 0 ]; id="$output"
+  [ "$(meta_field "$BASE/$id" service_tier_served)" = '(absent)' ]
   # --wait：poll 開始時 worker 還沒記下實際的 tier，回報時要讀到新的 meta.json
   run --separate-stderr "$BIN" --poll "$id" --wait 20
   [ "$status" -eq 0 ]; [ "$output" = "DONE $BASE/$id.out.md" ]
