@@ -36,6 +36,8 @@ if [ "${1:-}" = "--selftest" ]; then
   # 檢查（a-… → [A]），而且那個標籤必須真的出現在輸出裡：只看「有沒有被拒絕」的話，一個因為別項檢查而
   # 被拒絕的 fixture，會讓它自己那一項檢查即使被拿掉也照樣綠。#71 加入 F 之後這不再是假設——舊的
   # a–d fixture 是加入那一句之前的契約副本，本來就會被 F 拒絕。
+  # f-* 另外要求恰好一條錯誤、而且就是它自己做壞的那一條：三份都是契約副本，契約的欄位增加而它們沒跟著改時，
+  # 每一份都會因為同一個無關的理由（少列新欄位）被 F 拒絕，「個數不符」「多列欄位」兩個子檢查就算拿掉也照樣綠。
   rc=0
   expect_rejected_by_own_check() {   # <fixture> <contract> <code>
     local tag out
@@ -47,6 +49,10 @@ if [ "${1:-}" = "--selftest" ]; then
         *"[$tag] "*) ;;
         *) echo "lint-contract-enumerations selftest FAILED: $1 was rejected, but not by check $tag" >&2; rc=1 ;;
       esac
+      if [ "$tag" = F ] && [ "$(grep -c '^  \[' <<<"$out")" -ne 1 ]; then
+        echo "lint-contract-enumerations selftest FAILED: $1 must be wrong in exactly one way (bring the fixture up to the current field list); got:" >&2
+        echo "$out" >&2; rc=1
+      fi
     fi
   }
   for f in test/fixtures/contract-enum-bad/*.md; do            # broken CONTRACT, real code

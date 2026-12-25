@@ -48,6 +48,21 @@ func die(_ msg: String, code: Int32 = 1) -> Never {
     exit(code)
 }
 
+// #89: how a synchronous call says that nothing left the machine. A caller cannot take that from the message:
+// the text of a backend error is printed too, and it can say anything. The backend cannot choose an exit status.
+//
+// EXIT_NOT_SENT is used only when no byte of the main request's body — the prompt, the images, the schema —
+// was sent. The headers, with the bearer token, may have gone. Every other non-zero status means "may have
+// been sent", or a failure the contract gives another status (a refused argument is 1). 3 would read as
+// `--poll`'s TIMEOUT, so it is 4.
+let EXIT_NOT_SENT: Int32 = 4
+// Set just before the main request starts, and back only when it failed with nothing sent.
+var requestBodyMayBeSent = false
+
+func dieAfterCall(_ error: Error) -> Never {
+    die(error.localizedDescription, code: requestBodyMayBeSent ? 1 : EXIT_NOT_SENT)
+}
+
 func log(_ msg: String) {
     FileHandle.standardError.write(Data("[codex-call] \(msg)\n".utf8))
 }
@@ -132,15 +147,14 @@ func httpFormPost(url: URL, fields: [String: String], timeout: TimeInterval = 30
 
     if let err = error { throw err }
     guard status == 200, let data = result else {
-        let body = result.flatMap { String(data: $0, encoding: .utf8) } ?? "(no body)"
-        throw NSError(domain: "codex-call", code: status,
-                      userInfo: [NSLocalizedDescriptionKey: "HTTP \(status): \(body.prefix(500))"])
+        throw NSError(domain: "codex-call", code: status, userInfo: [NSLocalizedDescriptionKey:
+            httpErrorMessage(status: status, body: responseBodyText(result), auth: AUTH_CHATGPT)])
     }
     return data
 }
 
 func refreshIfNeeded(_ auth: inout [String: Any]) throws {
-    guard var tokens = auth["tokens"] as? [String: Any],
+    guard let tokens = auth["tokens"] as? [String: Any],
           let access = tokens["access_token"] as? String,
           let refresh = tokens["refresh_token"] as? String
     else { throw NSError(domain: "codex-call", code: 3,
@@ -148,7 +162,20 @@ func refreshIfNeeded(_ auth: inout [String: Any]) throws {
 
     let now = Int(Date().timeIntervalSince1970)
     if jwtExp(access) - now > REFRESH_THRESHOLD_SEC { return }
+    do { try refreshTokens(&auth, tokens: tokens, refresh: refresh) } catch { throw refreshFailure(error) }
+}
 
+// #89: a failed refresh is a failure before the main request, and says so. The domain and code stay, so
+// statusToken() classifies it as before.
+func refreshFailure(_ error: Error) -> NSError {
+    let e = error as NSError
+    let cause = e.domain == NSURLErrorDomain ? "\(e.domain) \(e.code): " : ""
+    return NSError(domain: e.domain, code: e.code, userInfo: [NSLocalizedDescriptionKey:
+        "token refresh failed: \(cause)\(e.localizedDescription)"])
+}
+
+func refreshTokens(_ auth: inout [String: Any], tokens before: [String: Any], refresh: String) throws {
+    var tokens = before
     // file lock
     try FileManager.default.createDirectory(
         at: URL(fileURLWithPath: LOCK_FILE).deletingLastPathComponent(),
@@ -226,15 +253,40 @@ func apiKeyFromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.env
 
 let API_KEY_MISSING_MESSAGE = "--auth api-key: no API key in the environment — set CODEX_API_KEY or OPENAI_API_KEY (the key is read from the environment only; nothing was sent)"
 
-func apiKeyOrThrow() throws -> String {
+func apiKeyOrThrow() throws -> (name: String, value: String) {
     switch apiKeyFromEnvironment() {
-    case .found(_, let key): return key
+    case .found(let name, let key): return (name, key)
     case .missing:
         throw NSError(domain: "codex-call", code: 78, userInfo: [NSLocalizedDescriptionKey: API_KEY_MISSING_MESSAGE])
     case .malformed(let name):
         throw NSError(domain: "codex-call", code: 78, userInfo: [NSLocalizedDescriptionKey:
             "--auth api-key: the value of \(name) contains whitespace or non-ASCII characters, which an API key cannot have (nothing was sent)"])
     }
+}
+
+// --auth chatgpt: the access token in auth.json, refreshed first when it is about to expire.
+func chatGPTSignIn() throws -> (bearer: String, accountId: String) {
+    var auth = try loadAuthRaw()
+    try refreshIfNeeded(&auth)
+    guard let tokens = auth["tokens"] as? [String: Any],
+          let access = tokens["access_token"] as? String
+    else { throw NSError(domain: "codex-call", code: 7,
+                          userInfo: [NSLocalizedDescriptionKey: "post-refresh: tokens missing"]) }
+    return (access, (tokens["account_id"] as? String) ?? "")
+}
+
+// Which credentials a call uses. This is the only place that decides it, so that the selftest hook can run
+// the same decision with a stand-in for `signIn` and report whether auth.json would have been read.
+// With --auth api-key `signIn` is not called: auth.json is not read, no token is refreshed and the refresh
+// lock is not taken, so a machine that never ran `codex login` can use this route.
+func credentials(auth: String, signIn: () throws -> (bearer: String, accountId: String)) throws
+    -> (bearer: String, accountId: String, keySource: String) {
+    if auth == AUTH_API_KEY {
+        let key = try apiKeyOrThrow()
+        return (key.value, "", key.name)
+    }
+    let account = try signIn()
+    return (account.bearer, account.accountId, "none")
 }
 
 // The request, as a pure function of its inputs so the selftest hook can show exactly what a live
@@ -257,46 +309,66 @@ func buildRequest(auth: String, bearer: String, accountId: String, body: Data, m
     return req
 }
 
+// `text` with every literal copy of the API key replaced; unchanged when there is no key. `.literal`: the
+// default search respects grapheme clusters, so a combining mark after the key hides it.
+func redactSecret(_ text: String, _ secret: String?, with marker: String = "[api key removed]") -> String {
+    guard let key = secret, !key.isEmpty else { return text }
+    return text.replacingOccurrences(of: key, with: marker, options: .literal)
+}
+
 // One short token from an API error body (`error.code`, `error.type`): letters, digits, `_`, `.`, `-`
 // only, at most 80 characters. Anything else in the field is dropped, so backend text cannot ride in.
-func errorFieldToken(_ value: Any?) -> String {
+// These are the characters a key is made of, so `secret` is taken out here too — after the filter, which
+// could join a split key, and before the cut, because a key can be longer than 80 characters.
+func errorFieldToken(_ value: Any?, secret: String? = nil) -> String {
     guard let s = value as? String else { return "none" }
-    let kept = s.unicodeScalars.filter { u in
-        (u.value >= 0x30 && u.value <= 0x39) || (u.value >= 0x41 && u.value <= 0x5A)
-            || (u.value >= 0x61 && u.value <= 0x7A) || u == "_" || u == "." || u == "-"
+    func plain(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { u in
+            (u.value >= 0x30 && u.value <= 0x39) || (u.value >= 0x41 && u.value <= 0x5A)
+                || (u.value >= 0x61 && u.value <= 0x7A) || u == "_" || u == "." || u == "-"
+        }))
     }
-    let token = String(String.UnicodeScalarView(kept.prefix(80)))
+    let token = String(redactSecret(plain(s), secret.map(plain), with: "api-key-removed").prefix(80))
     return token.isEmpty ? "none" : token
 }
 
-// The message for a non-200 response. With --auth chatgpt it is exactly what it was before #112.
+// The body of a non-200 response as text. Invalid bytes become U+FFFD instead of costing the whole body (#101).
+func responseBodyText(_ data: Data?) -> String {
+    guard let d = data, !d.isEmpty else { return "(no body)" }
+    return String(decoding: d, as: UTF8.self)
+}
+
+// The message for a non-200 response, from the main request or the token refresh. With --auth chatgpt it is
+// `HTTP <status>: <body>`.
 // With --auth api-key (#112):
 //   - `error.code` and `error.type` are named up front, so a caller can tell a rate limit (retry later)
 //     from a billing stop or a tier the project may not use (retrying does not help) without parsing
-//     the 500-character body excerpt;
+//     the body excerpt;
 //   - 401 says the key was rejected and does not point the reader at the ChatGPT sign-in;
-//   - the key itself is removed from the excerpt if the API echoed it.
+//   - the key itself is removed from the excerpt and from the two fields if the API echoed it.
+// On both routes the body is shown through sanitizeBackendText (#98): the backend writes it, and a 4xx
+// quotes back parts of the request.
 func httpErrorMessage(status: Int, body: String, auth: String, secret: String? = nil) -> String {
-    guard auth == AUTH_API_KEY else { return "HTTP \(status): \(body.prefix(500))" }
-    var shown = body
-    if let key = secret, !key.isEmpty { shown = shown.replacingOccurrences(of: key, with: "[api key removed]") }
+    let shown = sanitizeBackendText(body, secret: auth == AUTH_API_KEY ? secret : nil)
+    guard auth == AUTH_API_KEY else { return "HTTP \(status): \(shown)" }
     var fields = "error.code=none error.type=none"
     if let data = body.data(using: .utf8),
        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        let e = json["error"] as? [String: Any] {
-        fields = "error.code=\(errorFieldToken(e["code"])) error.type=\(errorFieldToken(e["type"]))"
+        fields = "error.code=\(errorFieldToken(e["code"], secret: secret)) error.type=\(errorFieldToken(e["type"], secret: secret))"
     }
     let head = status == 401
         ? "HTTP 401: the API key was rejected (\(fields)) — check the key in CODEX_API_KEY / OPENAI_API_KEY and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
         : "HTTP \(status) (\(fields))"
-    return "\(head): \(shown.prefix(500))"
+    return "\(head): \(shown)"
 }
 
 // MARK: - Token usage (#112)
 
 // The line printed at the end of a call. The four numbers come from the terminal event's
 // `response.usage`; with --auth api-key they are what the call is billed on. A terminal event without
-// usage, or no terminal event at all, gives `usage unknown` — never zeros.
+// usage, or no terminal event at all, gives `usage unknown` — never zeros. Cache writes are a fifth
+// number at the end, only when the response reports them: an absent field is not a zero.
 func usageSummary(_ usage: [String: Any]?) -> String {
     guard let u = usage,
           let input = (u["input_tokens"] as? NSNumber)?.intValue,
@@ -304,7 +376,60 @@ func usageSummary(_ usage: [String: Any]?) -> String {
     else { return "usage unknown" }
     let cached = ((u["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? NSNumber)?.intValue ?? 0
     let reasoning = ((u["output_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? NSNumber)?.intValue ?? 0
+    let written = ((u["input_tokens_details"] as? [String: Any])?["cache_write_tokens"] as? NSNumber)?.intValue
     return "usage input=\(input) cached_input=\(cached) output=\(output) reasoning=\(reasoning)"
+        + (written.map { " cache_write=\($0)" } ?? "")
+}
+
+// MARK: - Service tier: requested and served (#111)
+
+// Friendly names → the values that go on the wire. Mirrors codex-rs ServiceTier::request_value():
+// Fast→priority, Flex→flex. Backend rejects "fast" with HTTP 400; codex CLI does this translation internally.
+func wireServiceTier(_ tier: String) -> String {
+    switch tier.lowercased() {
+    case "fast", "priority": return "priority"
+    case "flex":             return "flex"
+    default:                 return tier  // "" = none; unknown values pass through
+    }
+}
+
+// The tier a reply says it was served with: one plain token (letters, digits, `_`, `.`, `-`, at most 64).
+// An absent field, or anything else in it, is nil — reported as `unknown`, never guessed and never quoted.
+func servedTierToken(_ value: Any?) -> String? {
+    guard let s = value as? String, s.unicodeScalars.count <= 64, s != "unknown", errorFieldToken(s) == s else { return nil }
+    return s
+}
+
+// The line printed after the usage line when the call asked for a tier. It starts with `warning:` when
+// the served tier is known and is not the requested one (compared as wire values, so fast = priority);
+// the exit code does not change — whether that counts as a failure is the caller's decision.
+func serviceTierSummary(requested: String, served: Any?) -> String {
+    let token = servedTierToken(served)
+    let line = "service_tier requested=\(errorFieldToken(requested)) served=\(token ?? "unknown")"
+    guard let t = token, wireServiceTier(t) != wireServiceTier(requested) else { return line }
+    return "warning: " + line
+}
+
+// What a finished reply cost, and with which tier it was served. `runDir` is set in the background
+// worker only: there the served tier also goes into meta.json, where --poll reads it.
+func logReplySummary(usage: [String: Any]?, served: Any?, requestedTier: String, runDir: String?) {
+    log(usageSummary(usage))
+    guard !requestedTier.isEmpty else { return }
+    log(serviceTierSummary(requested: requestedTier, served: served))
+    if let dir = runDir { recordServedTier(servedTierToken(served) ?? "unknown", in: dir) }
+}
+
+// Adds `service_tier_served` to the run's meta.json (atomic replace, so a concurrent --poll reads either
+// version whole). No field is read from the file here, everything in it goes back as it was. A failure
+// costs the tier line of --poll (`served=unknown`), never the result.
+func recordServedTier(_ served: String, in dir: String) {
+    let path = dir + "/meta.json"
+    do {
+        guard var m = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any]
+        else { log("worker: meta.json is not an object — served service tier not recorded"); return }
+        m["service_tier_served"] = served
+        try JSONSerialization.data(withJSONObject: m).write(to: URL(fileURLWithPath: path), options: .atomic)
+    } catch { log("worker: could not record the served service tier: \(error.localizedDescription)") }
 }
 
 // MARK: - SSE error message extraction
@@ -330,28 +455,31 @@ let CODEX_FALLBACK_MESSAGE = "Codex error"
 /// predicate rather than a presence check, which is tracked with the rest of the SSE
 /// terminal-event semantics in #100. Deliberately NOT fixed here: #25 is scoped to the
 /// missing path, which has a reproducible payload.
-func extractErrorMessage(_ json: [String: Any]) -> String {
+/// `secret` (#112): the API key, removed before the text is cut so that a key at the cut is not half shown.
+func extractErrorMessage(_ json: [String: Any], secret: String? = nil) -> String {
     let raw = (json["message"] as? String)
         ?? ((json["error"] as? [String: Any])?["message"] as? String)
         ?? ((json["response"] as? [String: Any])?["error"] as? [String: Any])?["message"] as? String
         ?? CODEX_FALLBACK_MESSAGE
-    return sanitizeBackendText(raw)
+    return sanitizeBackendText(raw, secret: secret)
 }
 
-/// Cap and de-fang backend-controlled text before it becomes an error message.
+/// Cap and de-fang backend-controlled text before it becomes part of a message (#25, #98, #101).
 ///
-/// Why this ships with #25 instead of joining #28's deferral pile: before this change the
-/// shape the backend actually emits (`error.message`) matched none of the paths and
-/// collapsed to the constant — the sink was dead in practice. Adding the path is what
-/// makes it live, so the cap belongs to the same change. The two sibling external-text
-/// sites already truncate identically (`body.prefix(500)`); this makes the third
-/// consistent instead of leaving the newest one as the only uncapped route.
+/// Every piece of text the backend writes and this tool prints comes through here exactly once, where it
+/// enters a message: the body of a non-200 response (main request and token refresh), the message of an
+/// `error` / `response.failed` event, and the refusal, incomplete reason, terminal status and output
+/// excerpt quoted when a reply is refused. The status line and the worker.log tail of a background run
+/// repeat such messages; they strip and clamp again (stripUnsafeScalars + clampToBudget) but are not a
+/// second entry point. A new sink calls this function — it does not get its own `prefix(…)`.
 ///
-/// C0/DEL/C1 are stripped because this text is written straight to a TTY and also reaches
-/// an agent's context via the Bash tool. Newline and tab are kept for readability — NOT
-/// because they are harmless. They are not: 500 blank lines will scroll the real failure
-/// out of a terminal just as effectively as a CSI erase. What actually bounds that is the
-/// budget below, not the character filter.
+/// In this order, because each step depends on the one before it:
+///   1. strip what a terminal or a reader would not show (stripUnsafeScalars);
+///   2. remove `secret` (#112), the API key — after stripping, so a key split by an invisible character
+///      is not joined back together, and before the clamp, so a key at the cut is not half shown;
+///   3. replace a truncation marker the backend wrote itself, so `…(truncated)` in a message always
+///      means that this tool cut it;
+///   4. clamp.
 ///
 /// The budget is measured in UTF-8 BYTES and LINES, not Characters. `String.count` counts
 /// extended grapheme clusters, which are unbounded in scalar length — a base character
@@ -360,20 +488,32 @@ func extractErrorMessage(_ json: [String: Any]) -> String {
 /// as 1,500 bytes and 500 clusters of 20 combining marks passed as 20,500 bytes, both
 /// with no truncation marker. Bytes and lines are what a TTY and a token budget actually
 /// spend, so those are what we cap (#25 R6).
-///
-/// Remaining sanitization gaps — bidi overrides (U+202A–U+202E, U+2066–U+2069), the
-/// Unicode Tags block, U+FEFF, U+2028/U+2029, the two sibling `body.prefix(500)` sites
-/// that share the Character-counting flaw, and the forgeable in-band marker — are tracked
-/// in #101. They need one coherent pass over every backend-text sink, not a fourth
-/// piecemeal edit here.
-func sanitizeBackendText(_ raw: String) -> String {
-    let stripped = String(String.UnicodeScalarView(raw.unicodeScalars.filter { s in
-        if s.value == 0x0A || s.value == 0x09 { return true }          // keep \n, \t
-        if s.value < 0x20 || s.value == 0x7F { return false }           // C0 + DEL
-        if s.value >= 0x80 && s.value <= 0x9F { return false }          // C1
-        return true
-    }))
-    return clampToBudget(stripped)
+func sanitizeBackendText(_ raw: String, secret: String? = nil, maxBytes: Int = 2000, maxLines: Int = 20) -> String {
+    let s = redactSecret(stripUnsafeScalars(raw), secret)
+        .replacingOccurrences(of: TRUNCATION_MARKER, with: "[truncation marker removed]", options: .literal)
+    return clampToBudget(s, maxBytes: maxBytes, maxLines: maxLines)
+}
+
+let TRUNCATION_MARKER = "…(truncated)"
+
+/// Drop every scalar that does not show up as text. By Unicode category, not by a list of code points:
+///   control (C0, DEL, C1) — dropped, except newline and tab, which are kept for readability; what bounds
+///     a flood of newlines is the line budget, not this filter;
+///   format — bidi embeddings, overrides and isolates, zero-width characters, U+FEFF, language tags;
+///   line and paragraph separator (U+2028, U+2029) — become a newline, so the line budget counts them;
+///   plane 14 (U+E0000–U+E0FFF) — the Tags block and the supplementary variation selectors, which are
+///     ignored when displayed and can carry hidden text.
+func stripUnsafeScalars(_ s: String) -> String {
+    var out = String.UnicodeScalarView()
+    for u in s.unicodeScalars {
+        switch u.properties.generalCategory {
+        case .control: if u == "\n" || u == "\t" { out.append(u) }
+        case .format: break
+        case .lineSeparator, .paragraphSeparator: out.append("\n")
+        default: if !(0xE0000...0xE0FFF).contains(u.value) { out.append(u) }
+        }
+    }
+    return String(out)
 }
 
 /// Byte + line budget. Truncates on whichever limit is hit first.
@@ -392,7 +532,7 @@ func clampToBudget(_ s: String, maxBytes: Int = 2000, maxLines: Int = 20) -> Str
         out.append(scalar)
         bytes += w
     }
-    return clipped ? String(out) + "…(truncated)" : String(out)
+    return clipped ? String(out) + TRUNCATION_MARKER : String(out)
 }
 
 // MARK: - SSE streaming
@@ -404,16 +544,22 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     var streamError: Error?
     let done = DispatchSemaphore(value: 0)
     var firstBytes: Data?
-    // #92: recorded for --json-schema callers only. The default path does not act on them (that is #93).
+    // #92, #93: how the reply ended. finalizeOutput() decides what that means.
     var refusal = ""
     var terminalStatus: String?
     var incompleteReason: String?
     // #112: `response.usage` of the terminal event, if it carried one.
     var usage: [String: Any]?
+    // #111: `response.service_tier` of the terminal event, unchecked (see servedTierToken).
+    var servedTier: Any?
     // #112: which route this stream belongs to, and the key to keep out of error text. Both stay at
     // their defaults for --auth chatgpt, where the non-200 message is unchanged.
     var auth = AUTH_CHATGPT
     var secret: String?
+    // #89: the size of the request body and how much of it was sent.
+    var bodySize: Int64 = 0
+    var bodyBytesSent: Int64 = 0
+    var nothingSent: Bool { statusCode == 0 && bodyBytesSent == 0 }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
@@ -423,11 +569,6 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if statusCode != 200 {
-            // Buffer error body for reporting
-            firstBytes = (firstBytes ?? Data()) + data
-            return
-        }
         ingest(data)
     }
 
@@ -442,6 +583,11 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     // failed with "no completion event", and a lost delta could leave a shorter but still valid answer.
     // So bytes are buffered as they arrive and only complete events are decoded.
     func ingest(_ data: Data) {
+        if statusCode != 200 {
+            // Buffer error body for reporting
+            firstBytes = (firstBytes ?? Data()) + data
+            return
+        }
         buffer.append(data)
         drain()
     }
@@ -482,7 +628,15 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { processEvent(rest) }
     }
 
+    // The highest count seen, not the last: a redirect or a retried connection sends the body again and
+    // starts counting from 0, and what was sent the first time stays sent.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        bodyBytesSent = max(bodyBytesSent, totalBytesSent)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        bodyBytesSent = max(bodyBytesSent, task.countOfBytesSent)
         complete(transportError: error)
         done.signal()
     }
@@ -495,13 +649,28 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         // the NSURLErrorTimedOut classification. `statusCode == 200` is defense in depth: a non-200 body goes
         // to firstBytes and never into the buffer, so no test can tell this condition apart from its absence.
         if statusCode == 200 && error == nil { finishStream() }
-        if statusCode != 200 {
-            let body = firstBytes.flatMap { String(data: $0, encoding: .utf8) } ?? "(no body)"
-            streamError = NSError(domain: "codex-call", code: statusCode,
-                                  userInfo: [NSLocalizedDescriptionKey: httpErrorMessage(status: statusCode, body: body, auth: auth, secret: secret)])
-        } else if let err = error, streamError == nil {
-            streamError = err
+        if statusCode == 0 {
+            streamError = noResponseError(error)
+        } else if statusCode != 200 {
+            streamError = NSError(domain: "codex-call", code: statusCode, userInfo: [NSLocalizedDescriptionKey:
+                httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth, secret: secret)])
+        } else if let err = error as NSError?, streamError == nil {
+            streamError = NSError(domain: err.domain, code: err.code, userInfo: [NSLocalizedDescriptionKey:
+                "stream interrupted (\(err.domain) \(err.code)): \(err.localizedDescription)"])
         }
+    }
+
+    // #89: no response header arrived. This used to print `HTTP 0: (no body)`, which lost both the cause and
+    // whether the request had been sent. The domain and code stay those of the cause, so a --max-time that
+    // expires before the header is still a TIMEOUT in background mode.
+    func noResponseError(_ error: Error?) -> NSError {
+        let sent = "\(bodyBytesSent) of \(bodySize) bytes sent"
+        guard let e = error as NSError? else {
+            return NSError(domain: "codex-call", code: -1, userInfo: [NSLocalizedDescriptionKey:
+                "no response (no error reported; \(sent))"])
+        }
+        return NSError(domain: e.domain, code: e.code, userInfo: [NSLocalizedDescriptionKey:
+            "no response (\(e.domain) \(e.code); \(sent)): \(e.localizedDescription)"])
     }
 
     func processEvent(_ event: String) {
@@ -522,12 +691,18 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             if let delta = json["delta"] as? String { accumulated += delta }
         case "response.refusal.delta":
             if let delta = json["delta"] as? String { refusal += delta }
+        case "response.refusal.done":
+            noteWholeRefusal(json["refusal"])
+        case "response.output_item.done":
+            let content = (json["item"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+            for part in content where part["type"] as? String == "refusal" { noteWholeRefusal(part["refusal"]) }
         case "response.completed", "response.incomplete":
             let r = json["response"] as? [String: Any]
             // The event type already says which: a missing `status` falls back to it, for both types.
             terminalStatus = (r?["status"] as? String) ?? (type == "response.incomplete" ? "incomplete" : "completed")
             incompleteReason = (r?["incomplete_details"] as? [String: Any])?["reason"] as? String
             usage = r?["usage"] as? [String: Any]
+            servedTier = r?["service_tier"]   // not response.created's: that one echoes the request
         case "error", "response.failed":
             // Unconditional assignment — same as before #25. Which terminal event should
             // win when several arrive is a policy question that two attempts (#25 R1
@@ -535,11 +710,19 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             // has yet observed how the backend actually tears down. Tracked in #100,
             // where the trace comes first and the policy second. #25 only fixes the
             // missing extraction path, which has a reproducible payload.
+            // #52: a failed response that was billed may say so where a completed one does.
+            if let u = (json["response"] as? [String: Any])?["usage"] as? [String: Any] { usage = u }
             streamError = NSError(domain: "codex-call", code: -1,
-                                   userInfo: [NSLocalizedDescriptionKey: extractErrorMessage(json)])
+                                   userInfo: [NSLocalizedDescriptionKey: extractErrorMessage(json, secret: secret)])
         default:
             break
         }
+    }
+
+    // #94: the same refusal can come as deltas, as `response.refusal.done` and again inside the finished
+    // output item. The full text only counts when nothing has been collected yet, so it is never quoted twice.
+    func noteWholeRefusal(_ text: Any?) {
+        if refusal.isEmpty, let t = text as? String { refusal = t }
     }
 }
 
@@ -657,18 +840,38 @@ func jsonObjectText(_ data: Data) -> (text: String?, why: String) {
     return (s.trimmingCharacters(in: .whitespacesAndNewlines), "")
 }
 
+// #94: the largest schema file that is sent. The API documents a limit of 120,000 characters for all property
+// names, enum values and the like together (descriptions are not counted). 1 MiB leaves ample room above that:
+// it is not that limit, it stops a large file that is no schema from being read whole and sent.
+let JSON_SCHEMA_MAX_BYTES = 1024 * 1024
+
 // Read and check the schema file before anything is sent (and before --detach creates a run). Only the
-// file's own shape is checked here; whether it satisfies strict mode is the backend's call, and its
+// file's own size and shape are checked here; whether it satisfies strict mode is the backend's call, and its
 // error (`invalid_json_schema`, naming the rule) reaches the caller.
 func loadJsonSchema(_ path: String) -> String {
     let fm = FileManager.default
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue, fm.isReadableFile(atPath: path),
-          let data = fm.contents(atPath: path)
+          let data = readAtMost(JSON_SCHEMA_MAX_BYTES + 1, from: path)
     else { die("--json-schema \(path): cannot read schema (missing, unreadable, or a directory)") }
+    if data.count > JSON_SCHEMA_MAX_BYTES {
+        die("--json-schema \(path): larger than the 1 MiB limit (\(JSON_SCHEMA_MAX_BYTES) bytes)")
+    }
     let (text, why) = jsonObjectText(data)
     guard let schema = text else { die("--json-schema \(path): \(why)") }
     return schema
+}
+
+// The first `limit` bytes of a file, or all of it if shorter; nil on an error. By reading, not by asking for
+// the size: the size of a symlink is its own, and a pipe has none.
+func readAtMost(_ limit: Int, from path: String) -> Data? {
+    guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
+    defer { try? fh.close() }
+    var data = Data()
+    do {
+        while data.count < limit, let chunk = try fh.read(upToCount: limit - data.count), !chunk.isEmpty { data.append(chunk) }
+    } catch { return nil }
+    return data
 }
 
 // The request body as bytes, with the schema text (if any) spliced into its slot.
@@ -683,31 +886,37 @@ func serializeRequestBody(_ body: [String: Any], jsonSchema: String?, sortedKeys
     return Data((parts[0] + schema + parts[1]).utf8)
 }
 
-// Why a structured result must not be written, or nil when it may be. Backend text quoted in the message
-// goes through the same sanitizer as the background path's status line: it reaches the caller's terminal,
-// and agents read this stderr.
-func structuredOutputProblem(text: String, refusal: String, terminalStatus: String?, incompleteReason: String?) -> String? {
-    func shown(_ s: String, _ bytes: Int) -> String {
-        clampToBudget(stripInvisibleUnicode(sanitizeBackendText(s)), maxBytes: bytes, maxLines: 3)
-    }
+// A piece of a reply, quoted in the reason it was refused.
+func quotedReplyText(_ s: String, _ bytes: Int) -> String { sanitizeBackendText(s, maxBytes: bytes, maxLines: 3) }
+
+// Why a reply must not be written whatever the mode, or nil (#92, #93). A refusal used to surface as "no text
+// output" in plain mode, and a response cut short was written with exit 0 — an ensemble that judges a leg by
+// exit status and file read the half as a complete review.
+func unfinishedReplyProblem(refusal: String, terminalStatus: String?, incompleteReason: String?) -> String? {
     let said = refusal.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !said.isEmpty { return "Codex refused to answer: \(shown(said, 500))" }
+    if !said.isEmpty { return "Codex refused to answer: \(quotedReplyText(said, 500))" }
+    if terminalStatus == "incomplete" {
+        return "Codex response ended incomplete (reason: \(quotedReplyText(incompleteReason ?? "not given", 80))) — the reply is cut short; refusing to write it"
+    }
+    return nil
+}
+
+// Why a structured result must not be written, or nil when it may be. Checked after unfinishedReplyProblem().
+func structuredOutputProblem(text: String, terminalStatus: String?) -> String? {
     switch terminalStatus {
     case "completed":
         break
-    case "incomplete":
-        return "Codex response ended incomplete (reason: \(shown(incompleteReason ?? "not given", 80))) — the structured output is cut short; refusing to write it"
     default:
         // Only a completed response is accepted. Syntactically complete JSON does not prove the stream
         // finished, and an event the stream never delivered can be the very one that would have said it did not.
-        return "Codex stream ended without a completion event (status: \(shown(terminalStatus ?? "none", 80))) — refusing to write a structured result that may be cut short"
+        return "Codex stream ended without a completion event (status: \(quotedReplyText(terminalStatus ?? "none", 80))) — refusing to write a structured result that may be cut short"
     }
     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
     guard let data = text.data(using: .utf8),
           let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
           !hasTrailingComma(text)
     else {
-        return "Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: \(shown(String(text.prefix(200)), 200)))"
+        return "Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: \(quotedReplyText(String(text.prefix(200)), 200)))"
     }
     guard obj is [String: Any] else {
         return "Codex output is valid JSON but not a JSON object despite --json-schema — refusing to write it"
@@ -736,57 +945,44 @@ func buildRequestBody(prompt: String, model: String, effort: String, serviceTier
         body["text"] = ["verbosity": "medium",
                         "format": ["type": "json_schema", "name": JSON_SCHEMA_NAME, "schema": JSON_SCHEMA_SLOT, "strict": true]]
     }
-    // Translate legacy/friendly names to backend wire values.
-    // Mirrors codex-rs ServiceTier::request_value(): Fast→priority, Flex→flex.
-    // Backend rejects "fast" with HTTP 400; codex CLI does this translation internally.
-    let wireTier: String = {
-        switch serviceTier.lowercased() {
-        case "fast", "priority": return "priority"
-        case "flex":             return "flex"
-        case "":                 return ""
-        default:                 return serviceTier  // pass through unknown values
-        }
-    }()
+    let wireTier = wireServiceTier(serviceTier)
     if !wireTier.isEmpty { body["service_tier"] = wireTier }
     return body
 }
 
+// #94: set by `--_worker <id> --_selftest-payload`. The worker rebuilds its request from meta.json; this prints
+// the body it would send, from the same call a live worker makes, and stops before reading credentials.
+var SELFTEST_PAYLOAD_ONLY = false
+
 func streamCodex(prompt: String, outputFile: String, model: String, effort: String,
                  serviceTier: String, maxTime: Int, instructions: String,
                  images: [[String: Any]] = [], jsonSchema: String? = nil,
-                 authMode: String = AUTH_CHATGPT) throws {
-    let bearer: String
-    let accountId: String
-    if authMode == AUTH_API_KEY {
-        // #112: the key comes from the environment. auth.json is not read, no token is refreshed and
-        // the refresh lock is not taken, so a machine that never ran `codex login` can use this route.
-        bearer = try apiKeyOrThrow()
-        accountId = ""
-    } else {
-        var auth = try loadAuthRaw()
-        try refreshIfNeeded(&auth)
-        guard let tokens = auth["tokens"] as? [String: Any],
-              let access = tokens["access_token"] as? String
-        else { throw NSError(domain: "codex-call", code: 7,
-                              userInfo: [NSLocalizedDescriptionKey: "post-refresh: tokens missing"]) }
-        bearer = access
-        accountId = (tokens["account_id"] as? String) ?? ""
+                 authMode: String, runDir: String? = nil) throws {
+    let body = try serializeRequestBody(
+        buildRequestBody(prompt: prompt, model: model, effort: effort, serviceTier: serviceTier,
+                         instructions: instructions, images: images, jsonSchema: jsonSchema),
+        jsonSchema: jsonSchema)
+    if SELFTEST_PAYLOAD_ONLY {
+        FileHandle.standardOutput.write(body + Data("\n".utf8))
+        return
     }
 
-    let body = buildRequestBody(prompt: prompt, model: model, effort: effort, serviceTier: serviceTier,
-                                instructions: instructions, images: images, jsonSchema: jsonSchema)
+    let bearer: String
+    let accountId: String
+    (bearer, accountId, _) = try credentials(auth: authMode, signIn: chatGPTSignIn)
 
-    let req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId,
-                           body: try serializeRequestBody(body, jsonSchema: jsonSchema), maxTime: maxTime)
+    let req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId, body: body, maxTime: maxTime)
 
     let collector = StreamCollector()
     collector.auth = authMode
     if authMode == AUTH_API_KEY { collector.secret = bearer }
+    collector.bodySize = Int64(req.httpBody?.count ?? 0)
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = TimeInterval(maxTime)
     config.timeoutIntervalForResource = TimeInterval(maxTime)
     let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
 
+    requestBodyMayBeSent = true
     session.dataTask(with: req).resume()
     let waitResult = collector.done.wait(timeout: .now() + .seconds(maxTime + 5))
     session.invalidateAndCancel()
@@ -795,19 +991,32 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
         throw NSError(domain: "codex-call", code: 408,
                       userInfo: [NSLocalizedDescriptionKey: "Hard timeout after \(maxTime)s"])
     }
-    if let err = collector.streamError { throw err }
-    try finalizeOutput(collector, outputFile: outputFile, structured: jsonSchema != nil)
+    requestBodyMayBeSent = !collector.nothingSent
+    if let err = collector.streamError {
+        logFailedReplyCost(collector, serviceTier: serviceTier, runDir: runDir)
+        throw err
+    }
+    try finalizeOutput(collector, outputFile: outputFile, structured: jsonSchema != nil,
+                       serviceTier: serviceTier, runDir: runDir)
+}
+
+// #52: a stream that failed after its usage had arrived was still paid for, so the cost is reported
+// before the error. Without usage nothing is printed: that is what a failed stream always did.
+func logFailedReplyCost(_ c: StreamCollector, serviceTier: String, runDir: String? = nil) {
+    guard c.usage != nil else { return }
+    logReplySummary(usage: c.usage, served: c.servedTier, requestedTier: serviceTier, runDir: runDir)
 }
 
 // What happens after the stream ends, shared by a live call and `--_selftest-stream` (#92).
-func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool) throws {
-    // #112: printed first, so a reply that is refused below still reports what it cost.
-    log(usageSummary(collector.usage))
-    // #92: a --json-schema caller is about to parse the file as JSON, so a refusal, a truncated
-    // response or text that does not parse must fail here instead of being written.
-    if structured, let why = structuredOutputProblem(text: collector.accumulated, refusal: collector.refusal,
-                                                     terminalStatus: collector.terminalStatus,
-                                                     incompleteReason: collector.incompleteReason) {
+func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool,
+                    serviceTier: String, runDir: String? = nil) throws {
+    // #112, #111: printed first, so a reply that is refused below still reports what it cost.
+    logReplySummary(usage: collector.usage, served: collector.servedTier, requestedTier: serviceTier, runDir: runDir)
+    // #93: a refusal or a truncated response is not a reply, in either mode. #92: a --json-schema caller
+    // is about to parse the file as JSON, so there text that does not parse must fail here too.
+    if let why = unfinishedReplyProblem(refusal: collector.refusal, terminalStatus: collector.terminalStatus,
+                                        incompleteReason: collector.incompleteReason)
+        ?? (structured ? structuredOutputProblem(text: collector.accumulated, terminalStatus: collector.terminalStatus) : nil) {
         throw NSError(domain: "codex-call", code: 422, userInfo: [NSLocalizedDescriptionKey: why])
     }
 
@@ -837,6 +1046,9 @@ func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured
 //                reason fcntl is used instead.)
 //   capability — --poll/--abort accept a 32-char CSPRNG run id, resolved under
 //                $HOME/.cache/codex-call/runs (0700). Never a path.
+//                Unguessable is not secret (#77): the id sits in the worker's argv, and in the
+//                argv of --poll/--abort/--force-reap, where any uid can read it with `ps`. What
+//                keeps other uids out is that the base is ours and 0700 (contract §6).
 //   atomicity  — the terminal state is claimed with an fcntl lock on <run>/claim (§2).
 // Contract: references/codex-call-contract.md (#35).
 
@@ -1156,13 +1368,18 @@ func terminalFromStatus(_ done: String, meta: [String: Any]?) -> Terminal {
 }
 
 /// Record (property 2) → clean → print, in that order. Only reached with the claim held.
-func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -> Never {
+/// `killedNow`: this call stopped the worker (the wall clock of `spentLine` then ends now).
+func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal, killedNow: Bool = false) -> Never {
     if !t.isDone {   // R4-X2: surface the worker's own diagnostic before the run is gone
         let tail = tailOfFile(done + "/worker.log", maxLines: 12, maxBytes: 1200)   // R4-S6 + Codex #14
         if !tail.isEmpty { log("worker.log tail:\n" + tail) }
     }
     // #112: a finished run's token usage, read before the run directory is removed below.
     let usageLine = t.isDone ? usageLineFromWorkerLog(done) : nil
+    // #111: read again — `meta` was read when this poll started, before the worker recorded the served tier.
+    let tierLine = t.isDone ? tierLineFromMeta(readMeta(done)) : nil
+    // #52: no result, but the run was paid for — same reason for reading it here.
+    let spent = t.isDone ? nil : spentLine(done, meta: meta, killedNow: killedNow)
     switch markReported(done, line: t.line) {
     case .alreadyReported:
         _ = removeRun(done)   // a leftover of an interrupted cleanup; we hold the claim, so removing it is ours to do
@@ -1176,6 +1393,8 @@ func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -
         log("run \(id) is finalized (\(t.line)) but its directory could not be removed — a later poll removes the leftover without reporting it again")
     }
     if let u = usageLine { log(u) }
+    if let l = tierLine { log(l) }
+    if let c = spent { log(c) }   // last on stderr, right before the token
     print(t.line); exit(t.code)
 }
 
@@ -1203,24 +1422,10 @@ func killHolderConverged(_ dir: String) -> Bool {
     return lockReleasedForSure(dir)
 }
 
-/// Codex R4 #14: "tail" must be a tail — clampToBudget keeps the HEAD. Bounded read from the
-/// end of the file, last `maxLines` lines, sanitized, then clamped.
-/// R5-S10: bidi overrides, Tags-block and BOM survive sanitizeBackendText (which the byte-
-/// identical synchronous path owns and must not change). The background tail strips them too.
-func stripInvisibleUnicode(_ s: String) -> String {
-    var out = String.UnicodeScalarView()
-    for u in s.unicodeScalars {
-        let v = u.value
-        let drop = (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v)
-            || v == 0xFEFF || (0xE0000...0xE007F).contains(v)
-        if !drop { out.append(u) }
-    }
-    return String(out)
-}
-
 /// Codex R4 #14 / R5-S5: a bounded, non-following read of the END of a regular file. The same
 /// integrity discipline as the lock file: O_NOFOLLOW, S_ISREG, O_NONBLOCK — a FIFO or a symlink
-/// to a device planted at <run>/worker.log must not hang or flood --poll (measured).
+/// to a device planted at <run>/worker.log must not hang or flood --poll (measured). "tail" must be
+/// a tail — clampToBudget keeps the HEAD — so the last `maxLines` lines are cut out before it runs.
 func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { return "" }
@@ -1239,23 +1444,53 @@ func tailOfFile(_ path: String, maxLines: Int, maxBytes: Int) -> String {
     if joined.utf8.count > maxBytes {   // Codex R5: a tail keeps the END — drop leading bytes, not trailing ones
         joined = String(decoding: Array(joined.utf8).suffix(maxBytes), as: UTF8.self)
     }
-    return clampToBudget(stripInvisibleUnicode(sanitizeBackendText(joined)), maxBytes: maxBytes, maxLines: maxLines)
+    return clampToBudget(stripUnsafeScalars(joined), maxBytes: maxBytes, maxLines: maxLines)
 }
 
-/// #112: the worker's own `usage …` line, for --poll to repeat when it reports DONE. Only a line of
-/// exactly the shape usageSummary() prints is repeated — worker.log also carries backend text, and
-/// nothing else from it belongs on a successful poll's stderr.
+/// #112: the worker's own `usage …` line, repeated by --poll when it reports DONE, by --force-reap before
+/// it deletes the run, and inside spentLine (#52) for every other end. nil when the worker was stopped
+/// before the reply's last event. Only a line of exactly the shape usageSummary() prints is repeated —
+/// worker.log also carries backend text, and nothing else from it belongs on their stderr. Backend and
+/// model text starts at the `worker finished:` line (a failure's message, possibly several lines), so the
+/// search stops there: a usage line quoted in a failure message is not the worker's. The shape is all that
+/// is checked: whoever can write the run directory can put a line of that shape there (contract §6 (5)).
 func usageLineFromWorkerLog(_ dir: String) -> String? {
     let tail = tailOfFile(dir + "/worker.log", maxLines: 12, maxBytes: 1200)
     let prefix = "[codex-call] "
-    for line in tail.split(separator: "\n").reversed() {
+    for line in tail.split(separator: "\n") {
         guard line.hasPrefix(prefix) else { continue }
         let rest = String(line.dropFirst(prefix.count))
+        if rest.hasPrefix("worker finished: ") { break }
         if rest == "usage unknown" { return rest }
-        if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}$",
+        if rest.range(of: "^usage input=[0-9]{1,12} cached_input=[0-9]{1,12} output=[0-9]{1,12} reasoning=[0-9]{1,12}( cache_write=[0-9]{1,12})?$",
                       options: .regularExpression) != nil { return rest }
     }
     return nil
+}
+
+/// #52: what is known of the cost of a run that ends without a delivered result (FAILED, TIMEOUT, ABORTED,
+/// swept by the GC): the wall clock from `started_at` to the end, the model and effort asked for, and the
+/// token usage if the worker logged one (it arrives with the reply's last event, so a run stopped before
+/// that has none). The run ended when the worker wrote `status`; without a status it ended now if this
+/// call killed the worker, and otherwise nobody knows. Call it before `status` is renamed.
+/// Checked arithmetic: meta.json can hold any Int (contract §6 (5)), and --abort must not trap on it.
+func spentLine(_ dir: String, meta: [String: Any]?, killedNow: Bool) -> String {
+    let finished = (try? FileManager.default.attributesOfItem(atPath: dir + "/status"))?[.modificationDate] as? Date
+    var wall = "unknown"
+    if let end = finished ?? (killedNow ? Date() : nil),
+       let ended = Int(exactly: end.timeIntervalSince1970.rounded(.down)), let started = meta?["started_at"] as? Int {
+        let (seconds, overflow) = ended.subtractingReportingOverflow(started)
+        if !overflow && seconds >= 0 { wall = "\(seconds)s" }
+    }
+    func shown(_ value: Any?) -> String { value is String ? errorFieldToken(value) : "unknown" }
+    return "spent wall_clock=\(wall) model=\(shown(meta?["model"])) effort=\(shown(meta?["effort"])) "
+        + (usageLineFromWorkerLog(dir) ?? "usage unknown")
+}
+
+/// #111: the tier line for --poll to print when it reports DONE; nil when the run asked for no tier.
+func tierLineFromMeta(_ meta: [String: Any]?) -> String? {
+    guard let requested = meta?["service_tier"] as? String, !requested.isEmpty else { return nil }
+    return serviceTierSummary(requested: requested, served: meta?["service_tier_served"])
 }
 
 /// R4-L1: TIMEOUT is decided by (domain, code), never by a bare code number. URLSession's own
@@ -1263,7 +1498,7 @@ func usageLineFromWorkerLog(_ dir: String) -> String? {
 /// and surface as NSURLErrorDomain/-1001 — so `e.code == 408` was unreachable on the main
 /// timeout path and --max-time expiry was reported as "FAILED -1001" (logic lens, measured).
 func statusToken(for e: NSError) -> String {
-    let msg = clampToBudget(sanitizeBackendText(e.localizedDescription), maxBytes: 300, maxLines: 3)
+    let msg = clampToBudget(stripUnsafeScalars(e.localizedDescription), maxBytes: 300, maxLines: 3)
     let isTimeout = (e.domain == "codex-call" && e.code == 408)
         || (e.domain == NSURLErrorDomain && e.code == NSURLErrorTimedOut)
     return isTimeout ? "TIMEOUT \(msg)" : "\(e.code) \(msg)"
@@ -1347,12 +1582,13 @@ func runWorker(id: String) -> Never {
         }
         var remaining = UInt32(max(0, s))
         while remaining > 0 { remaining = sleep(remaining) }   // EINTR: sleep the rest back, until the deadline
-        if meta["selftest_fail"] as? Bool == true { finish("9 selftest failure") }
-        if meta["selftest_usage"] as? Bool == true {   // #112 hook: a usage line for --poll to repeat
-            log(usageSummary(["input_tokens": 11, "output_tokens": 13,
-                              "input_tokens_details": ["cached_tokens": 5],
-                              "output_tokens_details": ["reasoning_tokens": 7]]))
+        if meta["selftest_usage"] as? Bool == true {   // #112 hook: a usage line for --poll to repeat; #111: and a served tier
+            logReplySummary(usage: ["input_tokens": 11, "output_tokens": 13,
+                                    "input_tokens_details": ["cached_tokens": 5],
+                                    "output_tokens_details": ["reasoning_tokens": 7]],
+                            served: "priority", requestedTier: meta["service_tier"] as? String ?? "", runDir: dir)
         }
+        if meta["selftest_fail"] as? Bool == true { finish("9 selftest failure") }
         do { try writeText("SELFTEST\n", to: output) } catch { finish("1 cannot write output") }
         finish("0")
     }
@@ -1364,7 +1600,7 @@ func runWorker(id: String) -> Never {
                         serviceTier: meta["service_tier"] as? String ?? "",
                         maxTime: meta["max_time"] as? Int ?? 600,
                         instructions: meta["instructions"] as? String ?? "",
-                        jsonSchema: jsonSchema, authMode: authMode)
+                        jsonSchema: jsonSchema, authMode: authMode, runDir: dir)
         finish("0")
     } catch let e as NSError {
         finish(statusToken(for: e))   // R3-L3 / R4-L1: token by (domain, code), see statusToken
@@ -1431,7 +1667,7 @@ func doPoll(id: String, wait: Int = 0) -> Never {
         if FileManager.default.fileExists(atPath: done + "/status") {
             finalize(done, id: id, meta: meta, terminalFromStatus(done, meta: meta))
         }
-        finalize(done, id: id, meta: meta, Terminal(line: "TIMEOUT", code: 3, isDone: false))
+        finalize(done, id: id, meta: meta, Terminal(line: "TIMEOUT", code: 3, isDone: false), killedNow: true)
     case .unlocked:
         break
     }
@@ -1491,6 +1727,7 @@ func doAbort(id: String) -> Never {
         log("abort: worker did not release the lock (or the lock cannot be inspected) — run left in place at \(dir)")
         print("FAILED worker did not terminate"); exit(2)
     }
+    let spent = spentLine(dir, meta: meta, killedNow: holderBefore)   // #52: before `status` is renamed
     switch markReported(dir, line: "ABORTED") {
     case .alreadyReported:
         _ = removeRun(dir)
@@ -1500,6 +1737,7 @@ func doAbort(id: String) -> Never {
     case .marked: break
     }
     removeDefaultOutput(meta, id: id)   // R3-H8
+    log(spent)
     // R3-M5 (requirements): a run dir we could not remove is not "aborted" — say so.
     guard removeRun(dir) else {
         // L-R5-7: nothing left to clean is success, not a cleanup failure.
@@ -1516,7 +1754,9 @@ func doAbort(id: String) -> Never {
 /// worker and delete the run (rm/replace) — and afterwards no command can stop that worker
 /// from spending. So this path trusts `lock` not at all. Identity comes from a second source:
 /// same uid AND argv `--_worker <id>` as two adjacent tokens (a 32-char CSPRNG id cannot collide
-/// with another run, and cannot be planted on a victim's argv). It never signals a pid taken
+/// with another run). The id is readable in argv while the run lives, and `ps` output is text: another
+/// uid that read it can name a file `x --_worker <id>`, and a program of ours given that name as an
+/// argument is taken for the worker (#77; disclosed in contract §6). It never signals a pid taken
 /// from F_GETLK — a victim's lock file `rename`d into `<run>/lock` passes every integrity check
 /// (§4), and an escape hatch must not turn into the kill-a-victim primitive the rest of the
 /// design spent rounds avoiding. It deletes without a claim and lands no `reported`; that is
@@ -1547,22 +1787,71 @@ func workerPids(forRun id: String) -> [pid_t]? {
     return pids
 }
 
+/// #53: SIGTERM → 2 s → SIGKILL, with killHolder's discipline (R3-H2/H3): every signal goes to a pid
+/// the immediately preceding `ps` named. A `ps` that fails (fork pressure) is a third answer, neither
+/// "gone" nor "still those pids": this loop used to fall back to a list up to 2 s old and SIGKILL it,
+/// when those pids may have exited and been reused. Now that round is skipped and the next one asks
+/// again, so one failed `ps` neither disables the escape hatch nor lets it signal a guess.
+/// `found` must be the answer `ps` just gave. Returns the last answer; nil = `ps` stopped answering.
+func reapWorkers(_ found: [pid_t], ps: () -> [pid_t]?, send: (pid_t, Int32) -> Void, wait: () -> Void) -> [pid_t]? {
+    func waitUntilGone() -> [pid_t]? {
+        for attempt in 1...16 {                            // 8 × 250 ms = 2 s for the worker to exit …
+            wait()
+            if let left = ps(), left.isEmpty || attempt >= 8 { return left }
+        }
+        return nil                                         // … and up to 2 s more for `ps` to answer at all
+    }
+    for pid in found { send(pid, SIGTERM) }
+    let afterTerm = waitUntilGone()
+    guard let left = afterTerm, !left.isEmpty else { return afterTerm }
+    for pid in left { send(pid, SIGKILL) }
+    return waitUntilGone()
+}
+
+/// nil = every worker is gone. Anything else is why the run must be left in place.
+func reapProblem(_ left: [pid_t]?) -> String? {
+    guard let left = left else { return "ps stopped answering after the worker was signalled, so whether it stopped is not known; nothing was sent to a pid from an older ps answer (try --force-reap again)" }
+    return left.isEmpty ? nil : "worker pid(s) \(left) survived SIGKILL"
+}
+
+/// `--_selftest-reap SPEC` (#53): reapWorkers() against scripted `ps` answers, one line per step. Looks up
+/// and signals no process, and prints `wait` where doForceReap sleeps 250 ms. SPEC: answers separated by
+/// `;`, the last one repeating — pids joined by `,`, empty = no worker left, `x` = ps failed. The first is
+/// the answer doForceReap has before any signal. All of SPEC is parsed up front: a typo in an answer the
+/// run never reaches must not pass for a script.
+func selftestReap(_ spec: String) -> Never {
+    let script = spec.components(separatedBy: ";").map { answer -> [pid_t]? in
+        if answer == "x" { return nil }
+        return answer.isEmpty ? [] : answer.components(separatedBy: ",").map { f -> pid_t in
+            guard let pid = pid_t(f) else { die("--_selftest-reap: '\(f)' is not a pid") }
+            return pid
+        }
+    }
+    var calls = 0
+    func ps() -> [pid_t]? {
+        let answer = script[min(calls, script.count - 1)]; calls += 1
+        guard let pids = answer else { print("ps failed"); return nil }
+        print("ps " + (pids.isEmpty ? "none" : pids.map { String($0) }.joined(separator: " ")))
+        return pids
+    }
+    guard let found = ps(), !found.isEmpty else { die("--_selftest-reap: the first answer must name a pid") }
+    let left = reapWorkers(found, ps: ps, send: { pid, sig in print((sig == SIGKILL ? "KILL " : "TERM ") + String(pid)) },
+                           wait: { print("wait") })
+    print(reapProblem(left) ?? "gone"); exit(0)
+}
+
 func doForceReap(id: String) -> Never {
     guard validRunId(id) else { die("invalid run id (expected 32 alphanumerics): \(id)") }
     let dir = runDir(id)
     var isDir: ObjCBool = false
     let haveDir = FileManager.default.fileExists(atPath: dir, isDirectory: &isDir) && isDir.boolValue
-    guard var left = workerPids(forRun: id) else { die("force-reap: cannot enumerate processes (ps failed) — refusing to act without an identity source") }
-    if !haveDir && left.isEmpty { die("unknown run id: \(id) (no run directory and no worker process carries this id)") }
-    if !left.isEmpty {
-        for pid in left { kill(pid, SIGTERM) }
-        for _ in 0..<8 { usleep(250_000); left = workerPids(forRun: id) ?? left; if left.isEmpty { break } }
-        if !left.isEmpty {
-            for pid in left { kill(pid, SIGKILL) }
-            for _ in 0..<8 { usleep(250_000); left = workerPids(forRun: id) ?? left; if left.isEmpty { break } }
-        }
-        if !left.isEmpty {
-            log("force-reap: worker pid(s) \(left) survived SIGKILL — run left in place" + (haveDir ? " at \(dir)" : ""))
+    guard let found = workerPids(forRun: id) else { die("force-reap: cannot enumerate processes (ps failed) — refusing to act without an identity source") }
+    if !haveDir && found.isEmpty { die("unknown run id: \(id) (no run directory and no worker process carries this id)") }
+    if !found.isEmpty {
+        let left = reapWorkers(found, ps: { workerPids(forRun: id) },
+                               send: { pid, sig in _ = kill(pid, sig) }, wait: { usleep(250_000) })
+        if let why = reapProblem(left) {
+            log("force-reap: \(why) — run left in place" + (haveDir ? " at \(dir)" : ""))
             print("FAILED worker did not terminate"); exit(2)
         }
     }
@@ -1570,6 +1859,7 @@ func doForceReap(id: String) -> Never {
     let out = runsBase() + "/" + id + ".out.md"
     var st = stat()
     let haveOutput = lstat(out, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG && st.st_size > 0
+    if let u = usageLineFromWorkerLog(dir) { log(u) }   // #112: nothing when the directory is gone
     // No claim, no `reported`: the documented bypass. A concurrent poll/abort gets `unknown run id`.
     // Round 11 R11-5: "always retrieves the output" must survive a failed cleanup — the token
     // carries the output path (contract §2 lists it; round 10 printed a third token it had not).
@@ -1629,7 +1919,7 @@ func gcStaleRuns(olderThan: TimeInterval = GC_AGE_SECONDS) {
                 // Round 10 S9-3: after Stage B a finished-but-unreported run is most often one that
                 // simply was never polled; "its claimer died first" was round 8's story, told about
                 // a state that no longer distinguishes the two. Say what is known, no more.
-                log("gc: run \(stem) finished but was never reported (never polled, or its finalizer died before `reported` landed — indistinguishable) — sweeping it")
+                log("gc: run \(stem) finished but was never reported (never polled, or its finalizer died before `reported` landed — indistinguishable) — sweeping it; " + spentLine(path, meta: readMeta(path), killedNow: false))
             }
         }
         _ = removeRun(path)
@@ -1681,6 +1971,8 @@ func doDetach(_ a: Args, model: String, effort: String, prompt: String, jsonSche
         let logFH = FileHandle(forWritingAtPath: dir + "/worker.log") ?? FileHandle.nullDevice
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        // The id in argv is readable by every uid for as long as the worker lives, and --force-reap
+        // finds the worker by it (#77, contract §6).
         p.arguments = [scriptRealPath(), "--_worker", id]   // R3-M2
         p.standardOutput = logFH
         p.standardError  = logFH
@@ -1767,15 +2059,19 @@ struct Args {
     var authGiven = false
     var selftestRequest = false           // hidden test hook (#112): print the request's URL and headers, send nothing
     var selftestHttpError: (Int, String)? // hidden test hook (#112): --_selftest-http-error STATUS BODY
+    var selftestNoResponse: [String]?     // hidden test hook (#89): --_selftest-no-response CODE SENT TOTAL
+    var selftestRefreshFailure: String?   // hidden test hook (#89): --_selftest-refresh-failure CODE
     var selftestUsage = false             // hidden test hook (#112): the selftest worker logs a usage line
     var selftestPayload = false           // hidden test hook (#87): print the request body, send nothing
     var selftestStream: String?           // hidden test hook (#92): replay an SSE capture, send nothing
     var selftestCuts: String?             // hidden test hook (#28): split the replayed capture at byte offsets
     var selftestEnd: String?              // hidden test hook (#28): how the replayed stream ends — clean | timeout
+    var selftestStatus: String?           // hidden test hook (#98): the HTTP status the replay answers with (default 200)
     var selftestErrorExtract: String?   // hidden test hook (#25); see --selftest-error-extract
     var selftestClassify: (String, Int)?  // hidden test hook (R4-L1): --_selftest-classify DOMAIN CODE
     var selftestPrelockSleep: Int?        // hidden test hook (Codex R4 #3): worker sleeps BEFORE locking
     var selftestIgnoreTerm = false        // hidden test hook (round 7 R7-M05): the selftest worker ignores SIGTERM
+    var selftestReapSpec: String?         // hidden test hook (#53): scripted `ps` answers for --force-reap's signalling
     var selftestGcAge: Int?               // hidden test hook (DA 3.3): override the 24 h GC age
     var pollWait: Int?                    // --poll <id> [--wait N]      # --wait: block inside codex-call up to N s (1-120); never use a shell sleep --wait N: block inside codex-call (R4-1); nil = flag absent
 }
@@ -1789,6 +2085,13 @@ func given(_ value: String?) -> String? {
 func parseArgs() -> Args {
     var a = Args()
     var args = Array(CommandLine.arguments.dropFirst())
+    // #112: an extra argument next to --auth is most likely a key given as if it were the flag's value, so it is not repeated.
+    func refuseExtra(_ arg: String) -> Never {
+        if a.authGiven || args.contains("--auth") {
+            die("unexpected positional argument (not printed, because it may be an API key: the key is never an argument, it is read from CODEX_API_KEY or OPENAI_API_KEY)")
+        }
+        die("unexpected positional argument: \(arg)")
+    }
     while !args.isEmpty {
         let head = args.removeFirst()
         func next() -> String {
@@ -1819,15 +2122,22 @@ func parseArgs() -> Args {
             a.auth = v; a.authGiven = true
         // Hidden test hook (#112): prints the URL, method and header names of the request that would be
         // sent, as sorted-key JSON, and exits 0 — no auth.json read, no HTTP. The Authorization value is
-        // replaced by its length; with --auth api-key the variable the key came from is named.
+        // replaced by its length; with --auth api-key the variable the key came from is named, and
+        // `reads_auth_json` says whether a live call would have read auth.json.
         case "--_selftest-request": a.selftestRequest = true
         // Hidden test hook (#112): prints the message a non-200 response with this status and body would
         // produce on the chosen route, and exits 0 — no HTTP.
         case "--_selftest-http-error": let st = next(); a.selftestHttpError = (Int(st) ?? 0, next())
+        // Hidden test hooks (#89): end like a live call that got no response header (NSURLErrorDomain/CODE,
+        // SENT of TOTAL body bytes sent), or whose token refresh failed with NSURLErrorDomain/CODE. The status
+        // line the same failure gives a background run goes to stdout. No HTTP.
+        case "--_selftest-no-response": a.selftestNoResponse = [next(), next(), next()]
+        case "--_selftest-refresh-failure": a.selftestRefreshFailure = next()
         // Hidden test hook (#112), only with --_selftest-sleep: the selftest worker logs a usage line.
         case "--_selftest-usage": a.selftestUsage = true
         // Hidden test hook (#87): prints the request body that would be sent (sorted-key JSON) and
-        // exits 0 — no auth read, no HTTP. Same reason as --selftest-error-extract below.
+        // exits 0 — no auth read, no HTTP. Same reason as --selftest-error-extract below. With --_worker it
+        // prints the body that worker would send (#94).
         case "--_selftest-payload": a.selftestPayload = true
         // Hidden test hook (#92): replays an SSE capture through the same ingest() / finalizeOutput() as a
         // live stream and exits — no auth read, no HTTP. The post-stream checks are otherwise unreachable
@@ -1840,6 +2150,9 @@ func parseArgs() -> Args {
         // Hidden test hook (#28), only with --_selftest-stream: "timeout" ends the replay with the same
         // NSURLErrorTimedOut a live stream gets, so the "no flush on a transport error" rule is testable.
         case "--_selftest-end": a.selftestEnd = next()
+        // Hidden test hook (#98), only with --_selftest-stream: the capture is the body of a response with
+        // this status (100-599) instead of a 200 stream, so the non-200 path sees raw bytes as it does live.
+        case "--_selftest-status": a.selftestStatus = next()
         // Hidden test hook (#25) — deliberately absent from --help. Feeds one SSE
         // event payload through extractErrorMessage and prints the result; sends no
         // HTTP. Exists because CODEX_URL is a hardcoded constant with no injection
@@ -1849,6 +2162,7 @@ func parseArgs() -> Args {
         case "--_selftest-prelock-sleep": a.selftestPrelockSleep = Int(next()) ?? 0
         case "--_selftest-claim-age": die("--_selftest-claim-age was removed in 2.23.0: taking over a run is decided by the `claim` fcntl lock, not by age — there is no threshold to override")
         case "--_selftest-ignore-term": a.selftestIgnoreTerm = true
+        case "--_selftest-reap": a.selftestReapSpec = next()   // hidden test hook (#53), see selftestReap
         case "--_selftest-gc-age": a.selftestGcAge = Int(next()) ?? 0
         case "--wait": a.pollWait = Int(next()) ?? -1
         case "--detach": a.detach = true
@@ -1890,7 +2204,9 @@ func parseArgs() -> Args {
             --json-schema FILE
                            constrain the reply to this JSON Schema (strict structured output;
                            also with --detach). The file must be a JSON object and is sent as
-                           written, property order included; the backend rejects schemas that
+                           written, property order included, up to 1 MiB. The whole file goes to
+                           the backend, so do not point this at a file that holds secrets; it
+                           is not checked for being a schema. The backend rejects schemas that
                            break strict-mode rules. Only a completed reply that is a JSON object
                            is written: a refusal, a truncated or unfinished reply, or anything
                            else exits non-zero and writes nothing.
@@ -1912,22 +2228,33 @@ func parseArgs() -> Args {
 
             Auth: --auth chatgpt reads ~/.codex/auth.json (auto-refreshes if expired);
                   --auth api-key reads CODEX_API_KEY or OPENAI_API_KEY and no file.
+            Exit status of a synchronous call: 0 = FILE was written.
+                  4 = it failed and no byte of the request body (prompt, images, schema) was sent:
+                  no usable token, the token refresh failed, or the connection failed first.
+                  Any other status: the request may have been sent, or an argument was refused
+                  (exit 1, before sending). Messages can quote the backend; the status cannot.
             Every finished call ends with a `usage input=… cached_input=… output=… reasoning=…`
-            line on stderr (`usage unknown` when the reply carried no usage).
+            line on stderr, plus ` cache_write=…` when the reply reports cache writes (`usage unknown`
+            when the reply carried no usage). With --service-tier, a `service_tier requested=… served=…`
+            line follows: served is what the reply says it was served with (`unknown` when it does not
+            say); the line starts with `warning:` when that is not the requested tier. The exit code
+            does not change.
             """)
             exit(0)
         case "--":
             // End of options: whatever follows is the PROMPT, even if it starts with '-'.
             for rest in args {
-                if a.prompt == nil { a.prompt = rest } else { die("unexpected positional argument: \(rest)") }
+                if a.prompt == nil { a.prompt = rest } else { refuseExtra(rest) }
             }
             args.removeAll()
         default:
             // #80: an unrecognised flag used to become the PROMPT. With a stdin prompt that meant the
             // flag string silently replaced the whole input and the call still exited 0.
-            if head.hasPrefix("-") { die("unknown option: \(head) (a PROMPT that starts with '-' goes after --)") }
+            // Only the name is printed, never what follows a `=`: that can be a key (#112).
+            if head.hasPrefix("--auth=") { die("--auth takes its value as a separate argument: --auth chatgpt or --auth api-key (the API key itself is never a flag value: it is read from CODEX_API_KEY or OPENAI_API_KEY)") }
+            if head.hasPrefix("-") { die("unknown option: \(head.prefix { $0 != "=" }) (a PROMPT that starts with '-' goes after --)") }
             if a.prompt == nil { a.prompt = head }
-            else { die("unexpected positional argument: \(head)") }
+            else { refuseExtra(head) }
         }
     }
     return a
@@ -1943,6 +2270,7 @@ if let (domain, code) = a.selftestClassify {   // R4-L1: the catch block is unre
     print(statusToken(for: NSError(domain: domain, code: code, userInfo: [NSLocalizedDescriptionKey: "probe"])))
     exit(0)
 }
+if let spec = a.selftestReapSpec { selftestReap(spec) }   // #53: `ps` cannot be made to fail from bats
 if let raw = a.selftestErrorExtract {
     guard let data = raw.data(using: .utf8),
           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -1956,6 +2284,24 @@ if let (status, body) = a.selftestHttpError {   // #112: the non-200 message, pe
     if a.auth == AUTH_API_KEY, case .found(_, let key) = apiKeyFromEnvironment() { secret = key }
     print(httpErrorMessage(status: status, body: body, auth: a.auth, secret: secret))
     exit(0)
+}
+
+if let v = a.selftestNoResponse {   // #89
+    guard let code = Int(v[0]), let sent = Int64(v[1]), let total = Int64(v[2]), 0 <= sent, sent <= total else {
+        die("--_selftest-no-response: expected CODE SENT TOTAL with 0 <= SENT <= TOTAL")
+    }
+    let c = StreamCollector()
+    c.bodySize = total; c.bodyBytesSent = sent
+    c.complete(transportError: NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: "selftest"]))
+    requestBodyMayBeSent = !c.nothingSent
+    print(statusToken(for: c.streamError! as NSError))
+    dieAfterCall(c.streamError!)
+}
+if let v = a.selftestRefreshFailure {   // #89
+    guard let code = Int(v) else { die("--_selftest-refresh-failure: expected CODE") }
+    let e = refreshFailure(NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: "selftest"]))
+    print(statusToken(for: e))
+    dieAfterCall(e)
 }
 
 // R3-M3: exactly one operation mode. Silent precedence (worker > poll > abort > detach) let
@@ -1977,10 +2323,11 @@ if a.authGiven && (a.workerId != nil || a.pollId != nil || a.abortId != nil || a
 }
 if a.selftestRequest && modes > 0 { die("--_selftest-request is only supported in synchronous mode") }
 if a.selftestUsage && a.selftestSleep == nil { die("--_selftest-usage requires --_selftest-sleep") }
-if a.selftestPayload && modes > 0 { die("--_selftest-payload is only supported in synchronous mode") }
+if a.selftestPayload && modes > 0 && a.workerId == nil { die("--_selftest-payload is only supported in synchronous mode (or with --_worker)") }
 if a.selftestStream != nil && modes > 0 { die("--_selftest-stream is only supported in synchronous mode") }
 if a.selftestCuts != nil && a.selftestStream == nil { die("--_selftest-cuts requires --_selftest-stream") }
 if a.selftestEnd != nil && a.selftestStream == nil { die("--_selftest-end requires --_selftest-stream") }
+if a.selftestStatus != nil && a.selftestStream == nil { die("--_selftest-status requires --_selftest-stream") }
 if a.selftestSleep != nil && !a.detach { die("--_selftest-sleep requires --detach") }
 // R3-L9: the test-only grace override must not be reachable from a production detach.
 if a.selftestGrace != nil && a.selftestSleep == nil { die("--_selftest-grace requires --_selftest-sleep") }
@@ -2004,7 +2351,7 @@ if a.detach, let raw = a.maxTimeRaw, !(Int(raw).map { $0 > 0 } ?? false) {
 if a.detach && a.maxTime <= 0 { die("--max-time must be a positive integer") }
 
 // Background-mode dispatch (#37). These need no --output and no prompt of their own.
-if let id = a.workerId { runWorker(id: id) }
+if let id = a.workerId { SELFTEST_PAYLOAD_ONLY = a.selftestPayload; runWorker(id: id) }
 if let id = a.pollId   { doPoll(id: id, wait: a.pollWait ?? 0) }
 if let id = a.abortId  { doAbort(id: id) }
 if let id = a.forceReapId { doForceReap(id: id) }
@@ -2067,18 +2414,24 @@ if a.selftestPayload {
 }
 
 if a.selftestRequest {
-    // #112: what would be sent, without sending it. --auth chatgpt uses stand-in credentials so that
-    // auth.json is not read; --auth api-key takes the key from the environment exactly as a live call does.
-    var bearer = "selftest-token"
-    var keySource = "none"
-    if a.auth == AUTH_API_KEY, case .found(let name, let key) = apiKeyFromEnvironment() { bearer = key; keySource = name }
-    let req = buildRequest(auth: a.auth, bearer: bearer, accountId: "selftest-account", body: Data(), maxTime: a.maxTime)
+    // #112: what would be sent, without sending it. credentials() is the live call's own choice; only the
+    // sign-in is a stand-in, which notes that a live call would have read auth.json at that point.
+    var readsAuthJson = false
+    let bearer: String, accountId: String, keySource: String
+    do {
+        (bearer, accountId, keySource) = try credentials(auth: a.auth, signIn: {
+            readsAuthJson = true
+            return ("selftest-token", "selftest-account")
+        })
+    } catch { die(error.localizedDescription) }
+    let req = buildRequest(auth: a.auth, bearer: bearer, accountId: accountId, body: Data(), maxTime: a.maxTime)
     var headers = req.allHTTPHeaderFields ?? [:]
     for name in Array(headers.keys) where name.lowercased() == "authorization" {
         headers[name] = "Bearer [\(bearer.count) characters]"
     }
     let shown: [String: Any] = ["url": req.url?.absoluteString ?? "", "method": req.httpMethod ?? "",
-                                "headers": headers, "auth": a.auth, "key_source": keySource]
+                                "headers": headers, "auth": a.auth, "key_source": keySource,
+                                "reads_auth_json": readsAuthJson]
     guard let json = try? JSONSerialization.data(withJSONObject: shown, options: [.sortedKeys]) else {
         die("--_selftest-request: cannot serialize the request description")
     }
@@ -2101,9 +2454,15 @@ if let capture = a.selftestStream {
                                              userInfo: [NSLocalizedDescriptionKey: "The request timed out."])
     case let other: die("--_selftest-end: '\(other)' is not one of clean, timeout")
     }
+    guard let replayStatus = Int(a.selftestStatus ?? "200"), (100...599).contains(replayStatus) else {
+        die("--_selftest-status: '\(a.selftestStatus ?? "")' is not an HTTP status (100-599)")
+    }
+    var secret: String? = nil
+    if a.auth == AUTH_API_KEY, case .found(_, let key) = apiKeyFromEnvironment() { secret = key }
     func replay(_ cuts: [Int]) -> StreamCollector {
         let c = StreamCollector()
-        c.statusCode = 200                       // a capture replays as a 200 stream
+        c.statusCode = replayStatus              // a capture replays as a 200 stream unless told otherwise
+        c.auth = a.auth; c.secret = secret       // as streamCodex() sets them
         var start = 0
         for end in cuts + [raw.count] { c.ingest(raw.subdata(in: start..<end)); start = end }
         c.complete(transportError: transportError)   // ...ending through the live completion path
@@ -2136,8 +2495,11 @@ if let capture = a.selftestStream {
         }
     }
     let collector = replay(cuts)
-    if let err = collector.streamError { die(err.localizedDescription) }
-    do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil) }
+    if let err = collector.streamError {
+        logFailedReplyCost(collector, serviceTier: a.serviceTier)
+        die(err.localizedDescription)
+    }
+    do { try finalizeOutput(collector, outputFile: output, structured: jsonSchema != nil, serviceTier: a.serviceTier) }
     catch { die(error.localizedDescription) }
     exit(0)
 }
@@ -2147,5 +2509,5 @@ do {
                     serviceTier: a.serviceTier, maxTime: a.maxTime, instructions: a.instructions,
                     images: imageInputs, jsonSchema: jsonSchema, authMode: a.auth)
 } catch {
-    die(error.localizedDescription)
+    dieAfterCall(error)
 }
