@@ -228,15 +228,15 @@ test('#74 逐字的 title 才算：措辭不同的、帶 file 的、lens 對不�
   assert.equal(report.defects.find((d) => d.id === 'ref').hits, 1)
 })
 
-test('流程附註（context not sent／args.json not saved／scratch）不是審閱 finding 也不是 integrity：另外計數，不算命中', async () => {
-  const bait = tmpJSON({ defects: [{ id: 'bait', match_any: ['did not', 'not sent', 'not saved', 'may remain', 'scratch', 'checkpoint'] }] })
-  // 每個 leg 都跑完；context 太長、args.json 沒存、暫存目錄沒確認清掉 → 三則附註都出現
-  const out = await ensemble({ ...ARGS, contextBlock: 'x'.repeat(8001) }, scripted({}))
-  assert.deepEqual(out.findings.map((f) => f.title).sort(), ['checkpoint: args.json not saved', 'codex: context not sent', 'scratch: temporary files may remain'],
-    'harness 的流程附註不是預期的那三則 —— 新增或改名時，bin/pai-eval-grade 的 PROCESS_NOTES 要一起改')
+test('流程附註（context not sent／args.json not saved／scratch／lenses dropped）不是審閱 finding 也不是 integrity：另外計數，不算命中', async () => {
+  const bait = tmpJSON({ defects: [{ id: 'bait', match_any: ['did not', 'not sent', 'not saved', 'may remain', 'scratch', 'checkpoint', 'security'] }] })
+  // 每個 leg 都跑完；context 太長、args.json 沒存、暫存目錄沒確認清掉、有一個 lens 裝不下 → 四則附註都出現
+  const out = await ensemble({ ...ARGS, contextBlock: 'x'.repeat(8001), maxAgents: 4 }, scripted({}))
+  assert.deepEqual(out.findings.map((f) => f.title).sort(), ['checkpoint: args.json not saved', 'codex: context not sent', 'lenses dropped by the agent ceiling', 'scratch: temporary files may remain'],
+    'harness 的流程附註不是預期的那四則 —— 新增或改名時，bin/pai-eval-grade 的 PROCESS_NOTES 要一起改')
   for (const input of [out, out.findings]) {
     const { runs: [r], defects: [d] } = grade(bait, input)
-    assert.deepEqual([r.findings, r.integrity, r.notes, d.hits], [0, 0, 3, 0])
+    assert.deepEqual([r.findings, r.integrity, r.notes, d.hits], [0, 0, 4, 0])
   }
   // 同樣的 title 但帶 file、或掛在別的 lens 名下的是真實 finding
   const real = grade(bait, [
