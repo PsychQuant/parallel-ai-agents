@@ -2714,6 +2714,12 @@ test('#108 contextBlock 超過 8,000 字元時不送給 Codex：命令維持 --p
   assert.deepEqual(note(rOver), [{ lens: 'codex', severity: 'INFO', title: 'codex: context not sent', file: null,
     body: "contextBlock is 8001 characters, over the 8000-character limit of the codex seat's start command, so the engine left it out of the prompt it handed to codex-call; the reviewer lenses did receive it. contextFile has no such limit." }])
   assert.equal(rOver.verdict, 'PASS', '這則 INFO 不該改變 verdict')
+  // 同一輪也給了 contextFile：它沒有上限、已經送出，標題以外要說清楚（#117）
+  const [both] = note(await runEnsemble({ ...base, contextBlock: over, contextFile: '/tmp/c.txt' }, allPass))
+  assert.match(both.body, /reviewer lenses did receive it\. contextFile was sent\.$/)
+  // codexCallPath 指向會換掉 prompt 檔的包裝（idd-verify）：引擎不知道 Codex 實際收到什麼，不能一口咬定
+  const [wrapped] = note(await runEnsemble({ ...base, contextBlock: over, codexCallPath: '/tmp/round/codex-seat' }, allPass))
+  assert.match(wrapped.body, /codexCallPath is not codex-call itself: .*what that program sent/)
   assert.equal(rOver.stats.integrity, 0, '這則 INFO 不算 integrity gap')
   // codex 關閉、或沒有 artifact（context 本身就是 codex-call 的 prompt）時沒有這則 INFO
   assert.deepEqual(note(await runEnsemble({ ...base, contextBlock: over, codexEnabled: false }, allPass)), [])

@@ -2446,7 +2446,10 @@ function noteDetail(detail) {
 // #108: a contextBlock too long for the codex seat's start command was left out of the prompt handed
 // to codex-call. The lenses did get it, so say that the cross-model vote stood on a different footing.
 if (codexOn && codexContextMode(A) === 'too-long') {
-  processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: context not sent', file: null, body: `contextBlock is ${codexContextText(A).length} characters, over the ${CODEX_CONTEXT_MAX_CHARS}-character limit of the codex seat's start command, so the engine left it out of the prompt it handed to codex-call; the reviewer lenses did receive it. contextFile has no such limit.` })
+  processNotes.push({ lens: 'codex', severity: 'INFO', title: 'codex: context not sent', file: null, body: `contextBlock is ${codexContextText(A).length} characters, over the ${CODEX_CONTEXT_MAX_CHARS}-character limit of the codex seat's start command, so the engine left it out of the prompt it handed to codex-call; the reviewer lenses did receive it.` +
+    (A.contextFile ? ' contextFile was sent.' : ' contextFile has no such limit.') +
+    // a caller's own program in front of codex-call (idd-verify's records the exit code and swaps the prompt file)
+    (/^(?:.*\/)?codex-call$/.test(A.codexCallPath || 'codex-call') ? '' : ' codexCallPath is not codex-call itself: if it replaces the prompt, what Codex saw is what that program sent.') })
 }
 if (initResult && !initResult.saved) {
   // Only the cases the engine can name say nothing about the seats: the init agent was skipped,

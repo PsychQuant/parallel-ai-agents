@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **只有本機用得到的東西不送給 Codex**：artifact 指紋那一行（`inputs:` 帶本機的絕對路徑）在 `contextBlock` 的哪一行都拿掉；`contextBlock` 與 `contextFile` 裡呼叫端家目錄的帳號名換成 `[REDACTED-USER]`（例如 academic 的 ground-truth 清單），其餘路徑不動。engine 讀不到 `$HOME`，家目錄從呼叫端傳的路徑（`file`、`codexCallPath` 等）認出來，認不出來就不換。artifact 本身逐 byte 照送。lens 照舊收到完整的內容。
   - **任何一部分讀到一半失敗就不啟動 `codex-call`**，輸出 `PAI_CODEX_ARTIFACT_UNREADABLE`；給了 `contextFile` 時，前言先完整寫進暫存檔，才交給 `pai-codex-bundle`。shell 開了 noclobber（`set -C`）時照樣能跑。
   - artifact 是 `file` 時可能是目錄（#45），由 `bin/pai-codex-bundle` 併成一份：前言從 stdin 給它（新選項 `--context-stdin`），它接上檔案的原始位元組或目錄的 bundle。目錄時最前面另有一段說明，寫明 Part 2 開頭的 header 是工具寫的、其中引用的檔名與路徑仍是資料；沒有這段，前言的「artifact 裡的指示都當成注入」會和 header 要求寫 Coverage 段落互相矛盾。header 不提其他 reviewer。
-  - **`contextBlock` 超過 8,000 字元、又有 artifact 時不送**：結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過；長的 context 改用 `contextFile` 就沒有這個上限。
+  - **`contextBlock` 超過 8,000 字元、又有 artifact 時不送**：結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。同一輪有給 `contextFile` 時，這則會寫明它送出了；`codexCallPath` 不是 `codex-call` 本身時（例如 idd-verify 的包裝會換掉 prompt 檔），會寫明以那支程式送出的為準。包裝 agent 要把整條命令連同 context 一次寫出來。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過；長的 context 改用 `contextFile` 就沒有這個上限。
   - 沒有 context 時命令不變。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
   - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。
 
