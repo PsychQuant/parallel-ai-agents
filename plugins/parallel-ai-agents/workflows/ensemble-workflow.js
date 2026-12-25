@@ -511,6 +511,7 @@ const SECRET_WORDS = 'token|secret|api[_-]?key|apikey|password|passwd|passphrase
 // run ids, model names — diagnostics, and none of them says who the account belongs to.
 const IDENTITY_WORDS = 'account[_-]?id|user[_-]?id|org[_-]?id|organi[sz]ation|email|user[_-]?name'
 const SECRET_KEY = String.raw`(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:${SECRET_WORDS}|${IDENTITY_WORDS})|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pwd)(?![A-Za-z0-9_.-]))[A-Za-z0-9_.-]+`
+const WHOLE_KEY_RE = new RegExp(`^${SECRET_KEY}$`, 'i')
 // The ONLY keys whose all-digit value is kept are COUNTS: of tokens (input_tokens, output_tokens,
 // total_tokens, max_tokens, prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
 // max_output_tokens, num_tokens, token_count, tokens — and *_tokens_details, whose {…} value is left
@@ -586,8 +587,10 @@ function maskQuoted(t) {
     const kind = m[1] != null ? 'esc' : m[2] != null ? 'dq' : 'sq'
     const r = scanQuotedEnd(t, vs, kind, m[1] != null ? m[1].length : 0)
     // "Invalid credentials:" ending one line and `"account_id": "…"` on the next: what the separator ran
-    // over a line break to reach is itself a key, so go back to its opening quote and match it as one.
-    if (r.closed && m[0].slice(m[0].search(/[:=]/)).includes('\n') && /^\\*["']\s*[:=]/.test(t.slice(r.end, r.end + 16))) {
+    // over a line break to reach is itself a credential key, so go back to its opening quote and match it
+    // as one. Any other string there is the value, also with a colon after it (`"deploy-bot": not allowed`).
+    if (r.closed && m[0].slice(m[0].search(/[:=]/)).includes('\n') && /^\\*["']\s*[:=]/.test(t.slice(r.end, r.end + 16)) &&
+        WHOLE_KEY_RE.test(t.slice(vs, r.end))) {
       QUOTED_OPEN_RE.lastIndex = vs - 1 - (m[1] != null ? m[1].length : 0)
       continue
     }

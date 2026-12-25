@@ -3187,6 +3187,11 @@ test('#27 r3 T18b 行尾是「敏感字＋冒號」、下一行是 JSON 的 key 
     // 值真的在下一行時照遮；同一行的值後面接冒號時也照遮
     const { f } = await failFinding(`FAILED 2 "token":${gap}"hunter2" (exit code 2)\napi_key="hunter3": rejected`)
     assert.ok(!f.body.includes('hunter2') && !f.body.includes('hunter3'), f.body)
+    // 下一行的引號字串後面接冒號，但它自己不是敏感的 key：那就是值
+    for (const [lead, value] of [['Invalid credentials:', '"deploy-bot-7f3a9"'], ['user_name:', "'alice.w'"], ['\\"credentials\\":', '\\"deploy-bot-7f3a9\\"']]) {
+      const { f: g } = await failFinding(`FAILED 401 ${lead}${gap}${value}: not allowed (exit code 2)`)
+      assert.ok(!/deploy-bot|alice/.test(g.body) && g.body.includes('not allowed'), `${JSON.stringify(gap)} ${lead} ${value}：${g.body}`)
+    }
   }
 })
 
