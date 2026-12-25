@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`codex-call` 說得出「沒收到回應」的原因，並以 exit `4` 表示什麼都沒送出（#89）**。收到回應標頭之前的失敗原本一律印成 `HTTP 0: (no body)`：離線、DNS、TLS、送完才斷線、`--max-time` 到期都一樣，原本的錯誤被蓋掉。
+  - **訊息**：`no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`（錯誤代碼、本體送出多少）；200 之後中斷是 `stream interrupted (<domain> <code>): …`；token 更新失敗以 `token refresh failed: ` 開頭。有收到回應時仍是 `HTTP <status>: …`。
+  - **exit `4`（新）**：失敗，而且主請求的本體一個 byte 都沒送出——token 檔缺少、token 更新失敗、或連線在本體送出前就失敗。這些以前是 exit `1`。呼叫端要用狀態判斷，不要用訊息：訊息會引用後端的文字。`3` 沒有用，因為 `--poll` 已用它表示 `TIMEOUT`。`--help` 列出這個狀態。
+  - **沒有改的**：契約寫明 exit `1` 的參數與檔案檢查（不認得的旗標、壞圖、壞 schema、沒有 API key 等）也在送出之前，但狀態仍是 `1`；改它們需要 major bump（契約 §8）。
+  - **背景模式**：收到標頭之前的 `--max-time` 逾時現在是 `TIMEOUT`（exit 3），以前是 `FAILED 0 HTTP 0: (no body)`（exit 2）；其他沒有回應的失敗是 `FAILED <code> no response (…)`。
 - **`codex-call` 的後端文字只有一個 sanitizer，涵蓋所有出口（#101）**。原本三個出口三種處理：token 更新失敗的本體仍是裸的 500 字截斷；串流內 error 事件的訊息剝控制字元、不剝 bidi、Tags 與 U+FEFF；拒答片段另外多剝一次。現在非 200 本體（主請求與 token 更新）、error 事件、拒答與輸出片段都只走 `sanitizeBackendText`：
   - 剝字元改用 Unicode 類別（控制字元、格式字元、U+E0000–U+E0FFF），不再維護碼位清單；U+2028、U+2029 換成換行，行數上限才算得到。emoji 的 ZWJ 是格式字元，組合 emoji 在錯誤訊息裡會拆開。
   - 後端自己寫的 `…(truncated)` 換成 `[truncation marker removed]`：訊息裡的截斷標記一定是本工具加的。

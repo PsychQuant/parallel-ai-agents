@@ -48,6 +48,21 @@ func die(_ msg: String, code: Int32 = 1) -> Never {
     exit(code)
 }
 
+// #89: how a synchronous call says that nothing left the machine. A caller cannot take that from the message:
+// the text of a backend error is printed too, and it can say anything. The backend cannot choose an exit status.
+//
+// EXIT_NOT_SENT is used only when no byte of the main request's body — the prompt, the images, the schema —
+// was sent. The headers, with the bearer token, may have gone. Every other non-zero status means "may have
+// been sent", or a failure the contract gives another status (a refused argument is 1). 3 would read as
+// `--poll`'s TIMEOUT, so it is 4.
+let EXIT_NOT_SENT: Int32 = 4
+// Set just before the main request starts, and back only when it failed with nothing sent.
+var requestBodyMayBeSent = false
+
+func dieAfterCall(_ error: Error) -> Never {
+    die(error.localizedDescription, code: requestBodyMayBeSent ? 1 : EXIT_NOT_SENT)
+}
+
 func log(_ msg: String) {
     FileHandle.standardError.write(Data("[codex-call] \(msg)\n".utf8))
 }
@@ -139,7 +154,7 @@ func httpFormPost(url: URL, fields: [String: String], timeout: TimeInterval = 30
 }
 
 func refreshIfNeeded(_ auth: inout [String: Any]) throws {
-    guard var tokens = auth["tokens"] as? [String: Any],
+    guard let tokens = auth["tokens"] as? [String: Any],
           let access = tokens["access_token"] as? String,
           let refresh = tokens["refresh_token"] as? String
     else { throw NSError(domain: "codex-call", code: 3,
@@ -147,7 +162,20 @@ func refreshIfNeeded(_ auth: inout [String: Any]) throws {
 
     let now = Int(Date().timeIntervalSince1970)
     if jwtExp(access) - now > REFRESH_THRESHOLD_SEC { return }
+    do { try refreshTokens(&auth, tokens: tokens, refresh: refresh) } catch { throw refreshFailure(error) }
+}
 
+// #89: a failed refresh is a failure before the main request, and says so. The domain and code stay, so
+// statusToken() classifies it as before.
+func refreshFailure(_ error: Error) -> NSError {
+    let e = error as NSError
+    let cause = e.domain == NSURLErrorDomain ? "\(e.domain) \(e.code): " : ""
+    return NSError(domain: e.domain, code: e.code, userInfo: [NSLocalizedDescriptionKey:
+        "token refresh failed: \(cause)\(e.localizedDescription)"])
+}
+
+func refreshTokens(_ auth: inout [String: Any], tokens before: [String: Any], refresh: String) throws {
+    var tokens = before
     // file lock
     try FileManager.default.createDirectory(
         at: URL(fileURLWithPath: LOCK_FILE).deletingLastPathComponent(),
@@ -437,6 +465,10 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     // their defaults for --auth chatgpt, where the non-200 message is unchanged.
     var auth = AUTH_CHATGPT
     var secret: String?
+    // #89: the size of the request body and how much of it was sent.
+    var bodySize: Int64 = 0
+    var bodyBytesSent: Int64 = 0
+    var nothingSent: Bool { statusCode == 0 && bodyBytesSent == 0 }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
@@ -505,7 +537,15 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         if !rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { processEvent(rest) }
     }
 
+    // The highest count seen, not the last: a redirect or a retried connection sends the body again and
+    // starts counting from 0, and what was sent the first time stays sent.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        bodyBytesSent = max(bodyBytesSent, totalBytesSent)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        bodyBytesSent = max(bodyBytesSent, task.countOfBytesSent)
         complete(transportError: error)
         done.signal()
     }
@@ -518,12 +558,28 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         // the NSURLErrorTimedOut classification. `statusCode == 200` is defense in depth: a non-200 body goes
         // to firstBytes and never into the buffer, so no test can tell this condition apart from its absence.
         if statusCode == 200 && error == nil { finishStream() }
-        if statusCode != 200 {
+        if statusCode == 0 {
+            streamError = noResponseError(error)
+        } else if statusCode != 200 {
             streamError = NSError(domain: "codex-call", code: statusCode, userInfo: [NSLocalizedDescriptionKey:
                 httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth, secret: secret)])
-        } else if let err = error, streamError == nil {
-            streamError = err
+        } else if let err = error as NSError?, streamError == nil {
+            streamError = NSError(domain: err.domain, code: err.code, userInfo: [NSLocalizedDescriptionKey:
+                "stream interrupted (\(err.domain) \(err.code)): \(err.localizedDescription)"])
         }
+    }
+
+    // #89: no response header arrived. This used to print `HTTP 0: (no body)`, which lost both the cause and
+    // whether the request had been sent. The domain and code stay those of the cause, so a --max-time that
+    // expires before the header is still a TIMEOUT in background mode.
+    func noResponseError(_ error: Error?) -> NSError {
+        let sent = "\(bodyBytesSent) of \(bodySize) bytes sent"
+        guard let e = error as NSError? else {
+            return NSError(domain: "codex-call", code: -1, userInfo: [NSLocalizedDescriptionKey:
+                "no response (no error reported; \(sent))"])
+        }
+        return NSError(domain: e.domain, code: e.code, userInfo: [NSLocalizedDescriptionKey:
+            "no response (\(e.domain) \(e.code); \(sent)): \(e.localizedDescription)"])
     }
 
     func processEvent(_ event: String) {
@@ -802,11 +858,13 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
     let collector = StreamCollector()
     collector.auth = authMode
     if authMode == AUTH_API_KEY { collector.secret = bearer }
+    collector.bodySize = Int64(req.httpBody?.count ?? 0)
     let config = URLSessionConfiguration.default
     config.timeoutIntervalForRequest = TimeInterval(maxTime)
     config.timeoutIntervalForResource = TimeInterval(maxTime)
     let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
 
+    requestBodyMayBeSent = true
     session.dataTask(with: req).resume()
     let waitResult = collector.done.wait(timeout: .now() + .seconds(maxTime + 5))
     session.invalidateAndCancel()
@@ -815,6 +873,7 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
         throw NSError(domain: "codex-call", code: 408,
                       userInfo: [NSLocalizedDescriptionKey: "Hard timeout after \(maxTime)s"])
     }
+    requestBodyMayBeSent = !collector.nothingSent
     if let err = collector.streamError { throw err }
     try finalizeOutput(collector, outputFile: outputFile, structured: jsonSchema != nil)
 }
@@ -1771,6 +1830,8 @@ struct Args {
     var authGiven = false
     var selftestRequest = false           // hidden test hook (#112): print the request's URL and headers, send nothing
     var selftestHttpError: (Int, String)? // hidden test hook (#112): --_selftest-http-error STATUS BODY
+    var selftestNoResponse: [String]?     // hidden test hook (#89): --_selftest-no-response CODE SENT TOTAL
+    var selftestRefreshFailure: String?   // hidden test hook (#89): --_selftest-refresh-failure CODE
     var selftestUsage = false             // hidden test hook (#112): the selftest worker logs a usage line
     var selftestPayload = false           // hidden test hook (#87): print the request body, send nothing
     var selftestStream: String?           // hidden test hook (#92): replay an SSE capture, send nothing
@@ -1823,6 +1884,11 @@ func parseArgs() -> Args {
         // Hidden test hook (#112): prints the message a non-200 response with this status and body would
         // produce on the chosen route, and exits 0 — no HTTP.
         case "--_selftest-http-error": let st = next(); a.selftestHttpError = (Int(st) ?? 0, next())
+        // Hidden test hooks (#89): end like a live call that got no response header (NSURLErrorDomain/CODE,
+        // SENT of TOTAL body bytes sent), or whose token refresh failed with NSURLErrorDomain/CODE. The status
+        // line the same failure gives a background run goes to stdout. No HTTP.
+        case "--_selftest-no-response": a.selftestNoResponse = [next(), next(), next()]
+        case "--_selftest-refresh-failure": a.selftestRefreshFailure = next()
         // Hidden test hook (#112), only with --_selftest-sleep: the selftest worker logs a usage line.
         case "--_selftest-usage": a.selftestUsage = true
         // Hidden test hook (#87): prints the request body that would be sent (sorted-key JSON) and
@@ -1910,6 +1976,11 @@ func parseArgs() -> Args {
 
             Auth: --auth chatgpt reads ~/.codex/auth.json (auto-refreshes if expired);
                   --auth api-key reads CODEX_API_KEY or OPENAI_API_KEY and no file.
+            Exit status of a synchronous call: 0 = FILE was written.
+                  4 = it failed and no byte of the request body (prompt, images, schema) was sent:
+                  no usable token, the token refresh failed, or the connection failed first.
+                  Any other status: the request may have been sent, or an argument was refused
+                  (exit 1, before sending). Messages can quote the backend; the status cannot.
             Every finished call ends with a `usage input=… cached_input=… output=… reasoning=…`
             line on stderr (`usage unknown` when the reply carried no usage).
             """)
@@ -1954,6 +2025,24 @@ if let (status, body) = a.selftestHttpError {   // #112: the non-200 message, pe
     if a.auth == AUTH_API_KEY, case .found(_, let key) = apiKeyFromEnvironment() { secret = key }
     print(httpErrorMessage(status: status, body: body, auth: a.auth, secret: secret))
     exit(0)
+}
+
+if let v = a.selftestNoResponse {   // #89
+    guard let code = Int(v[0]), let sent = Int64(v[1]), let total = Int64(v[2]), 0 <= sent, sent <= total else {
+        die("--_selftest-no-response: expected CODE SENT TOTAL with 0 <= SENT <= TOTAL")
+    }
+    let c = StreamCollector()
+    c.bodySize = total; c.bodyBytesSent = sent
+    c.complete(transportError: NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: "selftest"]))
+    requestBodyMayBeSent = !c.nothingSent
+    print(statusToken(for: c.streamError! as NSError))
+    dieAfterCall(c.streamError!)
+}
+if let v = a.selftestRefreshFailure {   // #89
+    guard let code = Int(v) else { die("--_selftest-refresh-failure: expected CODE") }
+    let e = refreshFailure(NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: "selftest"]))
+    print(statusToken(for: e))
+    dieAfterCall(e)
 }
 
 // R3-M3: exactly one operation mode. Silent precedence (worker > poll > abort > detach) let
@@ -2145,5 +2234,5 @@ do {
                     serviceTier: a.serviceTier, maxTime: a.maxTime, instructions: a.instructions,
                     images: imageInputs, jsonSchema: jsonSchema, authMode: a.auth)
 } catch {
-    die(error.localizedDescription)
+    dieAfterCall(error)
 }

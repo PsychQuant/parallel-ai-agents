@@ -18,6 +18,17 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 
 - 阻塞直到回應完成或 `--max-time` 到期。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
 - exit `0` 且 `FILE` 非空 = 成功。**空輸出視為失敗**（exit 非零，不寫檔）——空檔會被 ensemble 誤讀成「通過」。
+- **exit `4` = 失敗，而且主請求的本體（prompt、圖片、schema）一個 byte 都沒送出（#89；只有同步模式）**：
+  token 檔缺少或讀不了、沒有 token、token 更新失敗（含更新用的 lock）、或主請求在本體送出之前就失敗（離線、DNS、
+  連不上、TLS）。「沒送出」指本體：header（含 bearer token）可能已經送出，token 更新的請求也不算在內。
+  **其餘非零狀態一律當成可能已送出**，除了本節寫明 exit `1` 的參數與檔案檢查——它們在送出前就拒絕，仍是 `1`。
+  判斷有沒有送出**只能看狀態，不能看訊息**：訊息會引用後端的文字，後端可以寫出任何句子，但影響不了這個狀態。
+  不確定時（例如 `max-time + 5 s` 的兜底逾時）不用 `4`。背景模式的 worker 失敗不經過這個狀態，仍是 `--poll` 的
+  `FAILED`／`TIMEOUT`。
+- **沒收到回應時的訊息（#89）**：`no response (<domain> <code>; <已送出> of <總數> bytes sent): <說明>`，例如
+  `no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`；`-1001` 是逾時。以前一律是 `HTTP 0: (no body)`。
+  200 之後中斷是 `stream interrupted (<domain> <code>): <說明>`；token 更新失敗以 `token refresh failed: ` 開頭；
+  有收到回應的失敗維持 `HTTP <status>…`。這些文字給人看，不是判斷依據（見上一條）。
 - 這條路徑是 codex-pro producer skills 走的；本契約保證它**逐 byte 不變**。
 - **`--image FILE`（v2.24.0+，#87；可重複，只限同步模式）**：每張圖以
   `{"type":"input_image","image_url":"data:<mime>;base64,…"}` 依命令列順序接在 user message 的
@@ -96,7 +107,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   這一行在輸出被拒絕（例如 `--json-schema` 的拒答）時也會印；在串流本身失敗（HTTP 非 200、傳輸錯誤、逾時、
   串流內的 error 事件）時不印。`api-key` 這條路上它是費用的依據；本工具不計算金額。
 - **下游偵測方式**：`codex-call --help` 的輸出含 `--image FILE` 即支援圖片、含 `--json-schema FILE` 即支援
-  結構化輸出、含 `--auth chatgpt|api-key` 即支援 API key。舊版會把不認得的旗標當成 PROMPT 吞掉且 rc=0（#80），所以不能「傳了再看有沒有報錯」。
+  結構化輸出、含 `--auth chatgpt|api-key` 即支援 API key、含 `4 = it failed and no byte` 即有 exit `4`（#89）。舊版會把不認得的旗標當成 PROMPT 吞掉且 rc=0（#80），所以不能「傳了再看有沒有報錯」。
 
 ## 2. 背景模式（v2.23.0+，#37）
 
@@ -243,7 +254,7 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 
 ## 5. 期限與清理
 
-- worker **自己**強制 `--max-time`（URLSession timeout + semaphore，既有機制），到期寫 status token **`TIMEOUT`**（其餘失敗寫 `<exit code> <message>`，成功寫 `0`）。逾時的判定依 **(domain, code)**：`codex-call/408`（semaphore 兜底，`max-time + 5 s`）與 `NSURLErrorDomain/-1001`（URLSession 自己的 timer，設在 `max-time`，**比兜底早 5 s、是主要路徑**）都寫 `TIMEOUT`。round 4 L1：只認 408 讓主要路徑寫成 `FAILED -1001`——與 round 3 L3 同型（拿 code 數字當分類鍵），換了一端。poll 比對的是**整個 token**，不是數字前綴——round 3 L3：`NSError code 3`（auth.json 缺 tokens）曾被誤判成可重試的逾時。
+- worker **自己**強制 `--max-time`（URLSession timeout + semaphore，既有機制），到期寫 status token **`TIMEOUT`**（其餘失敗寫 `<exit code> <message>`，成功寫 `0`）。逾時的判定依 **(domain, code)**：`codex-call/408`（semaphore 兜底，`max-time + 5 s`）與 `NSURLErrorDomain/-1001`（URLSession 自己的 timer，設在 `max-time`，**比兜底早 5 s、是主要路徑**）都寫 `TIMEOUT`，不論逾時時有沒有收到回應標頭（#89 之前，沒收到標頭的逾時寫成 `0 HTTP 0: (no body)`，poll 回 `FAILED`）。round 4 L1：只認 408 讓主要路徑寫成 `FAILED -1001`——與 round 3 L3 同型（拿 code 數字當分類鍵），換了一端。poll 比對的是**整個 token**，不是數字前綴——round 3 L3：`NSError code 3`（auth.json 缺 tokens）曾被誤判成可重試的逾時。
 - poll 端另有兜底：持鎖超過 `max-time + grace`（grace 取自 meta，預設 60 s）⇒ 先 claim，再 SIGTERM → 2 s → SIGKILL（`killHolder`，`bin/codex-call`；`killHolderConverged` 至多兩輪，見 §2 的 `TIMEOUT` 列）。兩者的期限都取自 `meta.json`（worker 在拿鎖後讀一次 `max_time`；poll 每次呼叫讀 `started_at`／`max_time`／`grace`）——沒有另一個 deadline 檔，但 `meta.json` 本身寫得到 base 者就能改寫（§6 第 (5) 項）。本 bullet 保證的只有**損毀**：meta 不可解析，或 `started_at`／`max_time` 缺失或型別錯時，poll **fail-closed**（視為逾時，kill + TIMEOUT），不會退化成無限 RUNNING（`grace` 缺失或型別錯則退回 60 s）。值合法但由攻擊者選定的期限**不在此保證內**，§6 第 (5) 項的期限面列了它的三種結果：提早 kill、推遠期限而回 `RUNNING`、以及型別合法的極端值讓 poll（與 worker）溢位當掉、stdout 沒有 token。
 - **finalize 的所有權不看年齡**：下一次 `--poll`／`--abort` 能拿到 `<id>/claim` 的 fcntl 寫鎖就是 finalizer，拿不到就是有人正在 finalize（`--poll` exit 1、`--abort` exit 0——後者的後置條件由對方成立，見 §2 的 `--abort` 表；訊息明說「concurrent」。round 10 這裡對兩者都寫 exit 1，Codex 抓到）。沒有接手分支、沒有第二個目錄名、沒有第二個時鐘（round 9 Stage B）。round 5 的「claim 超過 60 s（ctime）才可接手」與「claim → 清理只需毫秒、門檻不會誤傷活的 claim」在 round 6 被推翻：abort 先 claim 但 kill 未收斂會留下 worker 仍活的 run（RC2），而慢但活著的 finalizer 會被 60 s 後的第三者搶走（R6-3）；round 6–8 的 `.done` 中繼目錄與 `.claimed` 標記已於 round 9 取消（失敗史見 §2「為什麼不是前三種設計」）。run 內 worker 仍持鎖 → poll 回 `RUNNING`（未逾時）或走逾時兜底（先 claim 再 kill）——它不是殘留。
 - `status` 由 worker 在**同一程序**寫入；寫失敗 ⇒ 無 status ⇒ poll 回 FAILED。沒有「半截輸出 + 非零退出被當成功」的路徑：DONE 要求 status 為 `0` **且**輸出檔非空——「非空」是對 meta 裡的 `output` 路徑取 `attributesOfItem` 的 size，不跟 symlink，**懸空 symlink 也算非空**（實測）；那個路徑本身可被改寫，見 §6 第 (5) 項的回報面。
@@ -277,6 +288,10 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
   `--auth api-key` 時 key 的讀取與一般呼叫相同，沒有 key 一樣 exit `1`。與背景模式旗標並用 → exit `1`。
 - `--_selftest-http-error STATUS BODY`（#112）：印出該 status 與本體在所選路徑（`--auth`）上會產生的非 200 訊息、
   exit `0`；不發 HTTP、不需要 `--output`。
+- `--_selftest-no-response CODE SENT TOTAL`、`--_selftest-refresh-failure CODE`（#89）：前者模擬以
+  `NSURLErrorDomain`/`CODE` 結束、沒有回應標頭、本體 `TOTAL` bytes 已送出 `SENT` 的主請求，後者模擬以同一個錯誤失敗的
+  token 更新；走與真實呼叫相同的訊息與結束狀態，並把背景模式會寫的 status 行印到 stdout。不發 HTTP、不需要
+  `--output`。數字不合法（`SENT` 不在 `0`–`TOTAL`）→ exit `1`。
 - `--_selftest-usage`（#112）：只能與 `--_selftest-sleep` 並用（否則 exit `1`）。selftest worker 在 `worker.log` 多寫
   一行固定的用量行，用來測 `--poll` 的重印。
 - `--_selftest-stream FILE`（#92）：同步模式專用。把一份 SSE 事件檔（以位元組讀入）餵進與真實串流相同的

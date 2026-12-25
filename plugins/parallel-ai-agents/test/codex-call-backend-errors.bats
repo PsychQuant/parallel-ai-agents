@@ -164,7 +164,76 @@ refusal: error: Codex refused to answer: 第一行 café 🎉
 	second line" ]
 }
 
+# ── 收到回應標頭之前的失敗（#89）─────────────────────────────────────────────
+#
+# `--_selftest-no-response CODE SENT TOTAL`：以 NSURLErrorDomain/CODE 結束、沒有回應標頭、本體 TOTAL bytes
+# 已送出 SENT 的呼叫；走與真實呼叫相同的 complete() 與結束路徑。stdout 是背景模式會寫的 status 行。
+
+@test "no response, nothing sent: says so, and exits 4" {
+  run --separate-stderr "$BIN" --_selftest-no-response -1009 0 1048576
+  [ "$status" -eq 4 ]
+  [[ "$stderr" == "error: no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): "* ]]
+  [[ "$stderr" != *"HTTP 0"* ]]
+}
+
+@test "no response, some of the body sent: any status but 4" {
+  run --separate-stderr "$BIN" --_selftest-no-response -1005 1 1048576
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == "error: no response (NSURLErrorDomain -1005; 1 of 1048576 bytes sent): "* ]]
+}
+
+@test "no response: a timeout stays a timeout (message, and TIMEOUT in background mode)" {
+  run --separate-stderr "$BIN" --_selftest-no-response -1001 1048576 1048576
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == "error: no response (NSURLErrorDomain -1001; "* ]]
+  [[ "$output" == "TIMEOUT no response (NSURLErrorDomain -1001; "* ]]
+  run --separate-stderr "$BIN" --_selftest-no-response -1004 0 10
+  [[ "$output" == "-1004 no response (NSURLErrorDomain -1004; "* ]]
+}
+
+@test "token refresh failure: prefixed, and exits 4 (the main request never started)" {
+  run --separate-stderr "$BIN" --_selftest-refresh-failure -1009
+  [ "$status" -eq 4 ]
+  [[ "$stderr" == "error: token refresh failed: NSURLErrorDomain -1009: "* ]]
+}
+
+@test "a stream that breaks after the 200 header says so and keeps the cause; not status 4" {
+  put "$T/d.sse" "'data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n'"
+  run --separate-stderr stream "$T/d.sse" --_selftest-end timeout -- hi
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "error: stream interrupted (NSURLErrorDomain -1001): The request timed out." ]
+  [ ! -e "$T/out.md" ]
+}
+
+@test "a response that did arrive keeps its HTTP text and is never status 4" {
+  put "$T/b" "'nope'"
+  run --separate-stderr httpbody 503 "$T/b"
+  [ "$status" -eq 1 ]
+  [ "$stderr" = "error: HTTP 503: nope" ]
+}
+
+@test "documented argument failures keep exit 1; --help documents status 4" {
+  run "$BIN" --no-such-flag
+  [ "$status" -eq 1 ]
+  run "$BIN" --output "$T/out.md" --image "$T/nope.png" --_selftest-payload -- hi
+  [ "$status" -eq 1 ]
+  run "$BIN" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"4 "*"no byte of the request body"* ]]
+}
+
 # ── 鉤子本身 ───────────────────────────────────────────────────────────────────
+
+@test "--_selftest-no-response / --_selftest-refresh-failure: malformed numbers are refused" {
+  for bad in "x 0 1" "-1009 -1 1" "-1009 2 1" "-1009 0 x"; do
+    # shellcheck disable=SC2086
+    run "$BIN" --_selftest-no-response $bad
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--_selftest-no-response"* ]]
+  done
+  run "$BIN" --_selftest-refresh-failure x
+  [ "$status" -eq 1 ]
+}
 
 @test "--_selftest-status: requires --_selftest-stream, refuses anything but 100-599, not in --help" {
   run "$BIN" --output "$T/out.md" --_selftest-status 400 -- hi
