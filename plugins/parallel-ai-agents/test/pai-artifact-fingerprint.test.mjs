@@ -639,18 +639,27 @@ test('文件：inputs: 照 shlex.join 寫、shlex.split 拆；協定給的重算
   const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
   assert.match(protocol, /`shlex\.join`/)
   assert.match(protocol, /`shlex\.split`（POSIX 模式）/)
-  const m = protocol.match(/```bash\n(python3 -I -c [^\n]*\\\n[^\n]*"\$INPUTS")\n```/)
+  const m = protocol.match(/```bash\n(python3 -I -c [^\n]*\\\n[^\n]*'<inputs 檔>')\n```/)
   assert.ok(m, '協定找不到重算命令')
+  assert.match(protocol, /用 Write 工具把自己紀錄裡 `inputs: ` 之後的文字原樣寫進一個新的暫存檔/)
+  assert.match(protocol, /\*\*這段文字不要貼進命令\*\*/)
   const d = scratch()
-  const names = ['plain', 'with space', "it's", 'dq"x', '$HOME', '-dash', 'tab\there', '*']
+  const names = ['plain', 'with space', "it's", 'dq"x', '$HOME', '-dash', 'tab\there', '*', 'c`touch PWNED`.md', 'd$(touch PWNED).md']
   const files = names.map((n) => { const p = join(d, n); writeFileSync(p, n + '\n'); return p })
   const ckdir = join(d, 'ck dir')
   const args = ['--exclude', ckdir, ...files]
   const inputs = spawnSync('python3', ['-I', '-c', 'import shlex, sys; print(shlex.join(sys.argv[1:]))', ...args], { encoding: 'utf8' }).stdout.replace(/\n$/, '')
-  const r = spawnSync('bash', ['-c', m[1]], { env: { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, INPUTS: inputs }, encoding: 'utf8' })
+  const inputsFile = join(d, 'inputs.txt')
+  const run = (text) => {
+    writeFileSync(inputsFile, text)
+    return spawnSync('bash', ['-c', m[1].replace('<inputs 檔>', inputsFile)], { cwd: d, env: { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT }, encoding: 'utf8' })
+  }
+  const r = run(inputs)
   assert.equal(r.status, 0, r.stderr)
   assert.equal(r.stdout.trim(), fp(...args), '照協定拆出來的參數與直接給的不同')
-  const gone = spawnSync('bash', ['-c', m[1]], { env: { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, INPUTS: `${inputs} ${join(d, 'missing')}` }, encoding: 'utf8' })
+  assert.equal(run(inputs + '\n').stdout, r.stdout, '檔尾的換行不該改變參數')
+  assert.ok(!existsSync(join(d, 'PWNED')), '檔名裡的命令被執行了')
+  const gone = run(`${inputs} ${join(d, 'missing')}`)
   assert.equal(gone.status, 3, '重算命令要照傳工具的 exit 3')
   assert.equal(gone.stdout, '')
   rmSync(d, { recursive: true, force: true })

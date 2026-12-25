@@ -1,0 +1,97 @@
+#!/usr/bin/env bats
+# codex-governance.bats — engine 與 codex-call 都沒有內建的 model／effort（#49），所以每個會開 Codex 的
+# skill 都靠 references/codex-governance.md 那段命令拿到這兩個值。這裡把那段命令從文件抽出來真的執行：
+# 解析得到就印出兩個值；codex-pro 缺席、或哪一層都沒有給值，就以非零結束、stdout 空、stderr 說怎麼辦。
+# 另外檢查 skill 文件：會開 Codex 的都傳兩個值、都連到那份文件，而且不寫模型的世代名稱。
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  PLUGIN="${BATS_TEST_DIRNAME}/.."
+  FX="$BATS_TEST_TMPDIR/fx"
+  mkdir -p "$FX/home" "$FX/proj"
+  awk '/^```bash$/ { f = 1; next } f && /^```$/ { exit } f' "$PLUGIN/references/codex-governance.md" > "$FX/resolve.sh"
+  [ -s "$FX/resolve.sh" ]
+}
+
+resolve() { (cd "$FX/proj" && env HOME="$FX/home" bash "$FX/resolve.sh"); }
+
+# $1 = defaults.json 的內容；裝在解析命令會找的 cache 位置
+codex_pro() {
+  local d="$FX/home/.claude/plugins/cache/codex-pro/codex-pro/1.2.3/references"
+  mkdir -p "$d"
+  printf '%s\n' "$1" > "$d/defaults.json"
+}
+
+# $1 = home 或 proj，其餘每個參數一行
+profile() {
+  local f="$FX/$1/.codex-pro/profile.yaml"; shift
+  mkdir -p "$(dirname "$f")"
+  printf '%s\n' "$@" > "$f"
+}
+
+@test "#49 解析得到：stdout 恰好是兩個值，高層蓋低層" {
+  codex_pro '{"model":"base-model","effort":"base-effort"}'
+  run --separate-stderr resolve
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=base-model\nCODEX_EFFORT=base-effort' ]
+  profile home 'model: global-model' 'effort: global-effort'
+  profile proj 'effort: project-effort'
+  run --separate-stderr resolve
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=global-model\nCODEX_EFFORT=project-effort' ]
+}
+
+@test "#49 codex-pro 缺席：非零、stdout 空、stderr 有一步安裝指令" {
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"claude plugin install codex-pro@codex-pro"* ]]
+}
+
+@test "#49 codex-pro 沒有預設值而 profile 也沒給：非零、stdout 空、stderr 點名缺的那一個與寫在哪裡" {
+  codex_pro '{"contract_version":"9.9.9"}'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"model 解析不到"* ]]
+  [[ "$stderr" == *".codex-pro/profile.yaml"* ]]
+  [[ "$stderr" != *"Traceback"* ]]
+  profile home 'model: m'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"effort 解析不到"* ]]
+}
+
+@test "#49 codex-pro 沒有預設值而 profile 兩個都給：照 profile" {
+  codex_pro '{}'
+  profile home 'model: m' 'effort: e'
+  run --separate-stderr resolve
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=m\nCODEX_EFFORT=e' ]
+}
+
+@test "#49 會開 Codex 的 skill 都傳 codexModel 與 codexEffort，並連到 codex-governance.md 的「解析失敗時」" {
+  local f n=0
+  for f in "$PLUGIN"/skills/*/SKILL.md; do
+    grep -qE '"codexEnabled": true|--codex([^-a-z]|$)' "$f" || continue
+    n=$((n + 1))
+    echo "檢查 $f"
+    grep -q 'codexModel' "$f"
+    grep -q 'codexEffort' "$f"
+    grep -q 'codex-governance.md' "$f"
+    grep -q '解析失敗時' "$f"
+  done
+  [ "$n" -ge 4 ]
+}
+
+@test "#49 skill 的命令不讀別的命令設的 CODEX_MODEL／CODEX_EFFORT：每次 Bash 呼叫都是新的 shell" {
+  run grep -nE '"\$CODEX_(MODEL|EFFORT)"' "$PLUGIN"/skills/*/SKILL.md
+  [ "$status" -eq 1 ]
+}
+
+@test "#49 skill、CLAUDE.md 與 README 不寫模型的世代名稱" {
+  run grep -niE 'gpt-[0-9]' "$PLUGIN"/skills/*/SKILL.md "$PLUGIN/CLAUDE.md" "$PLUGIN/../../README.md"
+  [ "$status" -eq 1 ]
+}

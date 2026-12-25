@@ -8,17 +8,21 @@
 **在 #35 之前它沒有任何介面穩定性承諾**——codex-pro 的契約明文排除它、pai #20 凍結的是 engine。
 本檔補上這一層。比照 pai #20 對 engine 的做法：**breaking change 需 major bump + CHANGELOG migration note。**
 
-## 1. 同步模式（既有，逐 byte 不變）
+## 1. 同步模式（既有；除了 #49 的必填旗標，逐 byte 不變）
 
 ```
-codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time S]
+codex-call --output FILE --model M --effort E [--service-tier T] [--max-time S]
            [--auth chatgpt|api-key] [--instructions TEXT] [--image FILE]... [--json-schema FILE]
            [--prompt-file FILE | PROMPT | -- PROMPT]
 ```
 
 - 阻塞直到回應完成或 `--max-time` 到期。stdout 無輸出；stderr 有 `[codex-call] …` 診斷。
 - exit `0` 且 `FILE` 非空 = 成功。**空輸出視為失敗**（exit 非零，不寫檔）——空檔會被 ensemble 誤讀成「通過」。
-- 這條路徑是 codex-pro producer skills 走的；本契約保證它**逐 byte 不變**。
+- 這條路徑是 codex-pro producer skills 走的；本契約保證兩個必填旗標都給了的呼叫**逐 byte 不變**。
+- **`--model M`、`--effort E`（#49 起必填，沒有內建預設；同步模式與 `--detach` 皆然）**：少給任一個 → exit `1`，在讀 prompt、
+  讀 auth、建立任何 run 之前，訊息點名缺的旗標。空字串或只有空白視為沒給（`--model "$沒設的變數"` 就是這樣）。值本身不檢查，
+  原樣送出，由後端判定。同步模式照舊先檢查 `--output`。`--poll`／`--abort`／`--force-reap` 不送請求，不需要這兩個旗標。
+  以前沒給時用寫死的值，見 §8 的遷移說明。
 - **`--image FILE`（v2.24.0+，#87；可重複，只限同步模式）**：每張圖以
   `{"type":"input_image","image_url":"data:<mime>;base64,…"}` 依命令列順序接在 user message 的
   `input_text` 之後。送出前逐張驗證，任何一張不合格整通呼叫 exit `1`、**在讀 auth 之前**、不發任何請求：
@@ -95,7 +99,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
 ### `--detach`
 
 ```
-codex-call --detach [--output FILE] [同步模式的其餘旗標] [--prompt-file FILE | PROMPT]
+codex-call --detach --model M --effort E [--output FILE] [同步模式的其餘旗標] [--prompt-file FILE | PROMPT]
 ```
 
 - 同步驗證參數並讀取 prompt（錯誤**同步**浮現，不進背景才發現），啟動 worker，**等到 worker 已持鎖、或已寫出 `status`** 才返回（readiness handshake，細節見下一條；worker 啟動失敗＝detach 同步失敗，stderr 附 `worker.log` 尾段）。實測 worker 從啟動到持鎖需 0.6–1.0 s；沒有這個 handshake，這段視窗內的 poll 會把合法 run 判成 terminal 並清除。
@@ -114,6 +118,8 @@ codex-call --detach [--output FILE] [同步模式的其餘旗標] [--prompt-file
   `1 meta.json auth is not chatgpt or api-key` 結束，**不會**改走另一條路。`--auth api-key` 而環境沒有 key →
   `--detach` 同步 exit `1`、不建 run。worker 的用量行寫在 `worker.log`；`--poll` 回報 `DONE` 時把那一行
   （只限形狀完全符合用量行的那一行）重印到自己的 stderr，stdout 仍只有 `DONE <path>` 一行。run 的其他終態不重印。
+- `meta.json` 的 `model` 與 `effort` 一定有值（#49）。worker 讀到缺少或空白的值時以 `1 meta.json has no model or no effort`
+  結束，**不會**改用別的值送出。舊版建立的 run 都記了這兩個值，不受影響。
 - `--max-time` 在 `--detach` 下必須是**正整數**（垃圾值 / `0` / 負數 → exit 1、不建 run）。同步路徑維持歷史行為（§1 逐 byte 不變），不加驗證。
 - worker 是**單一程序**（本 script 以 `--_worker <id>` 重新執行自己，路徑為 `argv[0]` 的 realpath，不依賴 cwd / PATH），Foundation 的 `Process` 讓 worker 成為**自己的 process-group leader**，終端 SIGHUP 只送前景 process group，所以 launcher 的終端斷線不會殺到 worker；**不做 `setsid()`**——對 group leader 呼叫 `setsid(2)` 依定義必失敗 EPERM（round 5 L8 實測 100%），「自成 session」從未成立也不承諾；stdio 全部導向 run 目錄內的檔案，**不繼承** caller 的 pipe（否則 `$(codex-call --detach …)` 會阻塞到 run 結束）。
 
@@ -285,6 +291,20 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - §1、§2 的旗標名（含 round 10 新增的 `--force-reap`）、stdout 格式、exit code、§3 的 id 格式與 base 路徑：**STABLE**。變更需 major bump + migration note。新增旗標與新增 stdout token（`REAPED`）不是 breaking change——既有 caller 不會收到它們。
 - §7 隱藏旗標：可在 minor 內變更。
 - 消費者釘 SHA（codex-pro）時，本檔的版本欄與 `CHANGELOG.md` 是判斷「要不要 re-vendor」的依據。
+
+### 遷移說明：`--model` 與 `--effort` 變成必填（#49，breaking）
+
+隨下一個 major 版發布。改的只有這一項；其他旗標、stdout 格式、id 格式與 base 路徑都沒變，也沒有新的 exit code。
+
+| 呼叫端現在怎麼叫 | 要做什麼 |
+|---|---|
+| 兩個都給，而且值不會是空的 | 不用改。同一條命令在舊版與新版都能用，不需要先偵測版本 |
+| 少給一個或兩個都沒給 | 兩個都給。以前補上的是 release 當下寫死的一組值，會過時；現在 exit `1` |
+| 從變數帶入，變數可能沒設 | 先確認解析有結果。空值以前原樣送到後端，現在 exit `1` |
+
+- 值從哪裡來由呼叫端決定。本 plugin 的 skill 依 `references/codex-governance.md` 從 codex-pro 解析；其他呼叫端可以照用，也可以自己指定。
+- 只想知道「通不通」的小呼叫（例如額度探測）也算新的呼叫，一樣要給兩個。把 exit `1` 當成「不知道」處理的探測程式不會報錯，但從此問不出結果，要特別檢查。
+- engine（`workflows/ensemble-workflow.js`）同時改：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` 時在派發前 throw。
 
 ## 9. Known limitations（round 7 明確排除——寫在這裡，不是默默不做）
 
