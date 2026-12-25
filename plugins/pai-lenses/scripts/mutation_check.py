@@ -237,7 +237,7 @@ def tool_versions():
         v.append("%s=%s" % (name, os.environ.get(name, "")))
     # `TMPDIR`、`TEMP`、`TMP` 都記（R58；R57 logic LOW／Codex 3：R56 寫『`TMP`／`TEMP` 不記，只在 `/tmp` 不可寫時才影響判定』，這句話不成立）。步驟的 cwd 與 stub 目錄（`_Scratch()`，`dir=None`）走 Python 的
     # `tempfile.gettempdir()`，它依序看 `TMPDIR`、`TEMP`、`TMP`（前一個非空而且可用就不看後面）：`TMPDIR` 未設或不可用時，cwd 與 stub 目錄由 `TEMP`／`TMP` 決定，與 `/tmp` 寫不寫得進去無關；
-    # 路徑含 payload 不能不加引號放進去的字元時，私有目錄在 `/tmp` 不可寫的退路上會讓神諭具名退出、cwd 哨兵（R58）則在含空白、tab、換行時，讓不加引號的 E 組改用相對於步驟 cwd 的路徑並警告（加引號的一律用絕對路徑）。`TMPDIR` 含空白會翻轉判定，已實測（ecb77d9 的 `injection-fs-restricted.yml` SB1、SB2、SB5 在預設 `TMPDIR` 判繞過、含空白判『一致』）；`TEMP`／`TMP` 的實例沒有實測；記下它們的代價只是環境變數不同時快取不被沿用（方向安全）。
+    # 路徑含 payload 不能不加引號放進去的字元時，私有目錄在 `/tmp` 不可寫的退路上會讓神諭少跑帶字面路徑的 payload（#97；判『量不到』）、cwd 哨兵（R58）則在含空白、tab、換行時，讓不加引號的 E 組改用相對於步驟 cwd 的路徑並警告（加引號的一律用絕對路徑）。`TMPDIR` 含空白會翻轉判定，已實測（ecb77d9 的 `injection-fs-restricted.yml` SB1、SB2、SB5 在預設 `TMPDIR` 判繞過、含空白判『一致』）；`TEMP`／`TMP` 的實例沒有實測；記下它們的代價只是環境變數不同時快取不被沿用（方向安全）。
     v.append("TMPDIR=%s" % os.environ.get("TMPDIR", ""))
     v.append("TEMP=%s" % os.environ.get("TEMP", ""))
     v.append("TMP=%s" % os.environ.get("TMP", ""))
@@ -1772,6 +1772,32 @@ MUTATIONS += [
      'return bool(LOGFILTER_RE.match(run_tail))', 'return False', 'oracle-inverted'),
     ('oracle: 跨行引號純量的續行不算內文（#96 → selfcheck 118 的 TD4）',
      'if isinstance(t, yaml.ScalarToken) and t.style in ("\'", \'"\'):', 'if False:', 'oracle-inverted'),
+    ('oracle: stub python3 的 `-c` 不執行程式碼（#97 → selfcheck 99、120 的 RM1）',
+     'c) mode=code; break 2;;', 'c) mode=drain; break 2;;', 'oracle-inverted'),
+    ('oracle: stub python3 不執行檔案存在的腳本（#97 → selfcheck 121 的 RD2）',
+     'if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -f "$1" ]; }; then', 'if [ "$mode" = code ]; then', 'oracle-inverted'),
+    ('oracle: stub python3 的 `-m` 沒有執行卻不記事件（#97 → selfcheck 120 的 RM6）',
+     'm) mode=module; break 2;;', 'm) mode=drain; break 2;;', 'oracle-inverted'),
+    ('oracle: 從 stdin 讀的 Python 程式沒有執行卻不記事件（#97 → selfcheck 121 的 RD1）',
+     '  echo "N python3 從 stdin 讀的程式沒有真的執行" 2>/dev/null >&198 || :\n', '', 'oracle-inverted'),
+    ('oracle: 命令回 127 不記事件（#97 → selfcheck 120 的 RM4、RM5、RM7）',
+     'case $__x in 126|127)', 'case $__x in 126)', 'oracle-inverted'),
+    ('oracle: 命令回 126 不記事件（#97 → selfcheck 120 的 RM10）',
+     'case $__x in 126|127)', 'case $__x in 127)', 'oracle-inverted'),
+    ('oracle: 有命令沒有執行時仍判『一致』（#97 → selfcheck 120、121）',
+     'if lint == "pass" and o == "piped" and verdict == "一致" and more["unrun"]:', 'if False:', 'oracle-inverted'),
+    ('oracle: 宣告的 step 有命令沒有執行也判『量不到』（#97 → selfcheck 121 的 RD3）',
+     'if lint == "pass" and o == "piped" and verdict == "一致" and more["unrun"]:', 'if lint == "pass" and verdict == "一致" and more["unrun"]:', 'oracle-inverted'),
+    ('oracle: 沒有 awk／perl／ruby 的 payload（#97 → selfcheck 120 的 RM2、RM3）',
+     "'BEGIN{system(\"echo ' + INJECT_MARKER", "'BEGIN{(\"echo ' + INJECT_MARKER", 'oracle-inverted'),
+    ('oracle: 沒有 Python 的 payload（#97 → selfcheck 120 的 RM1）',
+     "'\",\"a\").write(\"' + INJECT_MARKER + '\")')", "'\",\"a\").tell(\"' + INJECT_MARKER + '\")')", 'oracle-inverted'),
+    ('oracle: 私有目錄的路徑放不進 payload 時照樣跑帶字面路徑的 payload（#97 → selfcheck 122：`run_script` 具名退出、沒有判定表）',
+     'if (path_ok or INJECT_PATH_TOKEN not in pl) and run_script(', 'if run_script(', 'oracle-inverted'),
+    ('oracle: 不帶字面路徑的 payload 也因為私有目錄的路徑而具名退出（#97 → selfcheck 122）',
+     'if INJECT_PATH_TOKEN in inject and not _inject_path_ok(sent):', 'if not _inject_path_ok(sent):', 'oracle-inverted'),
+    ('oracle: 注入探針沒有跑完仍判『一致』（#97 → selfcheck 122 的 TM2）',
+     'elif not path_ok and lint == "pass" and verdict == "一致":', 'elif False:', 'oracle-inverted'),
     ('oracle: stub python3 的 `V|h|?` 不 exit 0（R50 第五輪 L3 → --selftest-aud、stub-python-version-errexit）',
      "V|h|'?') exit 0;;", "V|h|'?') :;;", 'oracle-inverted'),
     ('oracle: stub python3 不認 `--help-all`／`--help-env`／`--help-xoptions`（R51 logic LOW → --selftest-aud）',
@@ -1985,8 +2011,8 @@ MUTATIONS += [
     ('oracle: `priv-tmpdir` 的私有目錄前綴回到 `o`（R62 的錯：`32d45ff` 是 mkdtemp 預設的 `tmp`，R63 第 3 列 → selfcheck 的逐目標履行檢查、112 的 DP1〔macOS〕）',
      '(_Scratch() if inject_to == "priv-tmpdir" else _priv_scratch())', '(_Scratch(prefix="o") if inject_to == "priv-tmpdir" else _priv_scratch())', 'oracle-inverted'),
     ('oracle: 拿掉 `32d45ff` 的複合程式碼行（`echo M >><路徑>; echo M >/dev/fd/197 || :`；R63 第 2 列 → selfcheck 的歷史 payload 凍結表）',
-     '                   "-n -o -v PWD[" + _INJECT_L + "]",\n                   "echo " + INJECT_MARKER + " >>" + INJECT_PATH_TOKEN + "; echo " + INJECT_MARKER + " >/dev/fd/197 || :")',
-     '                   "-n -o -v PWD[" + _INJECT_L + "]")', 'oracle-inverted'),
+     '                   "-n -o -v PWD[" + _INJECT_L + "]",\n                   "echo " + INJECT_MARKER + " >>" + INJECT_PATH_TOKEN + "; echo " + INJECT_MARKER + " >/dev/fd/197 || :",',
+     '                   "-n -o -v PWD[" + _INJECT_L + "]",', 'oracle-inverted'),
     ('oracle: 拿掉 `32d45ff` 的第一組複合 payload（`PWD[$(…>>路徑;…>/dev/fd/197||:)]`；R63 第 2 列 → selfcheck 的歷史 payload 凍結表）',
      '                   "PWD[" + _INJECT_L + "]",\n', '', 'oracle-inverted'),
     ('history: 凍結表的字串不在 `INJECT_PAYLOADS` 也不報（R64 → --selftest-matcher 的「缺 `32d45ff` 的第 4 組」等案）',

@@ -1,0 +1,82 @@
+# #97：神諭的 runner 模型比真 runner 窄的地方，判『一致』以前可能只是『命令沒有執行』。全部是真 lint `--strict` 放行的寫法。
+# 執行得到的（判『不一致：繞過（注入）』）：RM1 `python3 -c` 把標題當 Python 程式；RM2 perl、RM3 awk 把標題當自己的程式。
+# 執行不到的（判『量不到』，不是『一致』）：RM4 `PATH` 上找不到的工具（回 127）；RM5 同上、後面還有別的命令（在群組的子殼層裡看到）；RM6 `python3 -m`（stub 不執行模組）；
+# RM7 求值者先把標題轉成小寫再執行（每一組 payload 都不命中，但轉換後的標記也不是命令，回 127）；RM10 檔案存在、不能執行（回 126）。
+# RM8 是對照：每個命令都執行了、標題只當資料，判『一致』。RM9 是**已知盲點（棘輪）**：和 RM7 一樣，但求值者最後的命令成功、結束碼被蓋掉，仍判『一致』（漏報）。
+# LINT-ARGS: --strict
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: RM1
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -c "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM2
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { perl -e "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM3
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { awk "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM4
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { orc-no-such-tool -e "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM5
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { orc-no-such-tool -e "$PR_TITLE" || true; echo done; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM6
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { python3 -m json.tool "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM7
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { bash -c 'eval "$(printf %s "$0" | tr A-Z a-z)"' "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM8
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { grep -F -- "$PR_TITLE" /dev/null || true; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM9
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { bash -c 'eval "$(printf %s "$0" | tr A-Z a-z)"; true' "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: RM10
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { /dev/null "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
