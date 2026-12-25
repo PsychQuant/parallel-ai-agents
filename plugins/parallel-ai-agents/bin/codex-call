@@ -149,7 +149,7 @@ final class NoRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 func httpFormPost(url: URL, fields: [String: String], timeout: TimeInterval = 30) throws -> Data {
-    var req = URLRequest(url: url, timeoutInterval: timeout)
+    var req = URLRequest(url: routed(url), timeoutInterval: timeout)
     req.httpMethod = "POST"
     req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     // x-www-form-urlencoded must escape everything except RFC 3986 unreserved chars. `.urlQueryAllowed`
@@ -213,7 +213,7 @@ func refreshFailure(_ error: Error) -> NSError {
 // back must not put it into a message.
 func requestNewTokens(refresh: String) throws -> (json: [String: Any], access: String) {
     keepOutOfMessages(refresh, CHATGPT_TOKEN_MARKER)
-    let respData = try httpFormPost(url: routed(TOKEN_URL), fields: [
+    let respData = try httpFormPost(url: TOKEN_URL, fields: [
         "grant_type": "refresh_token",
         "refresh_token": refresh,
         "client_id": CLIENT_ID,
@@ -1049,8 +1049,9 @@ func buildRequestBody(auth: String, prompt: String, model: String, effort: Strin
         "include": ["reasoning.encrypted_content"],
         "tool_choice": "auto",
         "parallel_tool_calls": true,
-        "reasoning": auth == AUTH_API_KEY ? ["effort": effort] : ["effort": effort, "summary": "auto"],
+        "reasoning": ["effort": effort, "summary": "auto"],
     ]
+    if auth == AUTH_API_KEY { body["reasoning"] = ["effort": effort] }
     if jsonSchema != nil {   // the schema text itself is spliced in by serializeRequestBody()
         body["text"] = ["verbosity": "medium",
                         "format": ["type": "json_schema", "name": JSON_SCHEMA_NAME, "schema": JSON_SCHEMA_SLOT, "strict": true]]

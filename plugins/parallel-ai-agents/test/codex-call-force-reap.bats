@@ -39,7 +39,10 @@ last_line() { tail -n 1 <<<"$output"; }
   every_signal_was_just_verified
   [ "$(count '^TERM 41$')" -eq 1 ]
   [ "$(count '^KILL')" -eq 0 ]
+  [ "$(count '^wait$')" -eq 2 ]                           # 一退出就結束，不等滿 2 s
   [ "$(last_line)" = "gone" ]
+  # 鉤子換掉了等待本身，所以每一輪真的等 250 ms 只能從原始碼看
+  [ "$(grep -c 'wait: { usleep(250_000) }' "$CODE")" -eq 1 ]
 }
 
 @test "#53 worker 不理 SIGTERM → 等 8 輪、問過 8 次 ps（2 s）才 SIGKILL；再等 8 輪仍在就說 survived" {

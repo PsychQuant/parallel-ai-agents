@@ -234,6 +234,8 @@ def main(argv):
             os.stat(path)
         except (FileNotFoundError, NotADirectoryError):
             raise Missing("input does not exist: " + show(path))
+        except OSError:
+            continue  # hash_input below reports it; a missing input further on still has to win (exit 3)
     h = hashlib.sha256(b"pai-artifact-fingerprint v1\0")
     for path in inputs:
         hash_input(h, path, excluded)

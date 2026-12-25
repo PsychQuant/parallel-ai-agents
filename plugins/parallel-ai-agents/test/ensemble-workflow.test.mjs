@@ -285,7 +285,7 @@ test('#124 不重派：看起來是用量上限、拒答、取消或中斷的錯
   const none = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, allPass)
   assert.deepEqual(none.stats.retriedSeats, [])
   for (const msg of ["You've reached your usage limit", 'Session limit reached', 'refusal: the model declined', 'Request cancelled', 'Request aborted', 'Interrupted by user', "You've hit your limit", 'Blocked by content filter',
-    "You've hit your monthly spend limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
+    "You've hit your monthly spend limit", "You've hit your weekly limit · resets Monday", "You've hit your limit", 'Workflow token budget exceeded (500000)', "You're out of extra usage", "You're out of usage", "You're out of usage credits"]) {
     const m = failTimes('review:security', 2, new Error(msg))
     const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
     assert.equal(m.calls.get('review:security'), 1, `「${msg}」被重派`)
@@ -433,8 +433,9 @@ test('#29 stats.lensProvenance 記錄 added / overridden / ignored', async () =>
 // ── #37 codex leg：artifact 不得經過 wrapper agent 的 context ────────────────
 // #37 的成因：codexPrompt 要 agent 先「讀」 artifact、再把它「寫」回暫存檔，
 // 同一份 bytes 兩次過 context（實測 ~976k token）。tool call 之間的模型延遲
-// 因此超過 runtime 的 180s no-progress 門檻，leg 被判 stall、從零重試五次。
-// 另一半：codex-call 是最長 600s 的阻塞呼叫，600 > 180 ⇒ 結構上保證觸發。
+// 因此超過 runtime 當時 180 秒的 no-progress 門檻，leg 被判 stall、從零重試五次。
+// 另一半：codex-call 是最長 600s 的阻塞呼叫，600 > 180 ⇒ 當時結構上保證觸發。
+// （現在的時限見 references/codex-call-contract.md §2，#55；artifact 不進 context 的要求不變。）
 
 const captureCodex = () => {
   const seen = []
@@ -717,6 +718,39 @@ test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也
       )
       assert.equal(calls, 0, `codexServiceTier=${JSON.stringify(bad)} 在 throw 之前已經派發了 agent`)
     }
+  }
+})
+
+// #43：報告要看得出 Codex 用哪個 model 與 effort、由誰執行，不必讀 source。
+test('#43 stats 回報交給 codex 席次的 model、effort 與執行者，和 codex-call 命令列相同；codex 關閉時是 null，略過時仍回報', async () => {
+  const flag = (p, name) => p.match(new RegExp(`--${name} '([^']*)'`))[1]
+  const ran = async (args) => {
+    const { seen, impl } = captureCodex()
+    const r = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, codexCallPath: '/bin/cc', ...args }, impl)
+    assert.ok(seen[0].includes(`'/bin/cc' --detach`))
+    return { stats: r.stats, model: flag(seen[0], 'model'), effort: flag(seen[0], 'effort') }
+  }
+  const given = await ran({ codexModel: 'some-model', codexEffort: 'medium' })
+  assert.deepEqual([given.stats.codexModel, given.stats.codexEffort, given.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+  const args = { profile: 'code', diffFile: '/tmp/d.diff', codexCallPath: '/bin/cc', codexModel: 'some-model', codexEffort: 'medium' }
+  const off = await runEnsemble({ ...args, codexEnabled: false }, allPass)
+  assert.deepEqual([off.stats.codexModel, off.stats.codexEffort, off.stats.codexVia], [null, null, null], 'codex 關閉卻回報設定')
+  const skipped = await runEnsemble({ ...args, codexEnabled: true }, skip('codex'))
+  assert.deepEqual([skipped.stats.codexModel, skipped.stats.codexEffort, skipped.stats.codexVia], ['some-model', 'medium', 'codex-call'])
+  const none = await runEnsemble({ ...args, profile: 'nope', codexEnabled: true }, allPass)
+  assert.deepEqual([none.stats.codexModel, none.stats.codexEffort, none.stats.codexVia], [null, null, null], '沒有派任何席次，卻回報 codex 設定')
+})
+
+test('#43 文件：會派 codex 席次的四個 skill 都要求報告印執行行，範本不寫死 Codex 的模型名', () => {
+  const root = join(__dirname, '..')
+  const gov = readFileSync(join(root, 'references', 'codex-governance.md'), 'utf8')
+  const section = gov.split('\n## ').find((s) => s.startsWith('報告裡的 Codex 執行行'))
+  assert.ok(section, 'codex-governance.md 沒有「報告裡的 Codex 執行行」一節')
+  for (const k of ['stats.codexModel', 'stats.codexEffort', 'stats.codexServiceTier', 'stats.codexVia']) assert.ok(section.includes(k), `執行行那一節沒有 ${k}`)
+  for (const skill of ['ensemble-code-review', 'ensemble-academic-review', 'ensemble-compose', 'ensemble-eval']) {
+    const md = readFileSync(join(root, 'skills', skill, 'SKILL.md'), 'utf8')
+    assert.match(md, /Codex 執行行[^]{0,60}#43[^]{0,120}codex-governance\.md/, `${skill}/SKILL.md 沒有要求印 Codex 執行行`)
+    assert.ok(!/^- \*\*Codex GPT-/m.test(md), `${skill}/SKILL.md 的報告範本寫死了 Codex 的模型名`)
   }
 })
 

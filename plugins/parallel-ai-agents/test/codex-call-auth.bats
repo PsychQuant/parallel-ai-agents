@@ -500,6 +500,13 @@ print("%d|%s|%s|%s" % (t.timestamp(), m[1], (m[3] or "").strip(), m[4]))' "$1"
 }
 QUOTA_TAIL='--auth api-key uses an OpenAI API key instead (billed separately; codex-call never switches by itself). Backend: '
 
+# #123：兩種要分得出來的失敗——429（用量用完）與 401（登入失效）——在兩條路上都要模擬到
+@test "http error, chatgpt route 401: the status and the backend's own wording reach the caller" {
+  run httperr 401 '{"error":{"code":"token_expired","type":"invalid_request_error","message":"sign in again"}}'
+  [ "$status" -eq 0 ]
+  [ "$output" = 'HTTP 401: {"error":{"code":"token_expired","type":"invalid_request_error","message":"sign in again"}}' ]
+}
+
 @test "http error, chatgpt route: a used-up quota says when it resets and names --auth api-key (#112)" {
   local at=4102444800 body                       # 2100-01-01T00:00:00Z
   body='{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":4102444800,"resets_in_seconds":97200}}'
