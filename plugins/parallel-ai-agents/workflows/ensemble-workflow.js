@@ -1802,8 +1802,9 @@ const readableFile = (path, nonEmpty) => ['-f', '-r', ...(nonEmpty ? ['-s'] : []
 function viaTempFile(parts, use) {
   return [
     '(',
-    't=$(mktemp "${TMPDIR:-/tmp}/pai-codex-prompt.XXXXXX") || exit 1',
-    `trap 'rm -f -- "$t"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM`,
+    `t=$(mktemp "\${TMPDIR:-/tmp}/pai-codex-prompt.XXXXXX") || { echo 'PAI_CODEX_ARTIFACT_UNREADABLE: no temporary file could be made for the prompt; codex-call was not started' >&2; exit 1; }`,
+    // dash, busybox sh and zsh do not run the EXIT trap for a signal without a trap of its own
+    `trap 'rm -f -- "$t"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM`,
     '{',
     parts,
     `} >| "$t" || { echo 'PAI_CODEX_ARTIFACT_UNREADABLE: the prompt file could not be written in full (reading the artifact or the context file failed, or the temporary directory took no more); codex-call was not started' >&2; exit 1; }`,

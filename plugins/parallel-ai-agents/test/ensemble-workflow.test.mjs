@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync, rmSync, mkdtempSync, mkdirSync, existsSync
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -2760,6 +2760,41 @@ test('#108 artifact 不是可讀、非空的一般檔 → 不啟動 codex-call�
       assert.ok(!existsSync(join(dir, 'args')), `${shell}/${name}: codex-call 仍被啟動`)
     }
     assert.match(p, /If that command exits non-zero, do NOT poll/)
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('#108 暫存的 prompt 檔：命令被 TERM、INT、HUP 中斷時刪掉；暫存檔建不出來時說明 codex-call 沒有啟動', async () => {
+  const dir = tmpHome()
+  const art = join(dir, 'a.diff')
+  const ctx = join(dir, 'c.txt')
+  writeFileSync(art, 'diff\n')
+  writeFileSync(ctx, 'ctx\n')
+  const slow = join(dir, 'slow-codex-call')
+  writeFileSync(slow, '#!/bin/sh\necho ready > "$READY"\nsleep 5\n')
+  chmodSync(slow, 0o755)
+  const { cmd } = startCommand(await codexPromptFor({ profile: 'code', diffFile: art, contextBlock: '不公開的內容', contextFile: ctx, checkpoint: false, codexCallPath: slow }))
+  // 每個組合自己的 TMPDIR 與 process group，同時跑
+  await Promise.all(SHELLS.flatMap((shell) => ['SIGTERM', 'SIGINT', 'SIGHUP'].map(async (sig) => {
+    const tmp = join(dir, `${shell}-${sig}`)
+    mkdirSync(tmp)
+    const ready = join(dir, `ready-${shell}-${sig}`)
+    const child = spawn(shell, ['-c', cmd], { detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, TMPDIR: tmp, READY: ready } })
+    const closed = new Promise((res) => child.on('close', res))
+    for (let i = 0; i < 200 && !existsSync(ready); i++) await new Promise((res) => setTimeout(res, 25))
+    assert.ok(existsSync(ready), `${shell}/${sig}: codex-call 替身沒有啟動`)
+    assert.equal(readdirSync(tmp).length, 1, `${shell}/${sig}: 中斷之前應該有一個暫存檔`)
+    process.kill(-child.pid, sig)
+    await closed
+    // 外層 shell 先結束，trap 在它的 subshell 裡跑：給它一點時間
+    for (let i = 0; i < 80 && readdirSync(tmp).length; i++) await new Promise((res) => setTimeout(res, 25))
+    assert.deepEqual(readdirSync(tmp), [], `${shell}: 收到 ${sig} 之後，含 context 與 artifact 的暫存檔還在`)
+  })))
+  for (const shell of SHELLS) {
+    const r = runC(shell, cmd, { READY: join(dir, 'never'), TMPDIR: join(dir, 'no-such-dir') })
+    assert.notEqual(r.code, 0, shell)
+    assert.match(r.err, /^PAI_CODEX_ARTIFACT_UNREADABLE: .*codex-call was not started$/m, `${shell}: 席次會把它寫成 --detach failed`)
+    assert.ok(!existsSync(join(dir, 'never')), `${shell}: codex-call 仍被啟動`)
   }
   rmSync(dir, { recursive: true, force: true })
 })
