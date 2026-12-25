@@ -680,11 +680,11 @@ test('#47r2 --instructions 與 wrapper 路徑都經 shQuote（round 2 指出零�
 })
 
 // #48：codex leg 的 model / effort 由 caller 依 codex-pro 契約解析後以 args 傳入（#22/#23），
-// engine 必須把三個值原樣放進 codex-call 命令列。這裡鎖 #48 實際依賴的那組三元組
-// （gpt-6-astra / medium / fast）—— 若有人把 effort 或 tier 寫死回 engine，這案會先叫。
-// 沒給時怎麼辦見下面 #49 兩案。
+// engine 必須把 model 與 effort 原樣放進 codex-call 命令列；沒給 codexServiceTier 時 tier 是 fast。
+// 這裡鎖 #48 實際依賴的那組三元組（gpt-6-astra / medium / fast）—— 若有人把 effort 寫死回 engine，這案會先叫。
+// model／effort 沒給時怎麼辦見下面 #49 各案，指定 tier 見 #122。
 // 容忍裸值與 shQuote 單引號兩種寫法（#37 分支改為 shQuote，合併後不需改此案）。
-test('#48 codexModel / codexEffort args 原樣進 codex-call 命令列，service tier 固定 fast', async () => {
+test('#48 codexModel / codexEffort args 原樣進 codex-call 命令列，沒指定 service tier 時是 fast', async () => {
   const p = await codexPromptFor({
     profile: 'code', diffFile: '/tmp/d.diff',
     codexModel: 'gpt-6-astra', codexEffort: 'medium',
@@ -728,10 +728,13 @@ test('#49 codexModel／codexEffort 只收 [A-Za-z0-9._-]、1 到 64 字元，其
   for (const ok of ['m', 'a-b_c.1', 'x'.repeat(64)]) await runEnsemble({ ...on, codexModel: ok, codexEffort: ok }, allPass)
 })
 
-test('#49 codex 關閉（明說，或 profile 預設關）時不需要 codexModel／codexEffort', async () => {
+test('#49 codex 關閉（明說，或 profile 預設關）時不需要 codexModel／codexEffort；未知的 profile 仍以 finding 回報', async () => {
   for (const args of [{ profile: 'code', file: '/x', codexEnabled: false }, { profile: 'lecture', file: '/x' }]) {
     assert.equal((await runEnsemble(args, allPass)).verdict, 'PASS', JSON.stringify(args))
   }
+  // 未知的 profile 先回報：不因為少了 codexModel 而變成 throw，呼叫端照樣拿到 finding
+  const nope = await runEnsemble({ profile: 'nope', file: '/x', codexEnabled: true }, allPass)
+  assert.deepEqual([nope.verdict, nope.findings.length, nope.stats.agents], ['FINDINGS', 1, 0])
 })
 
 test('#49 引擎與 codex-call 裡都沒有寫死的模型名稱', () => {
