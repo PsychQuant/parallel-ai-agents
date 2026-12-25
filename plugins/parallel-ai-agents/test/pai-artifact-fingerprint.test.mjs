@@ -774,6 +774,24 @@ test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 d
   rmSync(d, { recursive: true, force: true })
 })
 
+test('文件：從 args.json 讀回時整份都要看過；engine 讀的每一個參數都點名（#159）', () => {
+  const engine = readFileSync(join(ROOT, 'workflows', 'ensemble-workflow.js'), 'utf8')
+  // 註解不算；`A[k]` 讀的兩個寫在字串陣列裡，一併抽
+  const code = engine.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  const names = new Set([...code.matchAll(/\bA\.([A-Za-z]+)/g)].map((m) => m[1]))
+  for (const m of code.matchAll(/\[('[A-Za-z]+'(?:, '[A-Za-z]+')*)\]\.filter\(\(k\) => typeof A\[k\]/g)) {
+    for (const n of m[1].matchAll(/'([A-Za-z]+)'/g)) names.add(n[1])
+  }
+  assert.ok(names.size >= 20 && names.has('codexModel'), `只抽到 ${[...names]}`)
+  const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
+  const start = protocol.indexOf('以呼叫端自己的紀錄為準')
+  assert.ok(start > 0, '協定沒有寫以自己的紀錄為準')
+  const part = protocol.slice(start, protocol.indexOf('檔名裡的雜湊不防竄改', start))
+  assert.match(part, /整份都要看過/)
+  const missing = [...names].filter((n) => !part.includes('`' + n + '`'))
+  assert.deepEqual(missing, [], '協定沒有點名的參數')
+})
+
 test('文件：inputs: 照 shlex.join 寫、shlex.split 拆；協定給的重算命令照抄就能跑，結束碼照傳（#110）', () => {
   const protocol = readFileSync(join(ROOT, 'references', 'checkpoint-protocol.md'), 'utf8')
   assert.match(protocol, /`shlex\.join`/)
