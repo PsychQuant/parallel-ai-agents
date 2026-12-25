@@ -1,0 +1,82 @@
+# #96：lint 不算、神諭以前算成宣告的 `# LOG-FILTER:` 註解位置。TD1～TD8、TD11 的管線都在 `if false` 裡（lint 不判可達性，放行），真正執行的那一行把 PR 標題印到 log：神諭要判『不一致：繞過』。
+# TD1 run 區塊之後、縮排比 dash 深的註解；TD2 `env:` 值的行尾；TD3 `run: |` 標頭上；TD4 跨行引號純量的續行；TD5 `env:` 裡名叫 `run` 的鍵的行尾；TD6 `name:` 的行尾；
+# TD7 最後一個 step 之後、job 層最後一個鍵的行尾；TD8 下一個 job 的鍵的行尾；TD11 兩個鍵之間、與 dash 同欄的註解行。TD9、TD10 是對照：`run:` 值自己的行尾、兩個鍵之間縮排比 dash 深的註解行，lint 認它們是宣告，判『一致』。
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: TD9
+        run: echo hi  # LOG-FILTER: none — the run line itself
+      - name: TD10
+        # LOG-FILTER: none — between two keys of the step
+        run: echo hi
+      - name: TD1
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+
+        # LOG-FILTER: none — trailing comment after the run block
+
+      - name: TD2
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}  # LOG-FILTER: none — an env value line
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+      - name: TD3
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |  # LOG-FILTER: none — the block scalar header
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+      - name: "TD4
+          # LOG-FILTER: none — inside a quoted scalar"
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+      - name: TD5
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          run: x  # LOG-FILTER: none — an env key that is called run
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+      - name: TD6  # LOG-FILTER: none — the name line
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+      - name: TD11
+      # LOG-FILTER: none — between two keys, in the dash column
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+      - name: TD7
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+    timeout-minutes: 5  # LOG-FILTER: none — a job key after the last step
+  k:
+    runs-on: ubuntu-latest
+    steps:
+      - name: TD8
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then echo x | python3 scripts/neutralise.py; fi
+          echo "$PR_TITLE"
+  m:  # LOG-FILTER: none — the next job's key
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4

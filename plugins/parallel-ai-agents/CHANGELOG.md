@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **神諭：lint 不算宣告的 `# LOG-FILTER:` 位置，`test/oracle.py` 也不再算**（#96）。run 區塊之後、`env:` 值與 `name:` 的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、job 層最後一個鍵與下一個 job 的鍵行尾的註解，神諭以前算成宣告，真外流因此被判『一致』（預設模式的漏報）。現在 step 的行範圍照 lint 修掉尾端的空白行與註解行，最後一個 step 的終點是序列自己的最後一行，行尾註解只認 step 自己的 `run:` 值之後。
+
 ## [2.25.0] - 2026-10-08
 
 > 版本改記：本 PR 原本記 2.24.0（當時 2.23.0 被 #47 佔用）；#88 先合併進 main 並用掉 2.24.0（`codex-call --image`），所以這一段改記 2.25.0，plugin.json／marketplace.json／description 前綴同步，下方的 `[2.24.0] - 2026-10-07` 是 main 上的原文。
