@@ -69,6 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **`contextBlock` 超過 8,000 字元時不送**：命令維持 `--prompt-file <artifact>`，結果多一則 INFO `codex: context not sent`（不影響 verdict，不算進 `stats.integrity`）。包裝 agent 要把整條命令連同 context 一次寫出來，寫太久會撞上 #37 的 no-progress 門檻。8,000 是估計值，沒有實測。`ensemble-academic-review` 的 `contextBlock` 放全文時會超過，那些 run 的 Codex 和以前一樣只看 `file`，並多這一則 INFO。
   - 沒有 `contextBlock` 時命令與 prompt 逐字不變；沒有 artifact 時 `contextBlock` 仍是 `codex-call` 的 PROMPT 引數（不受 8,000 字元限制，也沒有包 sentinel，這次沒有動）。Backend B（TeamCreate）的 Codex 仍然只收到 artifact，兩份 SKILL.md 寫明了。
   - `references/codex-call-contract.md` §2 補上 stdin 是 prompt 的來源之一（既有行為）與 engine 的用法。`bin/codex-call` 沒有改。
+- **契約 §6 寫明 `codex-call` 的 run id 在執行期間讀得到（#77）**。契約原本只說「id 不可猜」；但 worker 的 argv 是 `--_worker <id>`，`--poll`／`--abort`／`--force-reap` 也把 id 放在自己的 argv，別的 uid 用 `ps` 就看得到。issue 給的兩個做法裡採第二個：行為不變，改寫契約。
+  - §6 的跨 uid 列現在說：id 不可猜但不是秘密；擋住別的 uid 的是 base 的 owner 與 `0700`；與 HOME 注入的組合裡，「不可猜」不構成任何阻力，上界不變。§3 的 id 那一條指向它。
+  - 沒有改成不經 argv 傳 id：三個命令在 argv 收 id 是穩定介面，只改 worker 一處 id 照樣讀得到，而 `--force-reap` 靠 worker 的 argv 找程序。
+  - `bin/codex-call` 這一項只改註解。
+  - 測試：新增 `test/contract-run-id.bats`，3 個 case（`grep -c "^@test" test/contract-run-id.bats`）：worker 的 argv 帶 id 而契約沒揭露、或 argv 不再帶 id 而契約還這樣寫，都會紅。只比對文字，Linux 上也跑。
 
 ## [2.26.0] - 2026-11-02
 

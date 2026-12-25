@@ -837,6 +837,9 @@ func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured
 //                reason fcntl is used instead.)
 //   capability — --poll/--abort accept a 32-char CSPRNG run id, resolved under
 //                $HOME/.cache/codex-call/runs (0700). Never a path.
+//                Unguessable is not secret (#77): the id sits in the worker's argv, and in the
+//                argv of --poll/--abort/--force-reap, where any uid can read it with `ps`. What
+//                keeps other uids out is that the base is ours and 0700 (contract §6).
 //   atomicity  — the terminal state is claimed with an fcntl lock on <run>/claim (§2).
 // Contract: references/codex-call-contract.md (#35).
 
@@ -1679,6 +1682,8 @@ func doDetach(_ a: Args, prompt: String, jsonSchema: String? = nil) -> Never {
         let logFH = FileHandle(forWritingAtPath: dir + "/worker.log") ?? FileHandle.nullDevice
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        // The id in argv is readable by every uid for as long as the worker lives, and --force-reap
+        // finds the worker by it (#77, contract §6).
         p.arguments = [scriptRealPath(), "--_worker", id]   // R3-M2
         p.standardOutput = logFH
         p.standardError  = logFH
