@@ -94,3 +94,16 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [ "$(wc -l < "$BATS_TEST_TMPDIR/catalog")" -gt 10 ]
   diff "$BATS_TEST_TMPDIR/catalog" "$BATS_TEST_TMPDIR/table"
 }
+
+@test "ensemble-academic-review：全文由 file 給，不放進 contextBlock；.docx 與 .pdf 先轉成文字檔（#117）" {
+  # 超過 8,000 字元的 contextBlock 整塊不送 Codex，連 focus 都收不到；全文放進去幾乎一定超過
+  local f="$SKILLS/ensemble-academic-review/SKILL.md" args phase1
+  args="$(grep -m1 '"contextBlock":' "$f")"
+  [ -n "$args" ]
+  [[ "$args" != *"<全文"* && "$args" == *"不放全文"* ]]
+  grep -q '"contextFile":' "$f"
+  phase1="$(awk '/^### Phase 1/ {f=1; next} f && /^### / {exit} f' "$f")"
+  [[ "$phase1" == *"不放全文"* ]]
+  # 這兩種格式沒有席次讀得到的文字，全文拿掉之後要另有來源
+  [[ "$phase1" == *".docx"*".pdf"*"文字檔"*"\`file\`"* ]]
+}
