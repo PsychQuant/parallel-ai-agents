@@ -1,5 +1,5 @@
 # R39 PYTHON* 規則的對照：值是字面（`PYTHONPATH: src`、`PYTHONUNBUFFERED: "1"`）不可能帶 PR 文字，照常放行。
-# LINT-ARGS: --strict
+# #90 起只在**預設模式**成立：`--strict` 的 `env:` 鍵與 `$GITHUB_ENV` 用同一份拒絕集合、不看值，那一版改成 `restrict-i90-env-literal-costs`。
 # EXPECT: pass
 name: t
 on: pull_request
