@@ -112,7 +112,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 --replicas N     — 每個 lens 複製 N 份獨立實例（預設 1）
 --max-agents N   — agent 上限（預設 16，硬上限 30）
 --codex          — 加 Codex（gpt-5.x）跨模型盲驗（預設關）
---focus '...'    — 全域審閱重點（注入每個 lens 的 context）
+--focus '...'    — 全域審閱重點（注入每個 lens 的 context；devil's-advocate 收不到 context，#116）
 ```
 
 **至少要有一個 lens**（`--include` 或 `--lens`，或 `--base` 帶內建 lens），否則 harness 會回 HIGH integrity finding。

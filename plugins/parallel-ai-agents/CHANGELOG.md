@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量。stdout、exit code 與輸出檔不變。把 stderr 整段拿來比對的呼叫端需要調整。
+- **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身只在沒有 `file`／`diffFile` 時收到），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock`，所以 `daFocus` 不能引用只寫在 `contextBlock` 的內容，也不能要它去讀逐字稿。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次；`ensemble-compose` 的 `--focus` 說明補上同一件事。行為不變（沒有新增 `daContext`，devil's-advocate 的 prompt 不變），新增一則測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
 
 ## [2.26.0] - 2026-11-02
 

@@ -496,6 +496,25 @@ test('#103 每個席次的鍵只看自己的輸入：改 daFocus 不動 reviewer
   assert.notEqual(key(loud), key(quiet), 'reviewer 結果不同，DA 的接回鍵卻一樣')
 })
 
+test('#116 contextBlock 只給 reviewer 與 codex 席次，devil\'s-advocate 收不到；參數說明寫明這件事', async () => {
+  const marker = 'CTX-116-獨特字串'
+  const r = await promptsFor({ ...BASE, codexEnabled: true, codexCallPath: '/bin/codex-call', contextBlock: marker })
+  for (const [label, p] of r.seen) {
+    if (label.startsWith('review:') || label === 'codex') assert.ok(p.includes(marker), `${label} 沒有收到 contextBlock`)
+  }
+  assert.ok(!r.seen.get('devils-advocate').includes(marker), "devil's-advocate 收到了 contextBlock：參數說明與行為不符，兩邊要一起改")
+  const header = harnessSrc.slice(0, harnessSrc.indexOf('const meta')) // 檔頭的參數說明
+  assert.match(header, /devil's-advocate does NOT receive it/, '參數說明沒有寫 devil\'s-advocate 收不到 contextBlock')
+  assert.match(header, /daFocus must stand on its own/, '參數說明沒有寫 daFocus 必須自己站得住')
+  // DA 能開的路徑只有 file／diffFile，逐字稿路徑不給（minutes profile 為例）
+  const srt = '/tmp/SRT-116.srt'
+  const m = await promptsFor({ profile: 'minutes', file: '/tmp/m-116.md', srtFile: srt, codexEnabled: false })
+  assert.ok(m.seen.get('review:fidelity').includes(srt), 'fidelity 沒有收到逐字稿路徑')
+  assert.ok(m.seen.get('devils-advocate').includes('/tmp/m-116.md'), "devil's-advocate 沒有收到 file 路徑")
+  assert.ok(!m.seen.get('devils-advocate').includes(srt), "devil's-advocate 收到了逐字稿路徑：參數說明要跟著改")
+  assert.match(header, /not srtFile, not contextBlock/, '參數說明沒有寫 devil\'s-advocate 拿不到 srtFile')
+})
+
 test('#103 不合法的 checkpointDir／checkpointRun 在派發前 throw', async () => {
   for (const bad of ['relative/dir', '/a\nb', '/a\u0000b', '/a\u0001b', '/a`b', 42, ['/x']]) {
     let calls = 0
