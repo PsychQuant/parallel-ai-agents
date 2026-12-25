@@ -1,0 +1,24 @@
+# #79（**已知限制、刻意保留**，lint 規則層已知不涵蓋第 4 條）：命令名不是字面、而且決定開不開 trace 的那個詞整個來自展開。bash 5.2 實跑兩步都開了 xtrace、
+# PR 文字印到 stderr，預設模式放行。它與 `"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 形狀相同（`good-i79-opaque-option-look-alikes`），一律擋會誤擋這些日常寫法；
+# `--strict` 擋下（正面文法不收非字面的命令名），CI 對真 workflow 用的是 `--strict`。神諭列在 KNOWN_DISAGREE；哪天擋下了這兩列會變一致、神諭 rc=1 逼人拿掉。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: whole option from an expansion
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} ${Y:--x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: option name from an expansion
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so ${Y:-xtrace}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

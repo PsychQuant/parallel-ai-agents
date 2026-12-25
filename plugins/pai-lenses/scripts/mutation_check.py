@@ -1421,7 +1421,7 @@ MUTATIONS += [
      're.fullmatch(r"[0-9]+", prev["lit"])', "lint"),
     ('`_lex` 在 `$(case …)` 裡不追蹤 case（R37 → bypass-r37t8-strict-pipefail-in-cmdsub-case；R42 起 `--strict` 不經 `_lex`，'
      '改由 good-r42-default-subshell-cmdsub-case）',
-     '            if stop == ")" and w["lit"] in ("case", "esac"):',
+     '            if stop == ")" and w["code"] in ("case", "esac"):',
      '            if False:', "lint"),
     ('`_redir_hit` 不認 `>&-`／`<&-` 是關閉 fd（R37 → good-r37t8-close-stdin）',
      '        if tl == "-":\n            return None',
@@ -1535,7 +1535,7 @@ MUTATIONS += [
      '            hs = None if e < 0 else _interior_subs(S, p + 3, e)       # 算術展開裡的命令替換（缺陷 c）',
      '            hs = []', "lint"),
     ('`_word`：舊式算術 `$[…]` 裡的命令替換不剖析（R37 缺陷 c → bypass-r37t8-legacy-arith-cmdsub-stderr）',
-     '                hs = _interior_subs(S, p + 2, e - 1) if not d else None   # 舊式算術裡的命令替換（缺陷 c 的相鄰形狀）',
+     '                hs = None if C[p:e].strip(" \\n\'\\"") else _interior_subs(S, p + 2, e - 1)   # 舊式算術裡的命令替換（缺陷 c 的相鄰形狀）',
      '                hs = []', "lint"),
     ('`_interior_subs` 不看雙引號段（R37 缺陷 c → bypass-r37t8-cond-dq-apostrophe-cmdsub-stderr）',
      '            hs = _hidden_subs(S, k + 1, e - 1, dq=True)\n            if hs is None:\n                return None\n            out.extend(hs)\n            k = e\n',
@@ -1629,13 +1629,13 @@ MUTATIONS += [
      '        if name == "eval" and args[:1] and args[0]["lit"] == "--":',
      '        if False:', "lint"),
     ("lint: 非字面命令名的 `-x` 不 fail-closed（R39，R38 第 4 列 → bypass-r39-xtrace-prefix-nonliteral-name）",
-     '        if (any(set(l[1:]) & set("xv") for l in bundles)',
-     '        if (False', "lint"),     # R40 重新對位（單字母與合寫形式併成 bundles）
+     '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)',
+     '        if (any("\\0" in t for t in bundles)', "lint"),     # R40、#79 重新對位（單字母與合寫形式併成 bundles）
     ("lint: 非字面命令名的 `-o xtrace` 不 fail-closed（R39 → bypass-r39-xtrace-prefix-nonliteral-name-o-xtrace）",
-     '                or (any(l.endswith("o") for l in bundles) and any(l in _TRACE_OPTS for l in lits))):',
-     '                or False):', "lint"),     # R40 重新對位（`-o` 併進合寫形式的判斷）
+     '                or (any("o" in t for t in bundles) and any(t in _TRACE_OPTS for t in texts))):',
+     '                or False):', "lint"),     # R40、#79 重新對位（`-o` 併進合寫形式的判斷）
     ("lint: 非字面命令名的選項字母不限 `set` 的（R39 → good-r39-nonliteral-name-option-not-set-letters）",
-     're.fullmatch(r"-[%s]*o?" % _SET_LETTERS, l)', 're.fullmatch(r"-[A-Za-z]*o?", l)', "lint"),     # R40 重新對位（合寫 -…o）
+     're.match(r"-(?:[%so]*|[opqsu]*)(?:\\0|\\Z)" % _SET_LETTERS, t)', 're.match(r"-[A-Za-z]*(?:\\0|\\Z)", t)', "lint"),     # R40、#79 重新對位（合寫 -…o）
     ("lint: `$\"…\"` 的 `$` 當字面（R39，R38 第 4 列 → bypass-r39-xtrace-prefix-dollar-dq、bypass-r39-fd-dollar-dq-target）",
      '        if c == "$" and C[p + 1:p + 2] == \'"\':',
      '        if False:', "lint"),
@@ -1699,7 +1699,7 @@ MUTATIONS += [
     ("lint: 前綴詞一律用挖空後的 code 判（R40 → bypass-r40-lead-builtin-escaped、bypass-r40-pf-quoted-builtin-off）",
      '            lead = w["lit"] if w["lit"] in _LEAD_BUILTINS else w["code"]', '            lead = w["code"]', "lint"),
     ("lint: opaque_cmd 不認合寫的 -…o（R40 → bypass-r40-opaque-set-bundled-o）",
-     're.fullmatch(r"-[%s]*o?" % _SET_LETTERS, l)]', 're.fullmatch(r"-[%s]+" % _SET_LETTERS, l)]', "lint"),
+     're.match(r"-(?:[%so]*|[opqsu]*)', 're.match(r"-(?:[%s]*|[opqsu]*)', "lint"),
     ("lint: bash 5.3 的 ${ cmd; } 照參數展開讀（R40 → parse-r40-bash53-funsub-space）",
      '    if i + 2 >= len(line) or line[i + 2] in " \\t|":', '    if False:', "lint"),
     ("lint: bash 5.3 的 ${| cmd; } 照參數展開讀（R40 → parse-r40-bash53-valsub-pipe）",
@@ -2565,6 +2565,34 @@ MUTATIONS += [
     ('FLAT：靠管線過濾的 step 放行非字面的 runner 運算式（#81 → bypass-r40-ghexpr-unquoted 的訊息）',
      '    if any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):',
      '    if declared and any(not gh_literal(inner) for _a, _b, inner in runner_exprs(text)):', 'lint'),
+]
+
+# ── #84：預設模式的規則層把跨行命令替換的收尾 `"` 當成下一個字串的開頭 ──────────────────────────
+MUTATIONS += [
+    ('_word：被切成 code 的雙引號字串不讀到自己的收尾（#84 → bypass-r42-default-dq-second-string-cmdsub、bypass-i84-dq-multiline-then-quoted-set）',
+     '                while p < n and C[p] != \'"\':\n',
+     '                continue\n                while p < n and C[p] != \'"\':\n', "lint"),
+    ('_word：`_lex` 停得太早、字串內容裡露出 code 也不管（#84 → bypass-i84-dq-cmdsub-lex-lost 第一步）',
+     '                        if C[p] not in " \\n":', '                        if False:', "lint"),
+    ('_word：`_lex` 一路吃到檔尾、沒看到收尾的雙引號也不管（#84 → bypass-i84-dq-cmdsub-lex-lost 第二步）',
+     '                if p >= n:   ', '                if False:   ', "lint"),
+    ('_lex：加了引號的 `"case"` 也當成保留字（#84 → good-r42-default-dq-second-string-cmdsub 第二步）',
+     '            if stop == ")" and w["code"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾\n                cased += 1 if w["code"] == "case"',
+     '            if stop == ")" and w["lit"] in ("case", "esac"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾\n                cased += 1 if w["lit"] == "case"', "lint"),
+    ('_word：`$[…]` 裡掃描器留下的收尾引號不跳過（#84 → good-r42-default-dq-second-string-cmdsub 第三步）',
+     '            p = e if S.startswith("$[", p) else _clamp(C, p, e)', '            p = _clamp(C, p, e)', "lint"),
+    ('_word：`$[…]` 算出來的結尾越過活的 code 也照樣跳過（#84 → bypass-i84-dq-cmdsub-lex-lost 第三步）',
+     """                hs = None if C[p:e].strip(" \\n'\\"") else _interior_subs""", '                hs = _interior_subs', "lint"),
+]
+
+# ── #79：命令名不是字面時，`opaque_cmd` 認 `shopt` 的 `-so xtrace` 與裡面有展開的選項詞 ──────────────────────
+MUTATIONS += [
+    ("lint: opaque_cmd 不認 shopt 的選項字母（#79 → bypass-i79-opaque-shopt-so）",
+     're.match(r"-(?:[%so]*|[opqsu]*)(?:', 're.match(r"-(?:[%so]*)(?:', "lint"),
+    ("lint: opaque_cmd 不看選項詞裡的展開（#79 → bypass-i79-opaque-nonliteral-option）",
+     '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)', '        if (any(set(t) & set("xv") for t in bundles)', "lint"),
+    ("lint: opaque_cmd 把展開之前的任何字都當成選項詞（#79 → good-i79-opaque-option-look-alikes 的 `-j$(nproc)`、`--out=`）",
+     '(?:\\0|\\Z)" % _SET_LETTERS, t)]', '" % _SET_LETTERS, t)]', "lint"),
 ]
 
 EXPECTED_SURVIVE = {

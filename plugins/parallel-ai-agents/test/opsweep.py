@@ -127,7 +127,7 @@ EXPECTED_SURVIVE = {   # id → 理由（依構造等價）。每一條都要能
     "drop-operand|_lex|elif p < n and (C[p] not in _WORD_END or (C[p] == \" \" and S[p] not in \" \\t\\n\\0\")):|5": "同上一條：只剩 `S[p]` 的條件時，非空白的 `_WORD_END` 字元一樣讓 `_word` 讀到空詞",
     "drop-operand|_lex|elif p < n and (C[p] not in _WORD_END or (C[p] == \" \" and S[p] not in \" \\t\\n\\0\")):|6": "前面的空白略過迴圈已吃掉原文也是空白的位置，C[p] 仍是空白時 S[p] 必然不是空白（是挖空佔位）",
     "drop-operand|_lex|if (prev is not None and prev[\"k\"] == \"W\" and prev[\"e\"] == p - len(op) and prev[\"lit\"] is not None|4": "`prev[\"code\"]` 恆為字串，`prev[\"lit\"]` 為 None 時下一個條件 `lit == code` 必然為假",
-    "drop-operand|_lex|if stop == \")\" and w[\"lit\"] in (\"case\", \"esac\"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾|1": "`cased` 只在同一次 `_lex` 呼叫的提早返回檢查裡被讀，而那個檢查本身就要求 `stop == \")\"`",
+    "drop-operand|_lex|if stop == \")\" and w[\"code\"] in (\"case\", \"esac\"):  # `$(case … a) …;; esac)` 的模式 `)` 不是收尾|1": "`cased` 只在同一次 `_lex` 呼叫的提早返回檢查裡被讀，而那個檢查本身就要求 `stop == \")\"`",
     "drop-operand|_redir_hit|if op == \"<&\" or tl is None or t.get(\"psub\"):|3": "`psub` 只由 `_opaque` 寫入，而 `_opaque` 恆定 `lit = None`；psub 為真蘊含 `tl is None`",
     "drop-operand|_word|while k < n and S[k] != \"'\":|1": "shell_scan 用逐字相同的逃脫規則確認過 `$'…'` 在同一行收尾（否則已 PARSE），這個迴圈必然在 k < n 內找到收尾",
     "drop-operand|env_word|if text.startswith((key + \"=\", key + \"+=\")) or (bare and text == key):|3": "`bare = False` 的唯一呼叫端只在 `_ASSIGN_RE` 命中（text 必含 `=`）時呼叫，text 不可能等於不含 `=` 的 key",

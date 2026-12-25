@@ -1,0 +1,39 @@
+# #84：`_word` 讀到跨行命令替換的收尾要靠 `_lex`，而 `_lex` 對 case 的追蹤是近似的，可能停錯地方——停錯了就不放行，不靜默跳過後面的 code。
+# 第一步停得太早：`echo esac` 的 `esac` 是參數，`_lex` 當成 case 收尾，`b)` 於是被當成命令替換的收尾，`>&2` 落在「字串內容」裡。
+# 第二步停得太晚：反引號裡 `<(echo case)` 的 `case` 是參數，`_lex` 當成 case 開頭，一路吃到檔尾，後面的字串全部不見
+# （外流的那一行放在最後、不接管線：接了管線時，`"` 之後露出的 code 也會被第一步那個條件抓到）。
+# 第三步是同一條原則在舊式算術 `$[…]` 上：`${X:-"["}` 的 `[` 讓收尾的 `]` 算到後面去，中間的 `>&2` 會被一起跳過。
+# bash 5.2 實跑：三步都把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: 命令替換對不到收尾
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: esac as an argument
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          case b in a) echo esac;; b) echo $PR_TITLE >&2;; esac
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: case as an argument in a process substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo hi 2>&1 | python3 scripts/neutralise.py
+          echo "`
+          cat <(echo case)
+          `" "$(echo "::error::$PR_TITLE" >&2)"
+      - name: legacy arithmetic end computed past live code
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          X=1
+          echo $[ ${X:-"["} + 1 ] "$PR_TITLE" >&2 ] | python3 scripts/neutralise.py

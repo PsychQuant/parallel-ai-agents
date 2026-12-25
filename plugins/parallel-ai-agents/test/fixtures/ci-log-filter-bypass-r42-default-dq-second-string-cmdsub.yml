@@ -1,0 +1,43 @@
+# #84（R42 只修了同一個字串，見 `bypass-r42-default-dq-second-cmdsub`）：跨行的命令替換之後，**另一個**雙引號字串裡的命令替換沒人剖析。
+# 掃描器把跨行那一段留成 code；規則層的 `_word` 前一版只跳過開頭的 `"`，收尾的 `"` 被當成下一個字串的開頭，引號奇偶錯一位，
+# 第二個字串因此變成一格一格的空白。bash 5.2 實跑（#84 記的是 5.3，相同）：第二個命令替換把 PR 文字印到 stderr，不經過管線。對照組（前面沒有跨行的那個字串）本來就擋。
+# 第一步逐字取自 #84；其餘三步是同一個根因的相鄰形狀：字串在收尾之前還有空白、跨行的是反引號、雙引號裡的算術式舊寫法 `$[…]`（掃描器只留收尾引號）。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `>&2` 複製 fd
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: second string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          )" "$(echo "::error::$PR_TITLE" >&2)" 2>&1 | python3 scripts/neutralise.py
+      - name: blank before the closing quote
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          ) b" "$(echo "::error::$PR_TITLE" >&2)" 2>&1 | python3 scripts/neutralise.py
+      - name: backticks
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "`
+          true
+          `" "$(echo "::error::$PR_TITLE" >&2)" 2>&1 | python3 scripts/neutralise.py
+      - name: quoted operand in legacy arithmetic
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo $[ "1" + 1 ] "$(echo "::error::$PR_TITLE" >&2)" 2>&1 | python3 scripts/neutralise.py
