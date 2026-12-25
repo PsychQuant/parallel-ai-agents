@@ -11,19 +11,23 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  unset SETUP_DONE BASE                      # #152：外部環境帶進來的同名變數不算數
   BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
     || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
   T="$BATS_TEST_TMPDIR"
   export HOME_ORIG="$HOME"
-  export HOME="$T/home"; mkdir -p "$HOME"     # 空的 HOME：沒有 ~/.codex/auth.json，也隔離 run base
+  export HOME="$T/home"; mkdir -p "$HOME"     # 只隔離 run base；憑證不隨 $HOME（見檔頭）
   BASE="$HOME/.cache/codex-call/runs"
+  SETUP_DONE=1
   unset CODEX_API_KEY OPENAI_API_KEY
   FAKE_KEY="fake-key-for-tests-0123456789abcdef"
   OTHER_KEY="other-fake-key-zyxwvutsrqponmlk"
 }
 
 teardown() {
+  # #152：bats 在 setup 裡 skip 之後照樣跑 teardown；那時 BASE 與 HOME_ORIG 沒設（或是外部環境的值）
+  [ -n "${SETUP_DONE:-}" ] || return 0
   if [ -d "$BASE" ]; then
     for d in "$BASE"/*/; do
       [ -d "$d" ] || continue
@@ -129,11 +133,22 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ "$output" = "accept,authorization,content-type" ]
 }
 
-@test "--auth api-key: works with no ~/.codex/auth.json and creates nothing under ~/.codex" {
-  [ ! -e "$HOME/.codex" ]
+@test "--auth api-key: credentials come from the environment and auth.json is never read; the chatgpt route reads it" {
+  # 鉤子跑的是真實呼叫用來選憑證的那個函式，只把「讀 auth.json」換成記錄被叫到（真的 auth.json 也不會被讀）。
+  # 暫存 HOME 底下有沒有 .codex 證明不了這件事：AUTH_FILE 不隨 $HOME。
+  run --separate-stderr request "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(d["reads_auth_json"])' <<<"$output"
+  [ "$output" = "True" ]
   run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
   [ "$status" -eq 0 ]
-  [ ! -e "$HOME/.codex" ]
+  run pyjson 'print(d["reads_auth_json"])' <<<"$output"
+  [ "$output" = "False" ]
+  # 真實呼叫沒有第二個拿憑證的地方，否則上面證明的就不是它
+  run awk '/^func streamCodex\(/,/^}/' "$BIN"
+  [[ "$output" == *"try credentials(auth: authMode, signIn: chatGPTSignIn)"* ]]
+  [[ "$output" != *"loadAuthRaw"* ]]
+  [[ "$output" != *"refreshIfNeeded"* ]]
 }
 
 @test "--auth api-key: the Authorization value carries the key's length, never the key" {
@@ -169,8 +184,8 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
 # ── 沒有 key：送出前就失敗 ─────────────────────────────────────────────────────
 
 @test "--auth api-key with no key: fails before anything is sent, naming both variables" {
-  # 沒有鉤子：這一則靠「送出前被拒」保證不發請求。HOME 是空的，錯走 ChatGPT 那條路也讀不到憑證。
-  run --separate-stderr "$BIN" --output "$T/out.md" --auth api-key "hi"
+  # 帶鉤子：HOME 不隔離憑證，所以萬一檢查退化成走 ChatGPT 那條路，也不能讀到真的 auth.json、送出真的請求。
+  run --separate-stderr request --auth api-key "hi"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"CODEX_API_KEY"* ]]
@@ -209,6 +224,37 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--auth must be chatgpt or api-key"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+}
+
+@test "--auth=<value>, or any unknown --flag=<value>, is refused without printing the value" {
+  run --separate-stderr request "--auth=$FAKE_KEY" "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"--auth takes its value as a separate argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run --separate-stderr request "--api-key=$FAKE_KEY" "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"unknown option: --api-key ("* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+}
+
+@test "an extra positional argument next to --auth is refused without being printed" {
+  # 把 api-key 當成後面要接 key 的旗標；三種順序都不能把 key 印出來
+  export CODEX_API_KEY="$OTHER_KEY"
+  run --separate-stderr request "hi" --auth api-key "$FAKE_KEY"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"unexpected positional argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run --separate-stderr request "hi" "$FAKE_KEY" --auth api-key
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"unexpected positional argument"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run --separate-stderr request --auth api-key -- "hi" "$FAKE_KEY"
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"unexpected positional argument"* ]]
   [[ "$stderr" != *"$FAKE_KEY"* ]]
 }
 
@@ -420,4 +466,38 @@ os.replace(p+".new",p)' "$meta"
   run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 429 '{"error":{"code":"a b\u001b[2Jc","type":"t"}}' --auth api-key
   [ "$status" -eq 0 ]
   [[ "$output" == "HTTP 429 (error.code=ab2Jc error.type=t): "* ]]
+}
+
+@test "http error, api-key: a key in error.code or error.type is removed from the summary too" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 400 "{\"error\":{\"code\":\"$FAKE_KEY\",\"type\":\"bad-$FAKE_KEY\",\"message\":\"m\"}}" --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 400 (error.code=api-key-removed error.type=bad-api-key-removed): "* ]]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  # 比 80 字長的 key：先截斷再比對的話，前 80 字會照印
+  local long="$FAKE_KEY$FAKE_KEY$FAKE_KEY$FAKE_KEY"
+  run env CODEX_API_KEY="$long" "$BIN" --_selftest-http-error 400 "{\"error\":{\"code\":\"$long\"}}" --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 400 (error.code=api-key-removed error.type=none): "* ]]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+}
+
+# ── 200 串流裡的錯誤事件 ───────────────────────────────────────────────────────
+
+@test "stream error, api-key: a key echoed inside an error event is removed from the message" {
+  sse "$T/e.sse" "{\"type\":\"error\",\"error\":{\"code\":\"x\",\"message\":\"bad key $FAKE_KEY\"}}"
+  sse "$T/f.sse" "{\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"bad key $FAKE_KEY\"}}}"
+  export CODEX_API_KEY="$FAKE_KEY"
+  for f in e f; do
+    run --separate-stderr stream "$T/$f.sse" --auth api-key "hi"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"bad key [api key removed]"* ]]
+    [[ "$stderr" != *"$FAKE_KEY"* ]]
+  done
+}
+
+@test "stream error, chatgpt route: the message is unchanged" {
+  sse "$T/e.sse" '{"type":"error","error":{"code":"server_is_overloaded","message":"overloaded, try later"}}'
+  run --separate-stderr stream "$T/e.sse" "hi"
+  [ "$status" -ne 0 ]
+  [ "$stderr" = "error: overloaded, try later" ]
 }

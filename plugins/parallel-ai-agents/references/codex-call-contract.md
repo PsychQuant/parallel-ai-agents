@@ -57,6 +57,7 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
   每次執行不同（實測同一份 body 連跑五次得到五種順序），所以位元組在 #87 之前就不是固定的。
 - **參數解析（v2.24.0+，#80）**：不認得的旗標（任何以 `-` 開頭、不在旗標表裡的字串）→ exit `1`
   `unknown option: <flag>`，在讀 prompt、讀 auth、建立任何 run 之前。以 `-` 開頭的 PROMPT 放在 `--` 之後。
+  旗標的值一律是下一個引數，不支援 `--x=<值>`；這樣寫時訊息只印 `=` 之前的部分（#112）。
   PROMPT 引數與 `--prompt-file` 同時給 → exit `1`（以前 `--prompt-file` 默默勝出）。修之前不認得的旗標
   會變成 PROMPT：搭配 stdin 時旗標字串**取代**整份 stdin prompt、rc=0，模型沒看到 caller 送的內容。
 - **`--auth chatgpt|api-key`（#112；不可重複，同步模式與 `--detach` 皆可）**：選擇這通呼叫由哪一組憑證付費。
@@ -72,6 +73,12 @@ codex-call --output FILE [--model M] [--effort E] [--service-tier T] [--max-time
     一條失敗就照實失敗，本工具不重試、不改走另一條。
   - 旗標的值不是 `chatgpt` 或 `api-key` → exit `1`，**訊息不重印那個值**（誤把 key 貼在這裡時不會被印出來）。
     旗標給了兩次 → exit `1`。與 `--poll`／`--abort`／`--force-reap` 並用 → exit `1`。
+    寫成 `--auth=<值>`，或帶了 `--auth` 又多出一個位置引數（把 key 接在 `--auth api-key` 後面）→ 同樣 exit `1`、
+    不重印。攔不住的一種：沒有另外給 PROMPT 時，那個多出來的引數就是 PROMPT，本工具認不出它是 key，會照樣送出，
+    `--detach` 也會把它寫進 `prompt.txt`。
+  - **錯誤訊息裡的 key 會先移除（`api-key` 這條路）**：非 200 的回應本體，以及 HTTP 200 串流裡的 `error`／
+    `response.failed` 事件，key 的原文換成 `[api key removed]`；`error.code`、`error.type` 兩欄裡的換成
+    `api-key-removed`（這兩欄只留英數與 `_.-`）。
   - **非 200 的訊息（只有 `api-key` 這條路不同）**：開頭是 `HTTP <status> (error.code=<code> error.type=<type>): `，
     後面接回應本體的前 500 字；`<code>`、`<type>` 取自回應的 `error.code`、`error.type`，只留英數與 `_.-`、最長 80 字，
     沒有就是 `none`。呼叫端靠這兩個欄位分辨速率限制、計費停用、tier 不被允許。HTTP 401 的開頭是
@@ -263,6 +270,8 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - `--_selftest-request`（#112）：同步模式專用。把**將要送出**的請求的 URL、method、header 與 `--auth` 的值以
   sorted-key JSON 印到 stdout、exit `0`；不讀 `auth.json`、不發 HTTP。`Authorization` 的值只印
   `Bearer [<n> characters]`；`key_source` 是 key 來自的變數名（`chatgpt` 這條路是 `none`，憑證以固定的替身字串代入）。
+  `reads_auth_json` 是一般呼叫走到這裡會不會讀 `auth.json`：鉤子跑的是一般呼叫選憑證的同一個函式（`credentials()`），
+  只把讀檔那一步換成替身並記下它有沒有被叫到。
   `--auth api-key` 時 key 的讀取與一般呼叫相同，沒有 key 一樣 exit `1`。與背景模式旗標並用 → exit `1`。
 - `--_selftest-http-error STATUS BODY`（#112）：印出該 status 與本體在所選路徑（`--auth`）上會產生的非 200 訊息、
   exit `0`；不發 HTTP、不需要 `--output`。
