@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 echo "── shellcheck (bash scripts) ──"
 # 這份清單與 .github/workflows/test.yml 的 shellcheck step 是兩份寫死的規格（#30 追蹤自動列舉）；
 # #33 verify R11 抓到兩邊互相都不是對方的超集 —— 改其中一邊時請一併改另一邊。
-shellcheck bin/pai-build-diff bin/pai-codex-bundle bin/pai-parse-verdict bin/pai-iter-commit bin/pai-list-profiles references/regen-builtin-lenses.sh test/run.sh test/assert-tap-complete.sh test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh test/lint-ci-log-filter.sh
+shellcheck bin/pai-build-diff bin/pai-codex-bundle bin/pai-parse-verdict bin/pai-iter-commit bin/pai-list-profiles references/regen-builtin-lenses.sh test/run.sh test/assert-tap-complete.sh test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh test/lint-ci-log-filter.sh test/lint-actions-pin.sh
 
 echo "── py_compile (python scripts) ──"
 python3 -m py_compile bin/pai-parse-lens-csv bin/pai-collect-lens-layers bin/pai-artifact-fingerprint bin/pai-codex-bundle-dir
@@ -31,6 +31,13 @@ bash test/lint-ci-log-filter.sh --selftest
 printf '1 x\n' | LINT_SELFTEST_FAILFAST=1 bash test/lint-ci-log-filter.sh --selftest
 # R16 logic L-2：非 monorepo 佈局沒有 .github/ —— 明說略過，不是 traceback。
 if [ -f ../../.github/workflows/test.yml ]; then bash test/lint-ci-log-filter.sh --strict; else echo "（非 monorepo 佈局，略過 workflow 檢查）"; fi
+
+echo "── lint-actions-pin (every action pinned to a commit SHA, every checkout drops its token — #75) ──"
+# 用 PyYAML 讀節點樹（理由見該檔檔頭）。缺 PyYAML 時 lint 自己是 rc=2；這裡與 oracle 同一個做法：本機明說略過。
+if python3 -c 'import yaml' 2>/dev/null; then
+  bash test/lint-actions-pin.sh --selftest
+  if [ -d ../../.github/workflows ]; then bash test/lint-actions-pin.sh; else echo "（非 monorepo 佈局，略過 workflow 檢查）"; fi
+else echo "（缺 PyYAML：python3 -m pip install pyyaml；本機略過 lint-actions-pin）"; fi
 
 echo "── oracle：lint 判定 vs bash 真的有沒有把 neutralise.py 接在管線後（#33 verify R28 DA／R29）──"
 # selftest 只證「lint 判定 = 作者宣告」，神諭把 runner 拉進來對帳。PyYAML 缺席本機明說略過（CI 會 pip 裝再跑）。

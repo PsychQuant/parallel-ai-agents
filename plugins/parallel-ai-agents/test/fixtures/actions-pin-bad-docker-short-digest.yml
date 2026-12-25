@@ -1,0 +1,9 @@
+# digest 不是 64 碼。
+# EXPECT: red RULE[docker]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker://alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde

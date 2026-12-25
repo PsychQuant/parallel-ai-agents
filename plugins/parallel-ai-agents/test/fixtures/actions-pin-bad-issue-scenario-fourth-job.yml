@@ -1,0 +1,28 @@
+# #75 的原始情境：前三個 job 都對，第四個 job 寫 `actions/checkout@v4` 又沒設 persist-credentials。
+# 兩條規則各報一次（少報任何一條都算 selftest 失敗）。
+# EXPECT: red RULE[pin] RULE[persist]
+name: t
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+  c:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+  fourth:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4

@@ -1,0 +1,9 @@
+# docker:// 以 digest 釘住就接受；不要求版本註解（image tag 沒有統一的版號形狀）。
+# EXPECT: pass uses=1 checkout=0
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker://ghcr.io/octo-org/tool@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

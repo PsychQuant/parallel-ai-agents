@@ -1,0 +1,10 @@
+# `uses` 的值是 mapping。
+# EXPECT: red RULE[shape]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses:
+          action: actions/setup-node@0123456789abcdef0123456789abcdef01234567

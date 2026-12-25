@@ -20,8 +20,13 @@ jobs:
         working-directory: plugins/parallel-ai-agents
     steps:
       # checkout 釘在完整 commit SHA（tag 可被重新指向，會安靜換掉 checkout 的程式碼），並關掉
-      # persist-credentials（預設 true 會把 GITHUB_TOKEN 寫進 .git/config，之後跑 PR 程式碼的 step 都讀得到）。
-      # 三個 job checkout 之後都沒有要用 token 的 git 操作（沒有 fetch / push）。換版時連同 `# vX.Y.Z` 一起改（#58）。
+      # persist-credentials（預設 true 會把 GITHUB_TOKEN 寫進 .git/config，之後跑 PR 程式碼的 step 都讀得到）（#58）。
+      # 這兩件事不靠這段註解維持：test/lint-actions-pin.sh 對**每一份** workflow 的**每一個** `uses:` 機械檢查（#75）——
+      # 遠端 action 必須是 `@<40 字元 commit SHA> # vX.Y.Z`，`actions/checkout` 的 `with:` 必須有 `persist-credentials: false`。
+      # 新增 job 時不必記得這段話，寫錯了下面的 workflow lints step 會紅。
+      # 目前每個 job 在 checkout 之後都沒有要用 token 的 git 操作（沒有 fetch / push）；哪天真的有 job 需要 token，
+      # 要改的是那條 lint 的規則（連同理由），不是悄悄拿掉這一行。
+      # 換版由 .github/dependabot.yml 開 pull request（github-actions 生態，每週），SHA 與 `# vX.Y.Z` 會一起改；手動換版時也要兩個一起改。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -58,7 +63,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          { shellcheck bin/pai-build-diff bin/pai-codex-bundle bin/pai-parse-verdict bin/pai-iter-commit bin/pai-list-profiles references/regen-builtin-lenses.sh test/run.sh test/assert-tap-complete.sh test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh test/lint-ci-log-filter.sh; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
+          { shellcheck bin/pai-build-diff bin/pai-codex-bundle bin/pai-parse-verdict bin/pai-iter-commit bin/pai-list-profiles references/regen-builtin-lenses.sh test/run.sh test/assert-tap-complete.sh test/lint-bats.sh test/lint-changelog-counts.sh test/lint-contract-enumerations.sh test/lint-ci-log-filter.sh test/lint-actions-pin.sh; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
       # Round 6 RC11 (#37): a bare `!` assertion is a no-op under bats' errexit — it recurred four
       # times as a prose rule, so it is a machine rule now, and the guard proves it can fail first.
@@ -68,12 +73,23 @@ jobs:
           set -o pipefail
           { bash test/assert-tap-complete.sh --selftest && bash test/lint-bats.sh --selftest && bash test/lint-bats.sh; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
-      # #33 verify R15: the step-level "which steps echo PR text" list is a lint, not prose (see top of job).
-      - name: lint-ci-log-filter — selftest, then this workflow
+      # 兩條「lint 這份 workflow 自己」的檢查，各自 selftest 在前、再看真的 workflow：
+      # · lint-ci-log-filter（#33 verify R15）: the step-level "which steps echo PR text" list is a lint, not prose (see top of job).
+      # · lint-actions-pin（#75）：「每個 action 釘 SHA、每個 checkout 關 persist-credentials」先前只有 job 開頭那段註解守著——
+      #   上一條只看 `run:` step，第四個 job 寫 `actions/checkout@v4` 時 CI 是綠的。它用 PyYAML 讀節點樹（理由見它的檔頭），
+      #   缺 PyYAML 時是 rc=2 不是通過；pip 那一行與下面 oracle step 是同一個做法。
+      # 一條命令一行、不用 `&&` 串 selftest 與本體（與 oracle step 同形）：群組裡 `A && B` 的 A 失敗不觸發 errexit。
+      - name: workflow lints (ci-log-filter, actions-pin) — selftests, then the real workflows
         shell: bash
         run: |
           set -o pipefail
-          { bash test/lint-ci-log-filter.sh --selftest && bash test/lint-ci-log-filter.sh --strict; } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
+          {
+            bash test/lint-ci-log-filter.sh --selftest
+            bash test/lint-ci-log-filter.sh --strict
+            python3 -c 'import yaml' || python3 -m pip install --quiet pyyaml
+            bash test/lint-actions-pin.sh --selftest
+            bash test/lint-actions-pin.sh
+          } 2>&1 | python3 ../pai-lenses/scripts/neutralise.py
 
       # #33 verify R28 DA / R29：selftest 只證「lint 判定 = 作者宣告」。神諭把 runner（bash + stub python3）拉進來，
       # 對每個 fixture 的每個 run step 問「管線到底有沒有建立」——lint 與 runner 對同一個 step 說不同的話就紅。

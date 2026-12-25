@@ -1,0 +1,9 @@
+# 40 個字元但不是 hex（40 個字元的 branch 名）。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@gggggggggggggggggggggggggggggggggggggggg # v4.1.0
