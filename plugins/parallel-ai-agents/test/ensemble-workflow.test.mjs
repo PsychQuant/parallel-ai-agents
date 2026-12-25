@@ -685,6 +685,24 @@ test('#122 不合法的 codexServiceTier 在派發前 throw（codex 關閉時也
   }
 })
 
+// #117：會寫進 prompt 或命令的文字參數。給成物件或陣列時，席次原本收到 "[object Object]"，verdict 照樣可以是 PASS。
+const TEXT_ARGS = ['file', 'diffFile', 'srtFile', 'contextFile', 'contextBlock', 'daFocus', 'codexInstructions', 'codexCallPath', 'codexBundlePath']
+const refusedBeforeDispatch = async (args, pattern) => {
+  let calls = 0
+  await assert.rejects(runEnsemble(args, async () => { calls++; return { findings: [] } }), pattern, `沒有 throw：${JSON.stringify(args)}`)
+  assert.equal(calls, 0, `throw 之前已經派發了 agent：${JSON.stringify(args)}`)
+}
+test('#117 文字參數與 priors 給成物件或陣列時在派發前 throw，訊息點名參數；false 與沒給照舊', async () => {
+  const base = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' }
+  for (const k of TEXT_ARGS) {
+    for (const bad of [{ focus: 'x' }, ['x', 'y'], []]) await refusedBeforeDispatch({ ...base, [k]: bad }, new RegExp(`^Error: invalid ${k} `))
+    for (const ok of [null, '', false]) await runEnsemble({ ...base, [k]: ok }, allPass)
+  }
+  for (const bad of [{ a: 1 }, ['x']]) await refusedBeforeDispatch({ ...base, priors: { security: 'ok', da: bad } }, /^Error: invalid priors\.da /)
+  for (const bad of [['x'], '前輪結果']) await refusedBeforeDispatch({ ...base, priors: bad }, /^Error: invalid priors /)
+  for (const ok of [null, {}, { security: '前輪', da: null }]) await runEnsemble({ ...base, priors: ok }, allPass)
+})
+
 // ── #103 checkpoint：席次邊做邊寫部分結果，中斷後接回時從檔案接著做 ──────────────
 // workflow script 不能讀寫檔案，所以檔案全由 agent 照 prompt 裡組好的命令寫；這裡把那些
 // 命令從 prompt 抽出來真的執行（HOME 指到暫存目錄），而不是只比對字串。

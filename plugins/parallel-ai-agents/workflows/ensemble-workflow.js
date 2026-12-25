@@ -48,9 +48,9 @@
  *                                                     that hashes the inputs). Both contextBlock and contextFile may be
  *                                                     given: both are delivered (block first); keep the artifact-fingerprint
  *                                                     line in contextBlock, since args hold only this path, not the bytes.
- *                                                     Not validated beyond "is it set" (like diffFile); a missing or
- *                                                     unreadable file ends the codex leg with its INFO finding, before
- *                                                     codex-call starts. Checkpoint: the path is in dirKey and the file's
+ *                                                     The engine cannot check that the file exists (like diffFile); a
+ *                                                     missing or unreadable file ends the codex leg with its INFO finding,
+ *                                                     before codex-call starts. Checkpoint: the path is in dirKey and the file's
  *                                                     bytes in the artifact hash of every seat.
  *   replicas     : integer                           — independent instances per base lens (default 1)
  *   codexEnabled : boolean                           — run the cross-model Codex lens (code/academic)
@@ -121,6 +121,10 @@
  *                                                     A non-string THROWS before any dispatch.
  *   checkpoint   : boolean                           — false turns checkpointing off; a non-boolean THROWS before any dispatch
  *
+ * The text args (file, diffFile, srtFile, contextFile, contextBlock, daFocus, codexInstructions, codexCallPath,
+ * codexBundlePath and each value of priors) go into the prompts and commands as they are. One given as an object
+ * or an array, or a priors that is not an object, THROWS before any dispatch (#117).
+ *
  * Returns: { findings: Finding[], verdict: 'PASS' | 'FINDINGS', stats: {...} }
  * conforming to references/ensemble-findings-schema.json. stats.checkpoint (#103) =
  * { enabled, dir?, argsDigest, argsFile?, initDispatched?, argsSaved?, resumedSeats?, disabledSeats? }. Checkpoint protocol (file layout, resume vs re-run,
@@ -154,11 +158,11 @@
  * plugin's install directory. Otherwise pass the whole file as `script`, or pass as `scriptPath` a
  * copy in the session's working directory (keep it out of git, delete it afterwards; the run's agents
  * can write there, so make a fresh copy for every run).
- * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the SIX
+ * Contract exits: guards return findings-shaped results (verdict:'FINDINGS'); the SEVEN
  * exceptions are an invalid agentModel, an invalid agentEffort (#115), an invalid checkpointDir / checkpointRun,
  * a checkpoint that is not a boolean (null included, unlike agentModel and checkpointDir) (#103), an invalid
- * codexServiceTier (#122), and a codex leg that is on without codexModel or codexEffort (#49), which THROW before
- * any dispatch (arg-contract violations — callers wanting a soft failure must validate before
+ * codexServiceTier (#122), a text arg given as an object or an array (#117), and a codex leg that is on without
+ * codexModel or codexEffort (#49), which THROW before any dispatch (arg-contract violations — callers wanting a soft failure must validate before
  * calling). null/''/absent agentModel all mean "default" (opus); null/''/absent agentEffort mean
  * "send no effort"; null/''/absent checkpointDir mean the default location; null/''/absent
  * codexServiceTier mean 'fast'.
@@ -1985,9 +1989,9 @@ try {
 const VALID_DISPATCH_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] // maintenance point: keep in sync with the runtime's Agent-tool enum
 if (A.agentModel != null && A.agentModel !== '' && !VALID_DISPATCH_MODELS.includes(A.agentModel)) {
   // JSON.stringify escapes newlines/quotes so a hostile value cannot pollute the error line.
-  // The engine has six out-of-band exits, all arg-CONTRACT violations that abort before any
+  // The engine has seven out-of-band exits, all arg-CONTRACT violations that abort before any
   // dispatch: this one, an invalid agentEffort (#115), a malformed checkpointDir / checkpointRun, a non-boolean
-  // checkpoint, a malformed codexServiceTier (#122) and a codex leg without codexModel / codexEffort (#49) (below). Unknown-profile and
+  // checkpoint, a malformed codexServiceTier (#122), a text arg given as an object or an array (#117) and a codex leg without codexModel / codexEffort (#49) (below). Unknown-profile and
   // empty-lens return findings-shaped guards instead.
   throw new Error(
     `invalid agentModel ${JSON.stringify(A.agentModel)} — accepted: ${VALID_DISPATCH_MODELS.join(' | ')} (unset/null/'' = opus)`
@@ -2037,6 +2041,18 @@ if (A.checkpointRun != null && A.checkpointRun !== '' && typeof A.checkpointRun 
 // the backend unchanged, and the backend's tier list changes without a release here.
 if (A.codexServiceTier != null && A.codexServiceTier !== '' && (typeof A.codexServiceTier !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(A.codexServiceTier))) {
   throw new Error(`invalid codexServiceTier ${JSON.stringify(A.codexServiceTier)} — must be a tier name of 1-64 characters from [A-Za-z0-9._-] (for example fast, flex, ultrafast; unset/null/'' = fast)`)
+}
+// Text args (#117): an object or an array would reach a prompt as "[object Object]" (or its members joined by
+// commas), and the seats would review without what the caller meant to say. Numbers and booleans are left
+// alone: `false` is how some callers switch an artifact off.
+if (A.priors && (typeof A.priors !== 'object' || Array.isArray(A.priors))) {
+  throw new Error(`invalid priors ${JSON.stringify(A.priors).slice(0, 80)} — must be an object that maps a lens key (or da) to its text`)
+}
+for (const [name, v] of [
+  ...['file', 'diffFile', 'srtFile', 'contextFile', 'contextBlock', 'daFocus', 'codexInstructions', 'codexCallPath', 'codexBundlePath'].map((k) => [k, A[k]]),
+  ...Object.entries(A.priors || {}).map(([k, v]) => [`priors.${k}`, v]),
+]) {
+  if (typeof v === 'object' && v !== null) throw new Error(`invalid ${name} ${JSON.stringify(v).slice(0, 80)} — must be a string, not ${Array.isArray(v) ? 'an array' : 'an object'}`)
 }
 const CK_KEYS = new Set(['checkpointDir', 'checkpoint', 'checkpointRun'])
 const ARGS_DIGEST = fnv1a64Hex(canonicalJSON(Object.fromEntries(Object.entries(A).filter(([k]) => !CK_KEYS.has(k)))))
