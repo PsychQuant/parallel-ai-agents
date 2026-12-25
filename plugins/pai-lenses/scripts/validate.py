@@ -19,7 +19,6 @@ import json
 import os
 import pathlib
 import re
-import stat
 import subprocess
 import sys
 
@@ -631,13 +630,14 @@ def check_marketplace_sync(root, errs):
         try:
             resolved = (repo / rel).resolve()
             pj = (resolved / ".claude-plugin" / "plugin.json").resolve()
-            # 直接 stat，不用 `is_file()`：Python 3.14 起它把過長、沒有權限等錯誤一律回 False，訊息會變成「該處沒有 plugin.json」。
+            # 先 `stat()` 再 `is_file()`：Python 3.14 起 `is_file()` 把過長、沒有權限等錯誤一律回 False，訊息會變成「該處沒有 plugin.json」；`stat()` 照樣拋出。
             try:
-                pj_there = stat.S_ISREG(pj.stat().st_mode)
+                pj.stat()
+                pj_there = pj.is_file()
             except (FileNotFoundError, NotADirectoryError):
                 pj_there = False
         except (OSError, RuntimeError) as e:       # 路徑過長、symlink 迴圈（3.12 以前是 RuntimeError）等；接在這裡，後面的 entry 與反向檢查才會照跑
-            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 無法解析（{wc(getattr(e, 'strerror', None) or e)}）："
+            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 source 無法解析（{wc((e.strerror if isinstance(e, OSError) else None) or e)}）："
                         f"{wc(repr(src))} —— 版本閘門無法比對")
             continue
         outside = [p for p in (resolved, pj) if not _inside(p, repo_abs)]
