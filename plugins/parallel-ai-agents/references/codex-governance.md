@@ -92,7 +92,7 @@ printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 
 ## 報告裡的 Codex 執行行（#43）
 
-model 與 effort 照 codex-pro 的設定，呼叫卻是本 plugin 自己的 `bin/codex-call` 發出去的。有派 codex 席次的報告，在 lens 來源那一行（[`lens-layers.md`](lens-layers.md) §4）之後印一行，讓使用者不必讀原始碼就看得出來：
+model 與 effort 照 codex-pro 的設定，呼叫卻是本 plugin 自己的 `bin/codex-call`（repo 模式是 `bin/pai-codex-repo`）發出去的。有派 codex 席次的報告，在 lens 來源那一行（[`lens-layers.md`](lens-layers.md) §4）之後印一行，讓使用者不必讀原始碼就看得出來：
 
 ```
 Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <stats.codexServiceTier>，由本 plugin 的 <stats.codexVia> 呼叫（model 與 effort 照 codex-pro 的設定）；<只看得到送去的內容｜自己讀 repo>
