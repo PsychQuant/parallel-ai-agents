@@ -866,7 +866,7 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   [ -z "$(ls -d "$BASE/$id"* 2>/dev/null)" ]
 }
 
-@test "R7-X 狀態叉積補格：poll×abort 於逾時持鎖 run（五輪）、abort×abort 於活 run（三輪）、三路併發 finalize 於無 status 的 run（十輪）——每格恰好一個終態 token" {
+@test "R7-X 狀態叉積補格：poll×abort 於逾時持鎖 run（五輪）、abort×abort 於活 run（三輪並行、一次依序）、三路併發 finalize 於無 status 的 run（十輪）——每格恰好一個終態 token" {
   for round in 1 2 3 4 5; do
     run "$BIN" --detach --max-time 1 --_selftest-grace 1 --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
     sleep 3
@@ -877,13 +877,24 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
     [ -z "$(ls -d "$BASE/$id"* 2>/dev/null | grep -v '\.out\.md$')" ]
     no_own_workers
   done
-  for round in 1 2 3; do
+  # #162：第二個 Swift 程序可能在 run 清掉後才啟動。另跑一次依序呼叫，固定覆蓋晚到的情形。
+  for round in 1 2 3 late; do
     run "$BIN" --detach --_selftest-sleep 60 --instructions i "p"; [ "$status" -eq 0 ]; id="$output"
-    ( rc=0; "$BIN" --abort "$id" > "$TMP/y1" 2>/dev/null || rc=$?; echo "$rc" > "$TMP/yr1" ) &
-    ( rc=0; "$BIN" --abort "$id" > "$TMP/y2" 2>/dev/null || rc=$?; echo "$rc" > "$TMP/yr2" ) &
+    y="$TMP/abort-$round"
+    ( rc=0; "$BIN" --abort "$id" > "$y.1.out" 2>"$y.1.err" || rc=$?; echo "$rc" > "$y.1.rc" ) &
+    if [ "$round" = late ]; then wait "$!"; fi
+    ( rc=0; "$BIN" --abort "$id" > "$y.2.out" 2>"$y.2.err" || rc=$?; echo "$rc" > "$y.2.rc" ) &
     wait
-    n=$(cat "$TMP/y1" "$TMP/y2" | grep -c '^ABORTED$'); [ "$n" -eq 1 ]
-    [ "$(cat "$TMP/yr1")" -eq 0 ]; [ "$(cat "$TMP/yr2")" -eq 0 ]      # 輸家：stdout 空、exit 0（後置條件成立）
+    cat "$y.1.err" "$y.2.err"   # 失敗時讓 bats 印出診斷
+    if [ -s "$y.1.out" ]; then winner=1; other=2; else winner=2; other=1; fi
+    [ "$(cat "$y.$winner.rc")" = 0 ]
+    printf 'ABORTED\n' | cmp - "$y.$winner.out"
+    [ ! -s "$y.$other.out" ]
+    case "$(cat "$y.$other.rc")" in
+      0) [ "$round" != late ] ;;  # 已進入同一個 run，但另一個 caller 先拿到 claim
+      1) grep -Fxq "error: unknown run id: $id" "$y.$other.err" ;;
+      *) return 1 ;;
+    esac
     [ -z "$(ls -d "$BASE/$id"* 2>/dev/null)" ]
     no_own_workers
   done
