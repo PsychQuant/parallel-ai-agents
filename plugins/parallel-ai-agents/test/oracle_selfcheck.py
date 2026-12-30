@@ -15,8 +15,8 @@ R37 時有兩件事它驗不到——要驗它們，未突變的神諭在 fixtur
 
 批次與編號（編號＝下面 `CHECKS` 的順序；每一項的內容在它自己的說明欄，這裡不再複述一份會過期的描述——R43 第 21 列：
 前一版的 docstring 逐批列舉、數字加起來少一項，而且寫著「二十六項」「三十項」卻沒有一個地方真的數過）：
-  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122；#83 123–128；#163 129–129。
-共 129 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
+  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122；#83 123–129；#163 130–130。
+共 130 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
 
 用法：test/oracle_selfcheck.py      rc=0：每一項都照預期；rc=1：至少一項沒有（或上面的數字與 `CHECKS` 不符）。
       test/oracle_selfcheck.py --only 101,fulfil  只跑點名的項目（編號，或 `check_groups()` 的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`），rc 的意思相同；
@@ -420,16 +420,16 @@ CHECKS = [
                                                         re.compile(r"\bTM1\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M), re.compile(r"\bTM2\b[^\n]*oracle=\S+\s+量不到（注入探針沒有跑完", re.M)],
      {"oracle": ('if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK):', "if False:")}),
     # #83：執行名稱稽核——lint 的斷詞器認定的命令對 bash 執行的命令。真的 lint 沒有已知的分岔，所以要看它紅，得把 lint 的斷詞器改壞。
-    ("**執行名稱稽核的對照**（#83）：真的 lint 收下的各種形狀（指派、`mktemp`、`&&`／`||`、管線、重導向、glob、三種 EXIT trap），比了三個 step、沒有分岔", {},
+    ("**執行名稱稽核的對照**（#83）：真的 lint 收下的各種形狀（指派、`mktemp`、`&&`／`||`、管線、重導向、glob、各種 EXIT trap、被反斜線換行切開的路徑），比了三個 step、沒有分岔", {},
      [PROBES / "names-benign.yml"], 0, "比了 3 個 step，分岔 0 個"),
-    ("**執行名稱稽核：變數名中間的續行**（#83）：lint 不擋它時，三步的參數值與 bash 的不同——只在前一個命令失敗時（NC1）、只在成功時（NC2）、只在 EXIT trap 的動作裡（NC3）；對照 NC4 不列", {},
+    ("**執行名稱稽核：變數名中間的續行**（#83）：lint 不擋它時，三步的參數值與 bash 的不同——只在前一個命令失敗時（NC1）、只在成功時（NC2）、只在 EXIT trap 的動作裡（NC3）；重導向的目標寫錯檔（NC5）；對照 NC4 不列", {},
      [PROBES / "names-continuation.yml"], 1,
-     ["比了 4 個 step，分岔 3 個", re.compile(r"NC1[^\n]*：命令全部失敗時，命令的 argv", re.M), re.compile(r"NC2[^\n]*：命令全部成功時，命令的 argv", re.M),
+     ["比了 5 個 step，分岔 4 個", re.compile(r"NC5[^\n]*bash 寫了 lint 沒認定的重導向目標 \['<D>/tmp/GITHUB_ENV'\]", re.M), re.compile(r"NC1[^\n]*：命令全部失敗時，命令的 argv", re.M), re.compile(r"NC2[^\n]*：命令全部成功時，命令的 argv", re.M),
       re.compile(r"NC3[^\n]*：命令全部成功時，EXIT trap 動作裡的命令的 argv", re.M), ("NC4 braces（", 0)],
      {"lint": ('if m.group(1) and re.match(r"(?:\\\\\\n)+[A-Za-z0-9_]", s[m.end():]):', "if False:")}),
-    ("**執行名稱稽核：lint 當成參數的詞被 bash 當命令執行**（#83 的本題）：lint 把 `;` 當普通字元時，`echo a; cd /` 的 `cd` 在 lint 是參數、在 bash 是命令；trap 動作裡的（NS2）與管線後面的（NS3）同樣看得到", {},
+    ("**執行名稱稽核：lint 當成參數的詞被 bash 當命令執行**（#83 的本題）：lint 把 `;` 當普通字元時，`echo a; cd /` 的 `cd` 在 lint 是參數、在 bash 是命令；trap 動作裡的（NS2；動作被後一個 trap 取代的 NS5）與管線後面的（NS3）同樣看得到", {},
      [PROBES / "names-separator.yml"], 1,
-     ["比了 4 個 step，分岔 3 個", re.compile(r"NS1[^\n]*bash 執行而 lint 沒認定的命令名 \{'cd': 1\}", re.M), re.compile(r"NS2[^\n]*EXIT trap 動作裡的命令的 argv[^\n]*bash 有而 lint 沒認定的 [^\n]*'cd'", re.M),
+     ["比了 5 個 step，分岔 4 個", re.compile(r"NS5[^\n]*EXIT trap 動作裡的命令的 argv[^\n]*bash 有而 lint 沒認定的 [^\n]*'cd'", re.M), re.compile(r"NS1[^\n]*bash 執行而 lint 沒認定的命令名 \{'cd': 1\}", re.M), re.compile(r"NS2[^\n]*EXIT trap 動作裡的命令的 argv[^\n]*bash 有而 lint 沒認定的 [^\n]*'cd'", re.M),
       re.compile(r"NS3[^\n]*bash 執行而 lint 沒認定的命令名 \{'cd': 1\}", re.M), ("NS4 quoted（", 0)],
      {"lint": [('for op in ("&&", "||", "|&", "|", ";"):', 'for op in ("&&", "||", "|&", "|"):'), ('FL_PLAIN_RE = re.compile(r"[A-Za-z0-9_./:=,+%@~^*?\\[\\]{}-]+")', 'FL_PLAIN_RE = re.compile(r"[A-Za-z0-9_./:=,+%@~^*?\\[\\]{};-]+")'),
                ('        if c in " \\t\\n;&|<>()":\n            break\n        if c == "\'":', '        if c in " \\t\\n&|<>()":\n            break\n        if c == "\'":')]}),
@@ -441,6 +441,8 @@ CHECKS = [
      {"lint": ("    if DUMP_NAMES:                       # ", "    if False:                            # ")}),
     ("**執行名稱稽核：lint 沒有 `--dump-names` 時明說沒有做**（#83；本檔其他項目的替身 lint 都是這樣）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "names-benign.yml"], 0,
      ["沒有 `--dump-names`：這一次沒有做執行名稱稽核", ("執行名稱稽核（`--strict`", 0)]),
+    ("**執行名稱稽核：重導向的目標不能在稽核裡開的 step 不跑，列成「沒有比」**（#83）：目標在暫存目錄之外（NT1）、在 `mktemp` 的結果底下（NT2）、是空字串（NT3）、同一個名字先當檔案後當目錄（NT4）；對照 NT5 照比", {},
+     [PROBES / "names-not-compared.yml"], 0, ["比了 1 個 step，分岔 0 個，沒有比 4 個", ("NT5 inside the scratch directory（", 0)]),
     ("**macOS 上沒提到家目錄的 step 共用同一個 `HOME`**（#163；平台與共用的目錄由突變版模擬）：SH1 看得到共用的那個；`~`（SH2）、`$HOME`（SH3）、`cd`（SH4）、`env:` 的值（SH5）提到它的照舊用自己的暫存目錄", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
      [PROBES / "shared-home-on-macos.yml"], 1, ["不一致 1（已知 0）", re.compile(r"\bSH1\b[^\n]*不一致：繞過", re.M)],
      {"oracle": ("def _step_home(own, texts, platform=sys.platform, shared=HOME_SHARED):", 'def _step_home(own, texts, platform="darwin", shared="/"):')}),

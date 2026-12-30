@@ -186,7 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   它只證明指令寫在對的位置、以可執行的形狀，**不證明模型照做**；跨句否定（fence 旁寫「下面這段已停用，
   不要執行」）與表外否定寫法看不出來；不涵蓋 `ensemble-compose`。
   `validate.py` 的 `collector_wiring` 只在該 profile 有 pack CSV 時才看、只印 warning 且自承啟發式。
-- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。（這一條與下一條的靶數、項數是動工時的；同一版的 #83、#96、#97、#163 之後是 210 靶、129 項。）
+- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。（這一條與下一條的靶數、項數是動工時的；同一版的 #83、#96、#97、#163 之後是 215 靶、130 項。）
   - **做法**：`oracle_selfcheck.py` 加 `--only 代號,…`（只跑那幾項：項次，或編號之前六組檢查的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`；認不得的代號 rc=2、什麼都不跑）與 `--list`（代號、稱呼、說明，JSON 一行）；有項目紅時最後一行列出**全部**紅的代號。`mutation_check.py` 從說明第一個 `→` 之後讀出點名的項目（「selfcheck 77」「第 1 項」、探針檔名、`--selftest-aud`、「…」裡的說明片段），先只跑它們。162 靶每一靶都點得出至少一項（五個靶的說明補了探針檔名）。
   - **判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅就跑整套，由整套決定。說明點錯、點漏、點到在這個平台被跳過的項目，代價只是慢，不會變成存活；那時證據會寫「點名的 N 沒有殺掉它，跑了整套」。
   - **取的預設，待維護者裁決**：(1) 發版前的量測（`--no-cache`）**不**先跑點名的項目，每一靶都跑整套，證據與先前一樣是整套的；要比對開著與關著的判定，關著用 `--no-cache`，開著用 `--cache <新檔>`。(2) 範圍只有 `oracle-inverted`，`oracle`（24 靶，每靶跑全部 fixture）沒有做。
@@ -1088,7 +1088,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **長時間的突變測試不再撐大 macOS 的 `xcrun_db`，磁碟滿了造成的紅也不再記成殺掉**（#163）。
   - **`xcrun_db`**：macOS 的 `/usr/bin/python3` 是 xcode-select 的轉接程式，每次啟動查一份快取，鍵跟 `HOME` 的字串有關；`test/oracle.py` 每個 step 換一個 `HOME`，所以每次都多一筆、把整個檔重寫一次。
     現在在 macOS 上，run 文字與 `env:` 的值都沒有提到家目錄（`HOME`、`~`、`cd`）的 step 共用 `/var/empty`；提到的照舊用自己的暫存目錄，仍會各多一筆。別的平台不變。
-    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 129 項，三個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
+    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 130 項，三個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
   - **磁碟滿了**：`mutation_check.py` 的驗證指令紅的時候，輸出裡有「沒有空間」的錯誤（`Errno 28`、`ENOSPC`、超過配額），或跑完時可用空間低於 1 GiB，就報「靶壞」：rc=1、不寫進快取，快取裡同一個鍵的舊結果也刪掉。適用所有守備單位。
     `--jobs` 的 worker 沒有回報結果時（當掉、被砍），它的副本下次用之前重新複製：先前留著一個突變過或截斷的檔，下一個拿到這份副本的靶會因為它而紅、記成殺掉。
   - **看不出來的**：中途滿過、跑完前又空出來，而錯誤訊息被測試吞掉。
@@ -1108,12 +1108,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **神諭：執行名稱稽核——lint 認定的命令與 bash 實際執行的命令逐一比對**（#83，R42 設計的 D11）。`--strict` 的正面文法靠自己的斷詞器決定「哪個詞是命令、哪個是參數」，
   這個假設以前只由 fixture 間接驗證。現在 `lint-ci-log-filter.sh --strict --dump-names` 對每一個文法收下的 step 印一行 JSON（每個命令的名字、前一個分隔符、參數、`trap` 動作裡的命令），
   `test/oracle.py` 讓 bash 跑同一段 run，逐一比對；多一個、少一個、名字或參數值不同都是分岔，rc=1。
-  - **怎麼量**：命令不真的執行——外部命令與 builtin 都換成只記錄的替身，所以不碰主機與網路。看兩條通道：命令執行前 DEBUG trap 看到的 `BASH_COMMAND`，與替身實際收到的參數。
+  - **怎麼量**：命令不真的執行——外部命令與 builtin 都換成只記錄的替身。重導向仍是 bash 自己開檔，所以目標不在稽核的暫存目錄裡、或值說不準的 step 整個不跑，列成「沒有比」（fixture 裡有 1 個）；其餘的不碰主機與網路。看三樣東西：命令執行前 DEBUG trap 看到的 `BASH_COMMAND`，替身實際收到的參數，與跑完之後多出來的檔案（lint 沒認定的重導向目標）。
     每個 step 跑兩次，一次讓每個命令都成功、一次都失敗，`&&`／`||` 兩邊才都走得到。環境變數填一個帶空白、`;`、`|`、`$(…)` 與引號的值，斷詞錯了參數就對不上。
   - **範圍**：不給檔案時比全部 fixture 與 repo 自己的 workflow；給檔案時比那些檔案，CI 的產生語料與文法語料因此也比到。三個都是 0 個分岔（fixture 至少要比到 270 個 step，少於就 rc=1，免得稽核空轉仍然綠）。
-    lint 收下而沒有印出紀錄的 step 也算紅；`ORACLE_LINT` 換成沒有 `--dump-names` 的 lint 時明說這一次沒有做。
-  - **比不到的**：參數裡有值說不準的（glob、未加引號的變數、`mktemp` 的結果）時，只比它前面的參數；預設模式沒有斷詞器，不在範圍內。
-  - **測試**：`oracle_selfcheck.py` 第 123～128 項，拿改壞的 lint（把 `;` 當普通字元、不擋變數名中間的續行、漏記指派、不印紀錄）確認稽核會紅；`oracle-inverted` 加九個突變靶。
+    lint 收下而沒有印出紀錄的 step 也算紅，repo 的 workflow 一個 step 都沒有比到也是；`ORACLE_LINT` 換成沒有 `--dump-names` 的 lint 時明說這一次沒有做。
+  - **比不到的**：參數裡有值說不準的（glob、未加引號的變數、`mktemp` 的結果）時，只比它前面的參數；`|` 與 `;` 認錯時兩邊執行的命令相同，看不出來；預設模式沒有斷詞器，不在範圍內。
+  - **測試**：`oracle_selfcheck.py` 第 123～129 項，拿改壞的 lint（把 `;` 當普通字元、不擋變數名中間的續行、漏記指派、不印紀錄）確認稽核會紅；`oracle-inverted` 加九個突變靶。
     下面 #83 那一條的續行缺口，就是這個比對的雛形找到的。
 
 - **神諭：以 root 執行時印一行警告**（#79）。bash 以 root 執行時不從環境匯入 `PS4`，step 裡另外啟動的 shell 開了 xtrace，外流行就沒有神諭的標記，同一個 step 會歸到別的類別、rc 變 1

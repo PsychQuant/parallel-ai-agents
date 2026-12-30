@@ -1,4 +1,4 @@
-# 執行名稱稽核（#83）的對照：真的 lint 收下的各種形狀，兩邊一致——指派、`$(mktemp …)`、`&&`／`||`、管線、重導向、glob、`${X:-…}`、管線裡與群組裡的 EXIT trap、`[`、帶路徑的命令。
+# 執行名稱稽核（#83）的對照：真的 lint 收下的各種形狀，兩邊一致——指派、`$(mktemp …)`、`&&`／`||`、管線、重導向、glob、`${X:-…}`、管線裡與群組裡的 EXIT trap（被後一個取代的也算）、`[`、帶路徑的命令（路徑在 trap 動作裡被反斜線換行切開的、`+` 開頭的也算）。
 # LINT-ARGS: --strict
 name: t
 on: pull_request
@@ -33,6 +33,8 @@ jobs:
           {
             trap 'echo out || echo no' EXIT
             trap 'echo in' 0 | cat
+            false || exit 1
+            trap 'echo again' EXIT
             echo last
           } 2>&1 | python3 scripts/neutralise.py
       - name: NB3 plain trap action
@@ -43,5 +45,8 @@ jobs:
         run: |
           {
             trap cleanup EXIT
-            echo last;
+            trap "scripts/clea\
+          nup.sh a" EXIT
+            +x/y b
+            echo "$BASH_ENV" last;
           } 2>&1 | python3 scripts/neutralise.py

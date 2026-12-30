@@ -1,0 +1,43 @@
+# 執行名稱稽核（#83）：重導向是 bash 自己開檔，替身攔不到。目標說不準、或不在稽核自己的暫存目錄裡的 step 不跑，計在「沒有比」——跑了會清空主機上的檔案，開不了檔時又會誤報成分岔。
+# NT1 目標寫在別處；NT2 目標在 `mktemp` 的結果底下；NT3 變數沒有值、目標是空字串；NT4 同一個名字先當檔案、後當目錄。NT5 是對照：目標都在暫存目錄裡，照比。
+# LINT-ARGS: --strict
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: NT1 a path outside the scratch directory
+        shell: bash
+        env:
+          OUT: /nonexistent-dir/out
+        run: |
+          # LOG-FILTER: none — prints a constant
+          echo a | cat > "$OUT"
+      - name: NT2 under a mktemp result
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints a constant
+          tmp=$(mktemp -d)
+          echo a | cat > "$tmp/out"
+      - name: NT3 a variable set by an earlier step
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints a constant
+          echo a | cat > "$FROM_AN_EARLIER_STEP"
+      - name: NT4 a file, then a directory
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints a constant
+          echo a | cat > out
+          rm -f out
+          mkdir out
+          echo a | cat > out/x
+      - name: NT5 inside the scratch directory
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints a constant
+          echo a | cat > "$RUNNER_TEMP/a/b"
+          echo a | cat > c.txt
+          echo a >> "$GITHUB_OUTPUT"
+          echo a | cat > /dev/null

@@ -2102,11 +2102,11 @@ MUTATIONS += [
      'echo "N python3 的腳本不存在，沒有執行"', 'echo "X python3 的腳本不存在，沒有執行"', 'oracle-inverted'),
     ('oracle: step 自己寫出來的過濾器沒有執行卻不記事件（#97 → selfcheck 120 的 RM17）',
      'echo "N 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'echo "X 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'oracle-inverted'),
-    ('oracle: macOS 上每個 step 仍各換一個 `HOME`（#163 → selfcheck 129 的 SH1）',
+    ('oracle: macOS 上每個 step 仍各換一個 `HOME`（#163 → selfcheck 130 的 SH1）',
      '"HOME": _step_home(d, [run, *(yaml_env or {}).values()])', '"HOME": d', 'oracle-inverted'),
-    ('oracle: 提到家目錄的 step 也用共用的 `HOME`（#163 → selfcheck 129 的 SH2～SH4）',
+    ('oracle: 提到家目錄的 step 也用共用的 `HOME`（#163 → selfcheck 130 的 SH2～SH4）',
      ' or any(HOME_MENTION_RE.search(str(t)) for t in texts):', ':', 'oracle-inverted'),
-    ('oracle: 判斷有沒有提到家目錄時不看 `env:` 的值（#163 → selfcheck 129 的 SH5）',
+    ('oracle: 判斷有沒有提到家目錄時不看 `env:` 的值（#163 → selfcheck 130 的 SH5）',
      '_step_home(d, [run, *(yaml_env or {}).values()])', '_step_home(d, [run])', 'oracle-inverted'),
     ('oracle: 注入探針不以 python3 真的結束碼再跑一輪（#97 → selfcheck 120 的 RM12）',
      'hit = next((pl for env in envs for mode', 'hit = next((pl for env in envs[:1] for mode', 'oracle-inverted'),
@@ -2651,7 +2651,7 @@ MUTATIONS += [
 
 # ── #83：執行名稱稽核（`oracle.py` 的 `names_audit`）─────────────────────────────────────────────
 MUTATIONS += [
-    ("oracle: 執行名稱稽核的結果不看（#83 → names-continuation.yml、names-separator.yml）", '            for x in names_audit(', '            for x in [] and names_audit(', "oracle-inverted"),
+    ("oracle: 執行名稱稽核的結果不看（#83 → names-continuation.yml、names-separator.yml）", '            for x in found or []:\n                res["names_bad"]', '            for x in []:\n                res["names_bad"]', "oracle-inverted"),
     ("oracle: 稽核只跑「命令全部成功」那一種（#83 → names-continuation.yml 的 NC1）", "    for mode in (0, 1):\n        names, argvs, traps", "    for mode in (0,):\n        names, argvs, traps", "oracle-inverted"),
     ("oracle: 稽核只跑「命令全部失敗」那一種（#83 → names-continuation.yml 的 NC2）", "    for mode in (0, 1):\n        names, argvs, traps", "    for mode in (1,):\n        names, argvs, traps", "oracle-inverted"),
     ("oracle: 稽核不比 `BASH_COMMAND` 的命令名（#83 → names-separator.yml、names-benign.yml 的漏掉的指派）", "        if seen != names:", "        if False:", "oracle-inverted"),
@@ -2659,7 +2659,12 @@ MUTATIONS += [
      '(("命令", argvs, argv), ("EXIT trap 動作裡的命令", traps, trapv)):', '(("命令", argvs, argv),):', "oracle-inverted"),
     ("oracle: 稽核不停用沒有包裝的 builtin，trap 動作裡的看不到（#83 → names-separator.yml 的 NS2）", '"enable -n %s\\nbuiltin trap __orn_dbg DEBUG\\n" %', '": %s\\nbuiltin trap __orn_dbg DEBUG\\n" %', "oracle-inverted"),
     ("oracle: lint 放行而沒有 `--dump-names` 紀錄當成比過（#83 → names-benign.yml 的沒有紀錄那一項）", '        if (names is not None and rec is None and "--strict" in largs', '        if (False and rec is None and "--strict" in largs', "oracle-inverted"),
-    ("oracle: 管線一段裡的 EXIT trap 當成整個群組的（誤報；#83 → names-benign.yml 的對照）", "                if len(segs) > 1: ", "                if False: ", "oracle-inverted"),
+    ("oracle: 只推管線一段裡的 EXIT trap 動作，不推群組裡的（誤報；#83 → names-benign.yml 的對照）", 'if c["name"] == "trap":\n                at_exit(c)', 'if c["name"] == "trap" and len(segs) > 1:\n                at_exit(c)', "oracle-inverted"),
+    ("oracle: 稽核照跑重導向目標不在暫存目錄的 step（#83 → names-not-compared.yml）", "        if made is None:\n            return ()\n", "        made = made or set()\n", "oracle-inverted"),
+    ("oracle: 稽核不看 bash 多寫了哪些檔（#83 → names-continuation.yml 的 NC5）", "        if files:\n            out.append(", "        if False:\n            out.append(", "oracle-inverted"),
+    ("oracle: 帶 `/` 的命令名只從原文找，被續行切開的漏掉、真的執行（#83 → names-benign.yml 的對照）", ' | {w.replace("<D>", d) for w in paths}', "", "oracle-inverted"),
+    ("oracle: repo 的 workflow 裡沒有紀錄的 step 靜默跳過（#83 → --selftest-aud 的「repo 的 workflow 那一半」）", "                if not note and in_grammar(", "                if False and in_grammar(", "oracle-inverted"),
+    ("oracle: repo 的 workflow 一個 step 都沒有比到仍當成通過（#83 → --selftest-aud 的「repo 的 workflow 那一半」）", "    if not n:\n        bad.append(", "    if False:\n        bad.append(", "oracle-inverted"),
     ("oracle: 說不準的參數先配（誤報；#83 → names-benign.yml 的對照）", "key=known, reverse=True)", "key=known)", "oracle-inverted"),
 ]
 
