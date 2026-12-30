@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 本地一鍵跑 lint + 測試。
-# 前置：brew install bats-core shellcheck
+# 前置：brew install bats-core shellcheck jq
 set -euo pipefail
 # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 unset CDPATH

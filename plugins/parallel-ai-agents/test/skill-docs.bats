@@ -201,3 +201,33 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   done
   [ "$n" -ge 2 ]
 }
+
+@test "ensemble-minutes-review：--replicas 與 --model 在 Phase 0 解析，也真的交給 engine（#20）" {
+  # 這兩個旗標寫在 argument-hint 裡，args 卻曾經寫死 1 與 sonnet：給了不生效，也沒有提示
+  local f="$SKILLS/ensemble-minutes-review/SKILL.md" p0 args
+  p0="$(awk '/^### Phase 0/ {f=1; next} f && /^### / {exit} f' "$f")"
+  args="$(awk '/^Workflow\(\{/ {f=1} f; f && /^\}\}\)/ {exit}' "$f")"
+  [[ "$p0" == *'- `--replicas`：'* && "$p0" == *'- `--model`：'* ]]
+  grep -qE '^  replicas: <[^>]*--replicas' <<<"$args"
+  grep -qE '^  agentModel: "<[^>]*model' <<<"$args"
+}
+
+@test "Codex 失敗回報的開頭：engine 會寫的每一種，code-review 與 compose 的報告說明都認得（#27 #125）" {
+  # 少認一種，那一則的多行引用區塊會整段塞進表格的一格
+  local lead head n=0 s
+  while IFS= read -r lead; do
+    n=$((n + 1))
+    head="${lead%%(*}"; if [ "$head" = "$lead" ]; then head="$lead:"; else head="$head("; fi
+    for s in ensemble-code-review ensemble-compose; do
+      grep -F 'codex leg 失敗 finding 的 render' "$SKILLS/$s/SKILL.md" | grep -qF "\`$head\`" || { echo "$s 沒寫到：$head"; return 1; }
+    done
+  done < <(grep -oE "\blead(:| =) '[^']+'" "$PLUGIN/workflows/ensemble-workflow.js" | cut -d"'" -f2 | sort -u)
+  [ "$n" -ge 3 ]
+}
+
+@test "Backend B 的例外與重點：--codex-repo 不改走 legacy、--focus 接進 --instructions、academic 的 lens 用 academic 的時限（#125）" {
+  local code="$SKILLS/ensemble-code-review/SKILL.md"
+  grep -F '**workflow backend 不可用**' "$code" | grep -qE '帶 `--codex-repo` 時例外.*停下來告訴使用者，#125）'
+  grep -F '不要另外組 prompt' "$code" | grep -qE '`--focus` 時，接在 `--instructions`'
+  grep -F -- '`--base academic` 時改用 `ensemble-academic-review` Backend B 的 2b' "$SKILLS/ensemble-compose/SKILL.md" | grep -qF -- '`--max-time 900`、最多輪詢 34 次'
+}

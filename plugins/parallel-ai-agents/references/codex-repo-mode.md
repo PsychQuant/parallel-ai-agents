@@ -17,10 +17,11 @@
 
 報告會有一則 INFO `codex: read the repository itself`，寫明 commit、branch、未 commit 的項目數；`diffFile` 有給時，
 也寫出那棵樹有沒有改完的內容（`git apply --check -R`，只檢查不寫）。沒有，多半是本機停在別的 branch。圖片這類二進位檔與 submodule
-的 commit 沒有內容可以比，不算進去；只有這些、或 diff 結尾被截斷時寫「沒辦法檢查」。讀的期間 commit、branch、`git status` 或改過的檔的大小、時間變了也會寫出來
+的 commit 沒有內容可以比，不算進去；只有這些、或 diff 結尾被截斷時寫「沒辦法檢查」。會轉換換行（`eol=crlf`、`core.autocrlf`）或經過 filter
+（Git LFS）的檔，內容一樣或照 repo 的設定轉換後一樣都算有。讀的期間 commit、branch、`git status` 或改過的檔的大小、時間變了也會寫出來
 （未追蹤的目錄裡面再變動，不一定看得出來）。同樣的內容在 `stats.codexMode` 與 `stats.codexRepo`。
 
-這些檢查會在那棵樹裡跑 `git status`，它照那個 repo 的設定執行 clean／process filter（例如 Git LFS），與你自己在那裡跑 git 一樣。
+這些檢查會在那棵樹裡跑 `git status` 與 `git apply --check`，它們照那個 repo 的設定執行 clean／process filter（例如 Git LFS），與你自己在那裡跑 git 一樣。
 不信任的目錄不要拿來當 `codexRepoPath`。
 
 ## 讀得到與讀不到的東西
@@ -64,7 +65,8 @@ pai-codex-repo --abort ID
 ```
 
 - `--detach`：stdout 一行 32 碼的 run id。`--poll`：`RUNNING`、`DONE <path>`、`FAILED <reason>`、`TIMEOUT`。`--abort`：`ABORTED`，已經結束時沒有輸出（結果還在，再 `--poll` 一次就拿得到）。
-- `FAILED` 時 stderr 另附 codex 的 stderr 尾段，每行開頭是 `codex| `、沒有控制字元。它可能含 Codex 讀過的檔案內容；`TIMEOUT` 不附。
+- `FAILED` 時 stderr 另附 codex 的 stderr 尾段：最多 19 行，每行開頭是 `codex| `、沒有控制字元；PEM（私鑰）先拿掉再截短，太長的一行從後面截、標 `[cut]`。
+  開頭與結尾那兩行都沒印出來的 PEM（例如 Codex 只讀了檔案中間幾行）認不出來。尾段可能含 Codex 讀過的檔案內容；`TIMEOUT` 不附。
 - exit：`0`（id、`RUNNING`、`DONE`、`ABORTED`）、`2`（`FAILED`）、`3`（`TIMEOUT`）、`1`（這次呼叫沒有答案：stdout 空，stderr 一行原因）。
 - stderr 一行 `PAI-CODEX-REPO: codex=<版本> commit=<sha|none> branch=<名稱> changed=<n|unknown> diff=<none|applied|not-applied|unknown> moved=<no|yes|unknown> tier=<requested|omitted>`，啟動時與終態各一次；`omitted` 是 CLI 自己說它沒送出那個 service tier。engine 只認這個格式。
 - 位置：`$HOME/.cache/pai-codex-repo/runs/<id>.out.md` 與 `<id>/`，只有自己讀得到；輸入、prompt 與 log 在 run 結束時刪掉，其餘 24 小時後在下一次啟動時清掉。

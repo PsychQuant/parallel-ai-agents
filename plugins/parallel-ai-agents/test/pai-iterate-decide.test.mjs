@@ -88,6 +88,11 @@ test('連續兩輪 Codex 都沒給收斂判斷 → halt no-verdict（這一輪�
   }
 })
 
+test('Codex 從第一輪就沒給判斷（額度用完、登入失效）→ 第二輪就停，並給想繼續的人下一輪的 mode 與 focus', () => {
+  const { action } = run({ ...base, round: 2, verdict: 'NONE', currentFocus: 'proofs', focusHistory: [{ focus: 'proofs', verdict: 'NONE' }] })
+  assert.deepEqual([action.halt, action.reason, action.nextRound, action.nextMode, action.nextFocus], [true, 'no-verdict', 3, 'independent', 'proofs'])
+})
+
 test('只有一輪沒給、或中間有給過 → 繼續；最後一輪仍是 max-rounds', () => {
   const none = { focus: 'method-section', verdict: 'NONE' }
   const some = { focus: 'method-section', verdict: 'NEEDS_ITER_2' }

@@ -34,6 +34,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 MIN_CODEX = (0, 138, 0)          # permission profile 的文件寫的版本；0.138.0 與 0.180.0 實際試過（Linux）
@@ -104,11 +105,58 @@ def tail(path, size):
         return ''
 
 
+def key_line(line):
+    """像 PEM 本體的一行：檔頭、裡面有完整一行那麼長的 base64，或結尾是短一點的（前面可以有行號、檔名）；整行都是
+    base64 時再短一點也算。寫在原始碼的字串裡（`"…\n" +`）也認得。"""
+    end = re.sub(r'(?:\\[nr]|[^\w+/=]|(?<=[\s"\'`])\+)+$', '', line[-100:])
+    return bool(re.match(r'\s*(?:Proc-Type|DEK-Info):', line) or re.search(r'[A-Za-z0-9+/=]{60}', line) or
+                re.search(r'(?:^\W*|[A-Za-z0-9+/=]{24})[A-Za-z0-9+/=]{16,}$', end))
+
+
+def hide_keys(lines):
+    """拿掉 PEM（私鑰）。engine 也遮，但它看到的是截短過的文字：開頭那一行一旦被截掉，剩下的本體就認不出來。"""
+    begin, end, mark = r'-----BEGIN [A-Z0-9 ]*-----', r'-----END [A-Z0-9 ]*-----', '[REDACTED-PEM]'
+    lines = re.sub('(?s)%s.*?%s' % (begin, end), mark, '\n'.join(lines)).split('\n')
+    if not re.search(begin + '|' + end, '\n'.join(lines)):
+        return lines
+    # 只看得到開頭或結尾（輸出早就被截過，或原始碼只是提到那一行）：只拿掉像本體的行，失敗原因不能跟著不見
+    kept = []
+    for line in lines:
+        opened = re.split(begin, line, maxsplit=1)
+        closed = re.split(end, opened[0])
+        if len(closed) > 1:                    # 結尾的前一行：本體的最後一行可以很短；PGP 還有一行檢查碼
+            kept = kept[:-2 if kept and re.search(r'=[A-Za-z0-9+/]{4}\W*$', kept[-1]) else -1]
+        elif len(opened) == 1 and key_line(line):
+            continue
+        kept.append((mark if len(closed) > 1 else '') + closed[-1] + (mark if len(opened) > 1 else ''))
+    return kept
+
+
 def log_tail(path):
     """codex 的 stderr 尾段。裡面可以有 Codex 讀過的檔案內容，所以每行去掉控制字元、加前綴，冒充不了這支程式自己的行。
-    0.138.0 在 Linux 對每條禁讀規則印一行警告（規則仍然有效），會把原因擠掉。"""
-    lines = [x for x in tail(path, 65536).splitlines() if 'Filesystem deny-read glob' not in x]
-    return '\n'.join('codex| ' + CONTROL.sub(' ', x) for x in '\n'.join(lines)[-1200:].splitlines())
+    0.138.0 在 Linux 對每條禁讀規則印一行警告（規則仍然有效），會把原因擠掉。
+    engine 靠名稱認出憑證（`"access_token": "…"`），所以取整行、太長的從後面截：名稱一定留在值的前面。
+    最多 19 行：加上 PAI-CODEX-REPO 那一行，剛好是席次會回報的 20 行。"""
+    lines = [x for x in hide_keys(tail(path, 65536).splitlines()) if x.strip() and 'Filesystem deny-read glob' not in x]
+    kept, room = [], 1200
+    while lines and room > 0 and len(kept) < 19:
+        line = lines.pop()
+        if len(line) > room:
+            # 剩下的位置不夠看出這一行是什麼，或截掉的正好是下一行那個值的名稱
+            if kept and (room < 100 or re.search(r'[:=]\s*$', line)):
+                lines.append(line)
+                break
+            # 切在一個字中間時那個字不留（長到像整段資料的才留），半個 `://user:pass@` 一定不留：engine 認不出來。
+            # 少了收尾的引號，engine 會遮到下一行的引號為止，所以補上
+            line = re.sub(r'(?<=[\s"<>])[^\s"<>]{0,200}$', '', line[:room])
+            line = re.sub(r':(\\?/){2}[^\s/?#"<>@]*$', '://', line)
+            line = line.rstrip() + ''.join(q for q in '"\'' if line.count(q) % 2) + ' [cut]'
+        kept.insert(0, line)
+        room -= len(line) + 1
+    # 名稱留在沒印出來的前一行：這一行是它的值
+    while lines and len(kept) > 1 and (re.search(r'[:=]\s*$', lines[-1]) or re.match(r'\s*[:=]', kept[0])):
+        lines.append(kept.pop(0))
+    return '\n'.join('codex| ' + CONTROL.sub(' ', x) for x in kept)
 
 
 def base_dir():
@@ -199,7 +247,8 @@ def git(rules, root, *args):
 
 
 def holds_change(rules, top, diff):
-    """樹裡有沒有 diff 改完的內容。`git apply --check -R` 只檢查不寫；GIT_DIR 指向不存在的地方，repo 的設定不影響它。
+    """樹裡有沒有 diff 改完的內容。`git apply --check -R` 只檢查不寫。它照 repo 的設定轉換換行與 filter（例如 Git LFS），
+    因為 diff 裡的多半是轉換過的內容；repo 的 apply.* 設定則蓋掉。
     不成立多半是本機停在別的 branch，也可能是 diff 之後又改過。檢查不了（只有二進位檔、diff 被截斷…）是 unknown。"""
     with open(diff, 'rb') as fh:
         parts = re.split(rb'(?m)^(?=diff --git )', fh.read())
@@ -209,13 +258,23 @@ def holds_change(rules, top, diff):
     if not text.strip():
         return 'unknown'
     strip = '-p0' if re.search(rb'(?m)^diff --git (.+) \1$', text) else '-p1'     # diff.noprefix：沒有 a/ 與 b/
-    try:
-        code = subprocess.run(['git', 'apply', '--check', '-R', strip, '-'], cwd=top, input=text,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=rules.GIT_TIMEOUT,
-                              env=dict(rules.git_env(), GIT_DIR=os.path.join(os.path.dirname(diff), 'no-git'))).returncode
-    except (OSError, subprocess.TimeoutExpired):
-        return 'unknown'
-    return {0: 'applied', 1: 'not-applied'}.get(code, 'unknown')
+    run = os.path.dirname(os.path.dirname(diff))
+
+    def check(patch, *options):
+        try:
+            r = rules.git_run(top, list(options) + ['-c', 'apply.whitespace=nowarn', '-c', 'apply.ignoreWhitespace=no',
+                                                    'apply', '--check', '-R', strip, patch])
+        except rules.GitTimeout:
+            r = None
+        return {0: 'applied', 1: 'not-applied'}.get(r[0] if r else None, 'unknown')
+
+    with tempfile.NamedTemporaryFile(dir=run) as fh:     # 不放 in/：Codex 讀得到那裡
+        fh.write(text)
+        fh.flush()
+        # 先不轉換，照檔案的內容比：commit 進去的也可能是沒轉換過的（例如沒裝 Git LFS 的人 commit 的）
+        plain = check(fh.name, '--git-dir=' + os.path.join(run, 'no-git'))
+        converted = check(fh.name) if plain != 'applied' else 'unknown'
+    return converted if converted != 'unknown' else plain     # .git 打不開時只有前一個有答案
 
 
 def tree_state(rules, root, diff):
