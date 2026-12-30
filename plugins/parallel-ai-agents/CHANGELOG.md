@@ -207,6 +207,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **沒有做的**：建議 2（快取檔記產生它的全輪的樹 SHA 與時間，`--check-targets` 檢查祖先關係）與建議 3（快取不進版控）是維護者的決定，沒有動。指紋欄位和整個快取檔一樣沒有來源驗證：改了它只會讓印出來的差異不實，不會讓任何靶被沿用。
   - **測試**：`test_validate.py` 加五條（欄位的寫入與 `load_cache` 的逐項檢查、遮蔽與可寫性、逐項差異、一輪的輸出與舊檔、`--explain-cache`）。沒有這個改動時五條都不過。
   - **合併後要重量的範圍**：和 #118 相同，`mutation_check.py` 與 `test_validate.py` 是 `validate`、`neutralise`、`oracle-cookie` 三組（116 靶）的輸入，這三組要重跑；其餘五組的輸入沒有動。下一次有寫入的一輪會把指紋記進快取檔，快取檔的 diff 會多出最前面的 `fingerprint` 一段。
+- **`mutation_check.py` 的快取鍵也記「怎麼量」（#91）**。鍵裡原本有突變後的檔、驗證指令讀到的輸入與執行環境，沒有驗證指令本身，也沒有判定規則：把一組的指令換成什麼都不驗的，舊的「殺掉」照樣沿用；
+  #120 換掉「結束碼不是 0 就算殺」的那個 commit，前後兩棵樹有五組的鍵逐一相同，後來是別的 commit 剛好動到輸入才失效。
+  - **指令與工作目錄**逐組計入，改一組不連累別組；python 與 repo 的路徑、家目錄換成固定字樣，換一個 checkout 鍵不變。**判定規則**取的是 `run_serial` 用得到的每一個函式與常數（從程式碼自動展開，不列清單），
+    比語法樹、不含說明文字：只改註解不會讓快取失效。
+  - **repo 裡提交的那一份快取因此一筆都對不上**。它在這一版本來就一筆都對不上（輸入都改過），所以沒有多出代價；下一次全輪會重新產生。
+  - `selfcheck-matcher`、`history-matcher` 兩組的輸入補上 `oracle-probes/*.yml`（#109 起那條指令會逐張讀，清單沒有跟著加）。測試改成真的跑那條指令、記下它開過的檔，逐一對清單。
+  - 用 `--cache <別的檔>` 量的結果放回預設位置時對得上：預設位置的快取檔不再算進輸入。
+  - 快取檔讀不懂時（合併衝突的記號、巢狀太深）開頭就說原因，不再一聲不響當成空的、存檔時整份換掉。
+  - `--only ""` 以前等於沒給、跑整輪，`--only ,` 跑 0 個、回 0；現在都說沒有給索引、回 2。
+  - **沒有做的**：一輪中斷時，已經量到的結果不會存進快取檔，`--jobs` 的副本也會留在暫存目錄。量測期間改了樹、又改回來時，那段時間的結果會記在錯的鍵下；工具說明寫明量測期間不要動這棵樹。
 - **`contextFile`：context 可以只給路徑（#117）**。比照 `diffFile`，engine 把路徑交給原本收 `contextBlock` 的席次（每個 reviewer lens、codex 的包裝席次），由它們用檔案工具讀，內容照舊當成 DATA，放在 `DATA_GUARD` 之後；devil's-advocate 收不到讀檔指示（checkpoint 開啟時它的命令裡看得到路徑，見 #116 那一條）。codex 的包裝席次收到路徑但被交代不要打開：第 1 步的命令把檔案內容接在 `contextBlock` 之後、artifact 之前，放進 codex-call 的 prompt 檔，包在自己的 `<<<PAI_ENSEMBLE_CONTEXT_FILE_BEGIN>>>`／`END` 之間，內容裡形狀像 sentinel 的字串先換掉；檔案大小沒有上限，讀不到就不啟動 codex-call。沒有 `file`／`diffFile` 時，它（連同 `contextBlock`）就是 Codex 要審的東西，同樣標明是資料。`contextBlock` 與 `contextFile` 可以同時給，兩者都交付（區塊在前）：artifact 指紋那一行要留在 `contextBlock`，因為 args 只存 `contextFile` 的路徑。checkpoint：路徑進 `dirKey`，檔案的位元組進 lens 與 devil's-advocate 的 artifact 雜湊，也進 codex 席次的，context 檔改了，跑讀檔器的席次不接回舊紀錄。engine 查不到檔案在不在（與 `diffFile` 相同）。沒給 `contextFile`（含 `null`、空字串）時，這一項不改任何席次的 prompt 與 checkpoint 目錄（同一版的 #76、#113、#137 改了 prompt）。協定見 `references/checkpoint-protocol.md`。
 - **報告寫出 Codex 用哪個 model 與 effort、由誰呼叫（#43）**。原本 `stats` 只有 `codexServiceTier`，使用者看不出這兩個值，也分不出呼叫是 codex-pro 還是本 plugin 發的。engine 多回報 `stats.codexModel`、`stats.codexEffort` 與 `stats.codexVia`（發出呼叫的程式：`codex-call`；`codexMode: "repo"` 時是 `pai-codex-repo`，#125），語意比照 `codexServiceTier`：交給 codex 席次的值，那一席被略過或出錯時照樣回報，codex 關閉時是 `null`，不是後端回報的值。`ensemble-code-review`、`ensemble-academic-review`、`ensemble-compose` 的報告在 lens 來源那一行之後印一行 Codex 執行行（`ensemble-eval --codex` 印在評分表前面），格式在 `references/codex-governance.md`；`ensemble-code-review` 的報告範本原本把 Codex 的模型名寫死，一併拿掉。這一項不改 codex 席次的命令與 prompt，也不改存檔鍵。
 
@@ -344,7 +354,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
   沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
-- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 892 個。892 個都確認對得到程式碼，新加的
+- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 922 個。922 個都確認對得到程式碼，新加的
   以相關測試逐一確認被抓到；`mutation-cache.json` 仍是併入之前量的，下一次全輪會重跑鍵對不上的那些。
 - **`ensemble-minutes-review` 的 `--replicas` 與 `--model` 會生效（#20）**。兩個旗標一直寫在參數提示裡，內文卻沒有解析，給了也照跑 1 份、`sonnet`。現在 `--replicas` 預設 1；`--model` 沒給時用 `PAI_AGENT_MODEL`，也沒設時仍是 `sonnet`，值不在 `sonnet|opus|haiku|fable` 就停下來。
 - **同一個檔、同一個標題的兩處問題，合併後不再只剩一處（#27）**。engine 以「檔案＋標題」（沒有檔案時以「lens＋標題」）合併 finding，只留嚴重度最高的一筆。審閱者在 `a.py` 第 10 行與第 90 行各報一筆「缺少輸入驗證」時，報告只有第 10 行，看不出還有另一處。現在留下的那筆在 `body` 結尾列出另一處的行號、lens、嚴重度與內容（`Also reported at line 90 (codex, HIGH):`）；兩筆都沒有行號而內容不同時也一樣，例如兩則標題相同、原因不同的 Codex 失敗回報。同一行，或沒有行號而內容相同，視為同一處，結果與之前逐字相同。finding 的筆數、欄位、順序與 verdict 不變。
