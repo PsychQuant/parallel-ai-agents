@@ -18,8 +18,8 @@ setup() {
 resolve() { (cd "$FX/proj/${1:-.}" && env HOME="$FX/home" bash "$FX/resolve.sh"); }
 
 # $1 = defaults.json 的內容；裝在解析命令會找的 cache 位置
-codex_pro() {
-  local d="$FX/home/.claude/plugins/cache/codex-pro/codex-pro/1.2.3/references"
+codex_pro() { # $2 = 版本，預設 1.2.3
+  local d="$FX/home/.claude/plugins/cache/codex-pro/codex-pro/${2:-1.2.3}/references"
   mkdir -p "$d"
   printf '%s\n' "$1" > "$d/defaults.json"
 }
@@ -50,6 +50,16 @@ profile() {
   # 只裝不加 marketplace 會失敗，所以兩步都要有，順序也要對
   [[ "$stderr" == *"claude plugin marketplace add PsychQuant/codex-pro"*"claude plugin install codex-pro@codex-pro"* ]]
   [[ "$stderr" == *"--no-codex"* ]]
+}
+
+@test "#49 codex-pro 太舊：非零、stdout 空、stderr 說出裝的版本，更新也是兩步（先更新 marketplace 目錄）" {
+  codex_pro '{"model":"m","effort":"e"}' 0.6.0
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"0.6.0 < 0.7.0"* ]]
+  # claude plugin update 只跟本機的 marketplace 目錄比，不會先抓新的：少了第一步，它會說已經是最新版
+  [[ "$stderr" == *"claude plugin marketplace update codex-pro"*"claude plugin update codex-pro@codex-pro"* ]]
 }
 
 # 預設就開 Codex 的 skill（args 範本寫死 "codexEnabled": true，argument-hint 沒有 --codex）：
