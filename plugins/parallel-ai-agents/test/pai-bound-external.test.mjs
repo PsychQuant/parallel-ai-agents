@@ -125,6 +125,11 @@ const MASKED = [
     `socks5://[REDACTED]${AT}h/x redis://[REDACTED]${AT}h "u":"http:\\/\\/[REDACTED]${AT}h\\/x"`],
   ['值從下一行開始，行首有輪詢命令加的「| 」', 'FAILED HTTP 401: {\n|   "api_key":\n|     "abcdefghijk",\n|   \'email\'\n| : \'x y z\',\n|   "request_id": "r-1"\n| }', ['abcdefghijk', 'x y z'],
     'FAILED HTTP 401: {\n|   "api_key":\n|     "[REDACTED]",\n|   \'email\'\n| : \'[REDACTED]\',\n|   "request_id": "r-1"\n| }'],
+  // codex-call 的 sanitizer 先加一層「| 」，輪詢命令再加一層；pai-codex-repo 引用 CLI 的 stderr 時加「codex| 」
+  ['同上，前綴有兩層', 'FAILED 400 HTTP 400: {"api_key":\n| | "abcdefghijk",\n| | \\"token\\":\n| |   \\"escapedvalue\\", \'email\':\n| | \'x y z\'}', ['abcdefghijk', 'escapedvalue', 'x y z'],
+    'FAILED 400 HTTP 400: {"api_key":\n| | "[REDACTED]",\n| | \\"token\\":\n| |   \\"[REDACTED]\\", \'email\':\n| | \'[REDACTED]\'}'],
+  ['同上，前綴是「codex| 」，也可能再包一層', 'codex| {"api_key":\ncodex|   "abcdefghijk"}\n| codex| {"token":\n| codex| "secondvalue"}', ['abcdefghijk', 'secondvalue'],
+    'codex| {"api_key":\ncodex|   "[REDACTED]"}\n| codex| {"token":\n| codex| "[REDACTED]"}'],
   // 以下每一列守一條規則：突變測試把那條規則整條刪掉時，原有的測試都還是綠的
   ['Cookie／Authorization 標頭遮到行尾，不只第一個字', 'Cookie: theme=dark; sid=SESS99 (exit code 2)\nAuthorization: Digest a="u", response="DIG99"', ['SESS99', 'DIG99'],
     'Cookie: [REDACTED] (exit code 2)\nAuthorization: [REDACTED]'],
@@ -161,7 +166,7 @@ test('有界：1 MiB 的輸入（反引號、sentinel、長行、很多行）→
   for (const [name, text] of [['反引號', '`'.repeat(1 << 20)], ['sentinel', '<<<PAI_ENSEMBLE_X_END>>>'.repeat(40000)],
     ['長行', 'FAILED 2 ' + 'a'.repeat(1 << 20)], ['很多行', 'line\n'.repeat(200000)],
     // 規則裡會重複的部分各給一個長輸入：退化成指數回溯時，filter 自己的 5 秒逾時會讓這裡變紅
-    ['key 之後很多換行', '"token":' + '\n'.repeat(9000) + 'x'], ['key 之後很多「| 」', '"token":' + '\n| '.repeat(3000) + 'x'],
+    ['key 之後很多換行', '"token":' + '\n'.repeat(9000) + 'x'], ['key 之後很多「| 」', '"token":' + '\n| '.repeat(3000) + 'x'], ['key 之後同一行很多「| 」', '"token":\n' + '| '.repeat(4000) + 'x'], ['key 之後很多「codex| 」', '"token":' + '\n| codex| '.repeat(800) + 'x'],
     ['網址帳密的開頭', '://' + 'a'.repeat(9000)], ['bearer 後很多空白', 'bearer' + ' '.repeat(9000) + '!']]) {
     const t0 = performance.now()
     const r = filter(text)
