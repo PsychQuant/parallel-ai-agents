@@ -125,6 +125,8 @@ const MASKED = [
     `socks5://[REDACTED]${AT}h/x redis://[REDACTED]${AT}h "u":"http:\\/\\/[REDACTED]${AT}h\\/x"`],
   ['值從下一行開始，行首有輪詢命令加的「| 」', 'FAILED HTTP 401: {\n|   "api_key":\n|     "abcdefghijk",\n|   \'email\'\n| : \'x y z\',\n|   "request_id": "r-1"\n| }', ['abcdefghijk', 'x y z'],
     'FAILED HTTP 401: {\n|   "api_key":\n|     "[REDACTED]",\n|   \'email\'\n| : \'[REDACTED]\',\n|   "request_id": "r-1"\n| }'],
+  ['同上，codex-call 自己也加了一層「| 」（契約 §1 (4)），stdout 上是兩層', 'FAILED 401 HTTP 401: {\n| | "user_name":\n| | "alice liddell", "k": 1,\n| | "api_key"\n| | : \n| |   "abcdefghijk"\n| | }', ['alice', 'abcdefghijk'],
+    'FAILED 401 HTTP 401: {\n| | "user_name":\n| | "[REDACTED]", "k": 1,\n| | "api_key"\n| | : \n| |   "[REDACTED]"\n| | }'],
   // 以下每一列守一條規則：突變測試把那條規則整條刪掉時，原有的測試都還是綠的
   ['Cookie／Authorization 標頭遮到行尾，不只第一個字', 'Cookie: theme=dark; sid=SESS99 (exit code 2)\nAuthorization: Digest a="u", response="DIG99"', ['SESS99', 'DIG99'],
     'Cookie: [REDACTED] (exit code 2)\nAuthorization: [REDACTED]'],

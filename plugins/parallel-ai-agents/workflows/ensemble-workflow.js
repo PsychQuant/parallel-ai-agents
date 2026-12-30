@@ -578,9 +578,10 @@ const PEM_RE = /-----BEGIN [A-Z0-9 ]*-----[^\uE000]*?(?:-----END [A-Z0-9 ]*-----
 //   group 2 — double-quoted value ("token": "…", token="…");
 //   group 3 — single-quoted value ('client_secret': '…').
 // The value's END is found by scanQuotedEnd (a scanner, not a regex, so each value is walked once).
-// KV_SEP: the separator may run over a line break, and the next line may start with the `| ` that the
-// poll command puts in front of every continuation line of a FAILED reason (see codexPollCommand).
-const KV_GAP = String.raw`(?:\s|(?<=\n)\|)*`
+// KV_SEP: the separator may run over a line break, and the next line may start with `| `, up to three
+// times: codex-call puts one in front of every continuation line of backend text, and the poll command
+// one more in front of every continuation line of a FAILED reason (see codexPollCommand).
+const KV_GAP = String.raw`(?:\s|(?<=\n(?:\| ){0,2})\|)*`
 const KV_SEP = `${KV_GAP}[:=]${KV_GAP}`
 const QUOTED_OPEN_RE = new RegExp(
   String.raw`(?<!\\)\\+"${SECRET_KEY}\\+"${KV_SEP}(\\+)"` +
