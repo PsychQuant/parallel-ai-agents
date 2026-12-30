@@ -80,7 +80,7 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 
 ## 為什麼
 
-單一 AI 審閱有盲點且會自我說服。讓**兩個模型家族**（Claude + Codex）互相看不到對方結果地獨立審一遍，再交叉比對，共識的部分可信度高、分歧的部分正是該人工複查的地方。Codex 走 `bin/codex-call`（Swift script，直接 HTTP）而非 `codex exec` subprocess，解決 hang 問題並避開 Python 版本飄移。
+單一 AI 審閱有盲點且會自我說服。讓**兩個模型家族**（Claude + Codex）互相看不到對方結果地獨立審一遍，再交叉比對，共識的部分可信度高、分歧的部分正是該人工複查的地方。Codex 預設走 `bin/codex-call`（Swift script，直接 HTTP）而非 `codex exec` subprocess，解決 hang 問題並避開 Python 版本飄移。要 Codex 自己讀整個 repo 時，`ensemble-code-review` 與 `ensemble-compose` 帶 `--codex-repo`，這時才在唯讀 sandbox 裡跑一次有時限的 `codex exec`。
 
 ## Repo 結構
 

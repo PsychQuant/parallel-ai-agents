@@ -775,6 +775,8 @@ test('#52 prompt：失敗回報在結果之後帶 codex-call 的花費行（poll
   assert.match(p, /the poll that gave FAILED or TIMEOUT, or the --abort you ran after `PAI_CODEX_POLL_CAP` or `PAI_CODEX_NO_ANSWER`/)
   assert.ok(p.includes('`spent unknown: codex-call printed no cost line (model=model-x effort=low)`'), '沒有花費行時沒有規定寫法，或沒帶 model／effort')
   assert.match(p, /Never estimate a number/)
+  // 印了 DONE 而檔案不能用時 codex-call 不印花費行，只有用量行（stderr）
+  assert.match(p, /After `DONE but output unusable` codex-call prints no such line: copy the line starting with `\[codex-call\] usage ` that the DONE poll printed on stderr instead\. If neither line was printed, write `spent unknown/)
   assert.ok(p.indexOf('[codex-call] spent ') < p.indexOf('Then quote the stderr of the invocation the result came from'), '花費行要排在 stderr 之前：body 是頭部優先截斷')
 })
 
@@ -4108,8 +4110,11 @@ test('#73 T8e step 3、4 規定的每一種結果行、codex-call 與 pai-codex-
   assert.ok(repo.includes("'codex| ' + "), 'pai-codex-repo 的 log 尾段換了前綴')
   repoReasons.push('FAILED KeyError: x\ncodex| error: unexpected status')
   assert.ok(new Set(callReasons).size >= 3 && new Set(repoReasons).size >= 3, JSON.stringify({ callReasons, repoReasons }))
+  // 第 1 步自己失敗時印在 stderr 的兩種開頭：打包器的訊息，與命令組不出 prompt 檔
+  assert.ok(read('pai-codex-bundle').includes("printf 'pai-codex-bundle: %s"), 'pai-codex-bundle 的訊息換了前綴')
+  const stepOne = ['pai-codex-bundle: no such file or directory: x', 'PAI_CODEX_ARTIFACT_UNREADABLE: the temporary prompt file could not be created']
   for (const { args, lines } of [
-    await own({ profile: 'code', file: '/x' }, 10, [...callReasons, 'FAILED status missing', 'PAI-BUNDLE-TRUNCATED: gaps: x=1', 'PAI-BUNDLE-IGNORED-ROOT: x']),
+    await own({ profile: 'code', file: '/x' }, 10, [...callReasons, 'FAILED status missing', 'PAI-BUNDLE-TRUNCATED: gaps: x=1', 'PAI-BUNDLE-IGNORED-ROOT: x', ...stepOne]),
     await own(REPO_ARGS, 9, [...repoReasons, 'pai-codex-repo: no such run', 'PAI-CODEX-REPO: codex=x']),
   ]) {
     for (const line of lines) {
@@ -4134,7 +4139,9 @@ test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或
     { severity: 'INFO', title: 'Failure text is documented twice', file: 'docs/x.md', body: `FAILED 429 x (exit code 2)\n${body}` },
     { severity: 'HIGH', title: 'Quota errors are retried for ever', file: null, body: `FAILED 429 x (exit code 2)\n${body}` },
     // 條列裡以程式名開頭的一項是一般的敘述（#125）
-    { severity: 'INFO', title: 'Error messages differ between the two programs', file: null, body: `- codex-call: prints run not found\n- pai-codex-repo: prints unknown run id\n${body}` },
+    { severity: 'INFO', title: 'Error messages differ between the two programs', file: null, body: `- codex-call: prints run not found\n- pai-codex-repo: prints unknown run id\n- pai-codex-bundle: prints nothing\n${body}` },
+    // 測試工具印的失敗數量不是 codex-call 的「FAILED <狀態碼>」
+    ...['FAILED 3 of 10 specs', 'FAILED 2 tests, 5 passed', 'FAILED 1 failed, 5 passed'].map((l) => ({ severity: 'INFO', title: `Suite result: ${l.slice(0, 12)}`, file: null, body: `${l}\n${body}` })),
     { severity: 'HIGH', title: "Repo mode: 'cross-model pass incomplete' hides the reason", file: 'workflows/ensemble-workflow.js', body: `* pai-codex-repo: prints FAILED\n${body}` },
   ]) {
     const { out, f } = await codexFindingTitled(real, (x) => x.title === real.title)
