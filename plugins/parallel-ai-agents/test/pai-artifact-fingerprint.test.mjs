@@ -654,7 +654,7 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
   const table = {
     'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]], [{ ...none, GROUND_TRUTH: [b], CONTEXT_FILE: c }, [a, b, c]]],
     'code-review': [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, CONTEXT_FILE: b }, [a, b]]],
-    compose: [[{ ...none }, [a]]],
+    compose: [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'lecture-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'minutes-review': [[{ ...none, SRT_FILE: b }, [a, b]], [{ FILE: a, SRT_FILE: b }, [a, b]], [{ ...none, SRT_FILE: b, DOCS: [c] }, [a, b, c]]],
   }
@@ -673,6 +673,25 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
       }
     }
   }
+  rmSync(d, { recursive: true, force: true })
+})
+
+test('文件：指紋命令有選填輸入的 skill 都寫明變數要換成字面值——沒設時工具以 0 結束、少算一個檔（#117、#156）', () => {
+  const d = scratch()
+  const [a, b] = ['main', 'ctx'].map((n) => { const p = join(d, n); writeFileSync(p, n + '\n'); return p })
+  let n = 0
+  for (const s of readdirSync(join(ROOT, 'skills'))) {
+    const para = readFileSync(join(ROOT, 'skills', s, 'SKILL.md'), 'utf8').match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)
+    const cmd = para && para[0].match(/`("\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/pai-artifact-fingerprint"[^`]*)`/)[1]
+    if (!cmd || !/:\+|\]\+/.test(cmd)) continue
+    n++
+    // 為什麼要寫：選填的那幾個在另一次呼叫設，這一次就不在，而工具不會報錯
+    const r = spawnSync('bash', ['-c', `FILE='${a}'; FILE_OR_DIR='${a}'; ${s.includes('minutes') ? `SRT_FILE='${b}'; ` : ''}${cmd}`], { env: { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT }, encoding: 'utf8' })
+    assert.equal(r.status, 0, `${s}：${r.stderr}`)
+    assert.equal(r.stdout.trim(), s.includes('minutes') ? fp(a, b) : fp(a))
+    assert.match(para[0], /命令裡的變數都換成路徑的字面值[^。]*每次 Bash 呼叫都是新的 shell/, `${s} 沒有寫變數要換成字面值`)
+  }
+  assert.equal(n, 5)
   rmSync(d, { recursive: true, force: true })
 })
 
@@ -740,7 +759,17 @@ test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 d
   assert.ok(m, '協定找不到 diff 模式的重算命令')
   assert.match(protocol, /\*\*接回時工具失敗\*\*（[^）]*`pai-build-diff` 以 0 與 3 以外的碼結束也算/)
   const skill = readFileSync(join(ROOT, 'skills', 'ensemble-code-review', 'SKILL.md'), 'utf8')
-  assert.match(skill.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)[0], /0 與 3 以外是工具失敗/)
+  const para = skill.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)[0]
+  assert.match(para, /0 與 3 以外是工具失敗/)
+  // 開始審閱時的參數從 SKILL.md 抽出來展開，不另抄一份：兩邊不一致時，有 context 檔的審閱永遠接不回來
+  const start = para.match(/diff 模式：hash 是同一個工具對 `([^`]+)` 的輸出/)
+  assert.ok(start, 'SKILL.md 找不到 diff 模式開始審閱時的參數')
+  const startArgs = (diffFile, context) => {
+    const env = { ...process.env, DIFF_FILE: diffFile }
+    delete env.CONTEXT_FILE
+    if (context) env.CONTEXT_FILE = context
+    return execFileSync('bash', ['-c', `printf '%s\\0' ${start[1]}`], { env, encoding: 'utf8' }).split('\0').slice(0, -1)
+  }
   const d = scratch()
   const repo = join(d, 're po'), tmp = join(d, 'tmp'), ctx = join(d, 'con text')
   for (const p of [repo, tmp]) mkdirSync(p)
@@ -762,8 +791,9 @@ test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 d
   // 與開始審閱時的做法比：mktemp 建的檔（0600）加上選填的 context 檔
   const diff = join(d, 'diff')
   writeFileSync(diff, execFileSync('bash', [join(ROOT, 'bin', 'pai-build-diff'), '-C', repo, '--diff']), { mode: 0o600 })
-  assert.equal(run(['--diff']).stdout.trim(), fp(diff))
-  assert.equal(run(['--diff'], ctx).stdout.trim(), fp(diff, ctx))
+  assert.deepEqual(startArgs(diff, ctx), [diff, ctx])
+  assert.equal(run(['--diff']).stdout.trim(), fp(...startArgs(diff)))
+  assert.equal(run(['--diff'], ctx).stdout.trim(), fp(...startArgs(diff, ctx)))
   const none = run(['--commits', '1'])
   assert.equal(none.status, 3, '現在沒有變更要回 3')
   assert.equal(none.stdout, '')

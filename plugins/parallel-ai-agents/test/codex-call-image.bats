@@ -132,6 +132,27 @@ payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload
   [[ "$output" != *"input_image"* ]]
 }
 
+@test "symlink to a file over 20 MB is refused: the limit is on the bytes read, not on the size of the link" {
+  ln -s "$T/huge.png" "$T/link.png"
+  run payload --image "$T/link.png" "p"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"link.png"* ]]
+  [[ "$output" == *"20 MB"* ]]
+  [[ "$output" != *"input_image"* ]]
+}
+
+@test "20 MB exactly passes the size check, one byte more does not" {
+  # 都不是圖：剛好 20 MB 的要走到「檔頭不對」才算過了大小那一關
+  head -c 20971520 /dev/zero >"$T/limit.png"
+  run payload --image "$T/limit.png" "p"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not a PNG, JPEG, WebP or GIF"* ]]
+  printf '\0' >>"$T/limit.png"
+  run payload --image "$T/limit.png" "p"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"20 MB"* ]]
+}
+
 @test "text file with an image extension is refused by its header" {
   run payload --image "$T/note.png" "p"
   [ "$status" -ne 0 ]

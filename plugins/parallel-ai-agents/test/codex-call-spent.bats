@@ -222,6 +222,16 @@ within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec
   [ "$status" -eq 2 ]; [ "$output" = "FAILED status missing" ]
   within 30 "$BIN" --abort "$b"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+  # meta 讀不到等同損毀：worker 還活著時，--poll 終止它，不是停住也不是一直回 RUNNING；契約 §6 要寫得一樣
+  detach --_selftest-sleep 60; a="$id"
+  rm "$BASE/$a/meta.json"; mkfifo "$BASE/$a/meta.json"
+  within 30 "$BIN" --poll "$a"
+  [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ]
+  local contract="${BATS_TEST_DIRNAME}/../references/codex-call-contract.md"
+  grep -qF '`meta.json` 讀不到等同損毀，worker 還活著時下一次 `--poll` 終止它、印 `TIMEOUT`' "$contract"
+  grep -qF '`status` 讀不到等同缺失，worker 結束後的 `--poll` 印 `FAILED status missing`' "$contract"
+  run grep -cE 'mkfifo <run>/(meta\.json|status)' "$contract"
+  [ "$output" = 0 ]
 }
 
 @test "--abort of a run whose claim file cannot be trusted does not promise that the GC will remove it" {

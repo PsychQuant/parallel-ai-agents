@@ -150,3 +150,19 @@ assert d["lenses"][0].get("override") is True, d["lenses"]
   run "$BIN"
   [ "$status" -eq 2 ]
 }
+
+@test "user 層的 CSV 編碼壞掉 → corrupt 並警告、寫出是哪個檔，pack 層照常" {
+  mkpack psychquant 0.1.0
+  printf 'key,focus\na,fa\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nb,\377\376\n' > "${USERDIR}/code.csv"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py '
+import json,sys
+d=json.loads(sys.argv[1])
+assert [x["key"] for x in d["lenses"]]==["a"], d["lenses"]
+assert {l["name"]:l["status"] for l in d["layers"]}=={"pack":"ok","user":"corrupt"}, d["layers"]
+assert len(d["warnings"])==1 and "userlens/code.csv" in d["warnings"][0], d["warnings"]
+' "$output"
+}

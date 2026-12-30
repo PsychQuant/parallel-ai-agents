@@ -21,7 +21,7 @@
 
 ## 審閱架構（雙 backend，findings 形狀一致）
 
-預設 **Backend A — Workflow harness**（`workflows/ensemble-workflow.js`）：distinct-lens reviewers（× `replicas`）+ devil's-advocate（讀同儕**完稿**反駁）+ 可選 Codex 跨模型盲驗 → pure-JS mergeDedup + **fail-closed**（core lens／DA 缺席 = HIGH integrity，不可假 PASS）。reviewer 數是資料（lens 陣列 × replicas），可大量 fan-out（硬上限 `MAX_AGENTS`）。
+預設 **Backend A — Workflow harness**（`workflows/ensemble-workflow.js`）：distinct-lens reviewers（× `replicas`）+ devil's-advocate（等同儕結束，看每則 finding 的標題來反駁）+ 可選 Codex 跨模型盲驗 → pure-JS mergeDedup + **fail-closed**（core lens／DA 缺席 = HIGH integrity，不可假 PASS）。reviewer 數是資料（lens 陣列 × replicas），可大量 fan-out（硬上限 `MAX_AGENTS`）。
 
 ```
 ensemble（以 code profile 為例）
@@ -29,8 +29,8 @@ ensemble（以 code profile 為例）
 │   ├── architecture — 設計、API、依賴
 │   ├── correctness — 邏輯、bug、edge case
 │   └── security — 攻擊者視角
-├── devil's-advocate — 讀上面完稿、反駁「通過/LOW」（downstream node，非 live SendMessage）
-└── Codex（model 與 effort 由 codex-pro 治理契約解析，沒有內建預設（references/codex-governance.md，#23、#49）；跨模型盲驗，--codex 開）
+├── devil's-advocate — 看上面每則 finding 的標題、反駁「通過/LOW」（downstream node，非 live SendMessage；收不到 contextBlock，#116）
+└── Codex（model 與 effort 由 codex-pro 治理契約解析，沒有內建預設（references/codex-governance.md，#23、#49）；跨模型盲驗；code-review 與 academic-review 預設開、--no-codex 關，其他 skill 以 --codex 開）
 ```
 
 skill 以名字 `parallel-ai-agents:pai-ensemble` 呼叫這支 harness，不傳 plugin 目錄裡的路徑（預設權限下 Workflow 會拒絕，#154），啟動後核對載入的 script 是不是這一支。呼叫方式、核對與各種失敗的處置：`references/engine-dispatch.md`。

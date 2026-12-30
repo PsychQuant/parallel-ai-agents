@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# 同一個 PR 推新版本時，取消舊版本還在排隊或執行的測試，把 macOS 名額讓出來。
+# 推到 main 與手動執行以 run_id 分組，每次都不同，不會互相取消。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   shellcheck-bats:
     runs-on: ubuntu-latest
@@ -174,4 +180,16 @@ jobs:
             grep -E "^ok [0-9]+ $anchor" "$TAP" | grep -qv '# skip' \
               || { echo "::error::macOS anchor case did not run and pass: $anchor"; exit 1; }
           done
+          exit "$rc"
+
+      # The engine writes the shell commands the agents run (context masking with `sed -E`, scratch cleanup with
+      # `find`), and most users run them on macOS: check them against the BSD tools here, not only on ubuntu.
+      # Same for the repository mode wrapper, which is Python around `codex`.
+      - name: node (engine and the commands it writes) and bats (pai-codex-repo) against the BSD userland
+        if: ${{ !cancelled() && steps.install-bats.outcome == 'success' }}
+        shell: bash
+        run: |
+          rc=0
+          node test/ensemble-workflow.test.mjs || rc=1
+          bats --formatter tap test/pai-codex-repo.bats || rc=1
           exit "$rc"
