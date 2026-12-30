@@ -2554,13 +2554,16 @@ def names_audit(run, rec, yaml_env, bash):
             return ["稽核的執行逾時（什麼都沒有真的執行，不該逾時）"]
         dbg, argv, trapv, err = got
         seen = collections.Counter(_names_first_word(x) for x in dbg)
+        # bash 的錯誤一起印：重導向到開不了的檔（例如別的使用者留下的 `/tmp/…`）時命令不執行，看起來像分岔，錯誤文字說得出原因
+        why = "；bash 的錯誤：%s" % err.strip()[:200] if err.strip() else ""
         if seen != names:
             out.append("命令全部%s時，bash 執行而 lint 沒認定的命令名 %s、lint 認定而 bash 沒執行的 %s%s"
-                       % ("失敗" if mode else "成功", dict(seen - names), dict(names - seen), "；bash 的錯誤：%s" % err.strip()[:200] if err.strip() else ""))
+                       % ("失敗" if mode else "成功", dict(seen - names), dict(names - seen), why))
         for what, want, have in (("命令", argvs, argv), ("EXIT trap 動作裡的命令", traps, trapv)):
             missing, extra = _names_match(want, have)
             if missing or extra:
-                out.append("命令全部%s時，%s的 argv：lint 認定而 bash 沒有的 %s、bash 有而 lint 沒認定的 %s" % ("失敗" if mode else "成功", what, missing[:4], extra[:4]))
+                out.append("命令全部%s時，%s的 argv：lint 認定而 bash 沒有的 %s、bash 有而 lint 沒認定的 %s%s"
+                           % ("失敗" if mode else "成功", what, missing[:4], extra[:4], why))
     return out
 
 
