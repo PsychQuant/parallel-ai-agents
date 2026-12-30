@@ -19,6 +19,9 @@ harness 讀不到」的那兩層，結果由 skill 併進 `args.customLenses`。
 
 CSV 解析一律委派 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats 覆蓋的單一真相源）。
 
+`warnings` 除了各層損壞的警告，還有個人 lens（層 ③）與公共層（內建清單、已安裝的 pack）撞名或內容相同時的提示
+（#41，見 `public_layer_hints`）：以「提示：」開頭，只供報表照印；`lenses`／`layers` 不因此改變，也不動任何檔案。
+
 status 語意（對應 spec D5「缺席與損壞分開處理」）：
   absent       沒裝 → 靜默，不產生 warning
   ok           正常
@@ -47,11 +50,14 @@ version 是被選中的**實際目錄名**（含 prerelease／build 後綴），
 版本目錄名以 semver 2.0.0 **整串**比對，排序依 §11 —— 與 pai-lenses 的 validate.py 同一套。
 
 環境變數（測試注入用；預設值即正式路徑）：
-  PAI_LENS_CACHE_ROOT  預設 ~/.claude/plugins/cache
-  PAI_USER_LENS_DIR    預設 ~/.claude/pai-lenses
+  PAI_LENS_CACHE_ROOT  預設是 Claude Code 實際放 plugin 的地方：設了 CLAUDE_CODE_PLUGIN_CACHE_DIR 是它底下的
+                       cache/，設了 CLAUDE_CONFIG_DIR 是它底下的 plugins/cache/，都沒設是 ~/.claude/plugins/cache
+                       （前兩個是 Claude Code 自己的變數，同時設時前者優先；2.1.358 實測）
+  PAI_USER_LENS_DIR    預設 ~/.claude/pai-lenses（這是本 plugin 自己的目錄，不跟著 CLAUDE_CONFIG_DIR 移動）
 
 退出碼：0（含全部缺席）；2 用法錯。
 """
+import csv
 import hashlib
 import json
 import os
@@ -59,10 +65,14 @@ import re
 import stat
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 PACK_PLUGIN = "pai-lenses"
 PARSER = Path(__file__).resolve().parent / "pai-parse-lens-csv"
+# 內建 lens（層 ①）的唯讀投影，由 `references/regen-builtin-lenses.sh` 從 harness 的 PROFILES 產生、CI 擋漂移。
+# 只用來比對撞名（#41），內建 lens 照舊由 harness 自己供給。
+BUILTIN_CATALOG = Path(__file__).resolve().parent.parent / "references" / "builtin-lenses.csv"
 
 # ── semver：與 `plugins/pai-lenses/scripts/validate.py` 的 `SEMVER` + `version_tuple` **逐字同義**（#56）──
 # 先前這裡是 `^(\d+)\.(\d+)\.(\d+)` + `match()`（prefix match）、key 只取 core（丟掉 prerelease）：
@@ -98,8 +108,11 @@ PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 # 64 遠高於任何 PROFILES key，也遠低於任何檔案系統的上限。
 PROFILE_MAX_LEN = 64
 ORPHAN_MARKER = ".orphaned_at"
+KEY_SHOWN = 80      # 提示裡顯示的 key 的長度上限（shown_key）
 # `ambiguous` 補救文字的收斂條件補充（#78）：不必真的只剩一份，剩下的幾份內容相同就會直接載入。
 SAME_OK = "（或剩下的幾份 `lenses/` 逐檔相同 —— 那時不必再移除，會直接載入）"
+ELSEWHERE = ("uninstall 說那一份不在這個 scope 時，它是別的專案裝的：到那個專案的目錄加 `--scope project`（或 `local`）"
+             "再執行一次，專案路徑見 plugins 目錄裡 `installed_plugins.json` 的 `projectPath`。")
 
 
 def version_key(v):
@@ -204,7 +217,7 @@ def find_pack_dir(cache_root, warnings):
         traceback、exit 1，連層 ③ 都沒蒐集到。
     略過會改變選版（被略過的可能正是最高版），所以每個都印警告。"""
     candidates = []
-    live_seen = orphan_seen = skipped_seen = False
+    live_seen = skipped_seen = False
 
     def skip(path, why):
         nonlocal skipped_seen
@@ -213,14 +226,26 @@ def find_pack_dir(cache_root, warnings):
 
     try:
         cache_real = cache_root.resolve()
-        homes = sorted(cache_root.glob(f"*/{PACK_PLUGIN}")) if cache_root.is_dir() else []
+        markets = sorted(cache_root.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return None, None, "absent", None
     except OSError as e:
         warnings.append(f"無法讀取 plugin cache（{cache_root}）：{e} —— 層 ② 已略過。")
         return None, None, "absent", None
+    homes = []
+    for market in markets:
+        # 逐一 stat 而不是 glob：glob 會吞掉不可搜尋的 marketplace 目錄，看起來像沒裝。
+        home = market / PACK_PLUGIN
+        try:
+            if stat.S_ISDIR(os.stat(home).st_mode):
+                homes.append(home)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            # 連裡面有沒有 pack 都不知道，不算「裝了但不可用」；但可能藏著最高版，所以要說。
+            warnings.append(f"看不到 {market} 裡有沒有 {PACK_PLUGIN}（{e.strerror or e}），略過這個 marketplace（不參與選版）。")
     for home in homes:
         try:
-            if not home.is_dir():
-                continue
             children = list(home.iterdir())
         except OSError as e:
             skip(home, f"無法列出內容（{e.strerror or e}）")
@@ -248,7 +273,6 @@ def find_pack_dir(cache_root, warnings):
                 skip(child, f"無法判斷是否為孤兒（{e.strerror or e}；多半是權限）")
                 continue
             if orphan:
-                orphan_seen = True
                 continue
             live_seen = True
             key = version_key(child.name)
@@ -262,14 +286,25 @@ def find_pack_dir(cache_root, warnings):
             if not same:
                 return None, None, "ambiguous", (winners, why)
         return winners[0], winners[0].name, "ok", None
-    # 只剩孤兒 = Claude Code 已解除安裝、還沒清掉的殘留 → 沒裝（靜默）
-    if orphan_seen and not live_seen and not skipped_seen:
+    # 沒有任何現役或被略過的版本目錄（空的 pai-lenses/、或只剩孤兒 = Claude Code 已解除安裝、
+    # 還沒清掉的殘留）→ 沒裝（靜默）
+    if not live_seen and not skipped_seen:
         return None, None, "absent", None
-    # 有 pai-lenses 目錄卻挑不出 semver 版本 = 裝了但不可用，不是沒裝。
-    # detail "skipped"：唯一的現役候選都被上面略過了（理由已在 warnings），不是 plugin.json 缺 version。
-    if homes:
-        return None, None, "unversioned", ("skipped" if skipped_seen and not live_seen else None)
-    return None, None, "absent", None
+    # 有版本目錄卻挑不出 semver 版本 = 裝了但不可用，不是沒裝。有目錄被上面略過時（理由已在 warnings），
+    # 成因可能是略過，不能只怪 plugin.json 缺 version："skipped" = 全部被略過，"mixed" = 剩下的都不是 semver。
+    detail = None if not skipped_seen else ("mixed" if live_seen else "skipped")
+    return None, None, "unversioned", detail
+
+
+def default_cache_root():
+    """Claude Code 放 plugin 的 cache 目錄。只看 `~/.claude` 的話，設了這兩個變數的人裝了 pack 也會得到
+    `absent`、沒有警告，看起來像沒裝。`CLAUDE_CODE_PLUGIN_CACHE_DIR` 名字像 cache，指的其實是 plugins 目錄，
+    Claude Code 會展開它開頭的 `~`。"""
+    plugins_dir = os.environ.get("CLAUDE_CODE_PLUGIN_CACHE_DIR")
+    if plugins_dir:
+        return Path(os.path.expanduser(plugins_dir)) / "cache"
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(config_dir) if config_dir else Path.home() / ".claude") / "plugins" / "cache"
 
 
 def ambiguous_warning(tied, why):
@@ -278,7 +313,9 @@ def ambiguous_warning(tied, why):
 
     補救要對任意份數成立（#56 verify R2）：先前「擇一執行 uninstall 只留一份即可」只在恰好兩份時對 ——
     三個 marketplace 同版本時照做還剩兩份；`alpha/1.0.0+a`、`alpha/1.0.0+b`、`beta/1.0.0` 時移除 beta
-    仍然打平。所以依 marketplace 分組，逐組給指令，收斂條件寫成「直到只剩一份」。"""
+    仍然打平。所以依 marketplace 分組，逐組給指令，收斂條件寫成「直到只剩一份」。
+    cache 是整台機器共用的，打平的那一份可能是別的專案以 project／local scope 裝的：在這裡執行 uninstall 會失敗，
+    要回到那個專案的目錄（Claude Code 2.1.358 實測），所以最後一定附 `ELSEWHERE`。"""
     groups = {}
     for p in tied:
         groups.setdefault(p.parent.parent.name, []).append(p)
@@ -291,7 +328,7 @@ def ambiguous_warning(tied, why):
     if len(markets) == 1:
         m = markets[0]
         return (head + f"它們在同一個 marketplace（{m}）且"
-                + scope_hint.format(plugin=PACK_PLUGIN, m=m) + "，直到只剩一份" + SAME_OK + "。")
+                + scope_hint.format(plugin=PACK_PLUGIN, m=m) + "，直到只剩一份" + SAME_OK + "。" + ELSEWHERE)
     parts = "；".join(f"{m}：{len(groups[m])} 份（{', '.join(p.name for p in groups[m])}）" for m in markets)
     cmds = "、".join(f"`/plugin uninstall {PACK_PLUGIN}@{m}`" for m in markets)
     msg = (head + f"它們分屬 {len(markets)} 個 marketplace —— {parts}。"
@@ -300,13 +337,28 @@ def ambiguous_warning(tied, why):
     if multi:
         msg += (f"；若保留的 marketplace 內仍有多份（{', '.join(multi)}）：它們"
                 + scope_hint.format(plugin=PACK_PLUGIN, m="<該 marketplace>"))
-    return msg + "。重複上述步驟直到只剩一份" + SAME_OK + "。"
+    return msg + "。重複上述步驟直到只剩一份" + SAME_OK + "。" + ELSEWHERE
 
 
 def parse_csv(path):
     """→ (lenses, status, warning)。解析委派給 pai-parse-lens-csv。"""
-    if not path or not path.is_file():
+    if not path:
         return [], "absent", None
+    # 不用 is_file()：所在目錄不可搜尋時，Python 3.13 以前丟 PermissionError（traceback、exit 1，
+    # 另一層也沒了），3.14 起回 False（看起來像沒裝）。只有「這個名字不存在」是缺席；
+    # 在、卻讀不到（權限、懸空 symlink、不是一般檔）是損壞，要出聲、不影響另一層。
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return [], "absent", None
+    except OSError as e:
+        return [], "corrupt", f"lens CSV 讀不到（{path}）：{e.strerror or e}"
+    try:
+        regular = stat.S_ISREG(os.stat(path).st_mode)
+    except OSError as e:
+        return [], "corrupt", f"lens CSV 讀不到（{path}，多半是懸空的 symlink）：{e.strerror or e}"
+    if not regular:
+        return [], "corrupt", f"lens CSV 不是一般檔（{path}）"
     proc = subprocess.run(
         [sys.executable, str(PARSER), str(path)],
         capture_output=True, text=True,
@@ -323,6 +375,90 @@ def parse_csv(path):
             "檔案存在卻不貢獻任何 lens，多半是打錯而不是刻意留空。"
         )
     return lenses, "ok", None
+
+
+def builtin_lenses(profile):
+    """內建清單裡這個 profile 的 lens，形狀同 `pai-parse-lens-csv` 的輸出。
+
+    不委派給它：這份清單多一個 `profile` 欄、一檔裝所有 profile，而它不輸出 profile。"""
+    with open(BUILTIN_CATALOG, newline="", encoding="utf-8") as f:
+        return [dict({"key": r["key"].strip(), "focus": r["focus"].strip()},
+                     **({"needsSrt": True} if r["needsSrt"] == "true" else {}))
+                for r in csv.DictReader(f) if r["profile"] == profile]
+
+
+def lens_content(lens):
+    """兩條同 key 的 lens「內容相同」比的是什麼（#41）：`key`、`override`、`_layer` 以外的每一個欄位，
+    也就是現在的 `focus` 與 `needsSrt`。寫成排除法，日後 parser 多出欄位時自動納入，不會誤說「可刪」。
+    `override` 不算內容：它決定要不要取代，不決定 reviewer 收到什麼。
+
+    `focus` 是 CSV 解析後的文字（引號、欄位順序、BOM 都已經不在），頭尾空白由解析器去掉；這裡只再把
+    CRLF／CR 換成 LF（Windows 存檔會改欄內換行）。其餘逐字比，不猜哪些差異「不重要」。"""
+    content = {k: v for k, v in lens.items() if k not in ("key", "override", "_layer")}
+    content["focus"] = content["focus"].replace("\r\n", "\n").replace("\r", "\n")
+    return content
+
+
+def shown_key(key):
+    """提示裡顯示的 key（#41）。key 是 CSV 裡的任意文字、可能來自別人的 pack，而五個 skill 會把提示原文印進報表：
+    壓成一行，看不見的控制與格式字元（ESC、雙向、零寬）換成 �（換掉而不是去掉，才不會看起來像另一個 key），
+    截到 KEY_SHOWN 字元。只影響提示，`lenses` 裡的 key 不動。"""
+    line = "".join("�" if unicodedata.category(c) in ("Cc", "Cf") and not c.isspace() else c for c in key)
+    line = " ".join(line.split())
+    return line if len(line) <= KEY_SHOWN else line[:KEY_SHOWN] + "…"
+
+
+def public_layer_hints(builtin, lenses, pack_version, user_csv):
+    """個人 lens 與公共層撞名、或內容已在公共層時的提示（#41）。只產生文字，不改 `lenses`。
+
+    比對的對象是**實際在跑的公共 lens**，所以先照 harness 的規則疊一遍（先到的勝，標 `override` 的取代；
+    `workflows/ensemble-workflow.js` 的 lensProvenance 迴圈，node 測試對兩邊的結果），再逐條提示：
+      - 同名、內容相同 → 刪掉本機這條，跑的 lens 不變（標了 `override` 也一樣）；
+      - 內容和**另一個名字**的公共 lens 相同（收錄時改了 key）→ 也是已收錄，那條照跑。本機這條原本沒撞名，
+        就是少派一次重複的；撞名而被擋下，跑的 lens 不變；撞名而標了 `override`，被它取代的那條會恢復。
+        疊完才比：公共層那條若被同一個個人檔取代，就沒有第二份在跑；
+      - 同名、內容不同、別處也沒有、沒標 `override` → 它被忽略，一個 agent 都不會派。
+    佔著這個 key 的是同一個檔案前面的個人 lens 時不提示：那不是公共層收錄了它。"""
+    where = {"builtin": "內建清單（層 ①）", "pack": f"已安裝的公共包（{PACK_PLUGIN} {pack_version}）"}
+    user_keys = [l["key"] for l in lenses if l["_layer"] == "user"]
+    before_user = len(builtin) + len(lenses) - len(user_keys)      # 陣列順序：內建、pack、個人
+
+    running, personal = {}, []      # key → (層, 內容)；[(第幾條, 個人 lens, 內容, 它撞到的公共 lens 或 None)]
+    for i, lens in enumerate([dict(l, _layer="builtin") for l in builtin] + lenses):
+        key, content, held = lens["key"], lens_content(lens), running.get(lens["key"])
+        if lens["_layer"] == "user" and (held is None or held[0] != "user"):
+            personal.append((i - before_user + 1, lens, content, held))
+            if held and held[1] == content:
+                continue            # 標了 override 也一樣：在跑的還是公共層那份內容
+        if held is None or lens.get("override"):
+            running[key] = (lens["_layer"], content)
+
+    hints = []
+    for n, lens, content, held in personal:
+        key, override = lens["key"], lens.get("override")
+        name = f"提示：個人 lens「{shown_key(key)}」"
+        # 同檔有好幾條同名的：只寫檔名會讓人連正在生效的那一條也刪掉
+        nth = f" 的第 {n} 條，同檔還有同名的，只指這一條" if user_keys.count(key) > 1 else ""
+        in_file = f"（{user_csv}{nth}）。"
+        if held and held[1] == content:
+            hints.append(f"{name}已收錄，本機可刪 —— {where[held[0]]}已有同名、內容相同的 lens，刪掉後跑的 lens 不變{in_file}")
+            continue
+        if (held is None or override) and running[key][1] != content:
+            continue                # 被同檔後面標 override 的同名 lens 取代，沒在跑
+        twin = next((k for k, (layer, current) in running.items() if layer != "user" and current == content), None)
+        if twin is not None:
+            if held is None:
+                then = "刪掉後那一條照跑，不會同一份清單派兩次"
+            elif override:
+                then = f"它照跑；本機這一條取代了{where[held[0]]}的同名 lens，刪掉後那一條恢復"
+            else:
+                then = f"它照跑；本機這一條被{where[held[0]]}的同名 lens 擋下、沒有跑，刪掉後跑的 lens 不變"
+            hints.append(f"{name}已收錄，本機可刪 —— {where[running[twin][0]]}已有內容相同、"
+                         f"名字不同的 lens「{shown_key(twin)}」，{then}{in_file}")
+        elif held and not override:
+            hints.append(f"{name}沒生效，要取代請標 override —— {where[held[0]]}已有同名、"
+                         f"內容不同的 lens，本機這一條被忽略；想兩條都跑就換一個 key{in_file}")
+    return hints
 
 
 def main():
@@ -348,7 +484,7 @@ def main():
         return 2
 
     cache_root = Path(os.environ.get("PAI_LENS_CACHE_ROOT")
-                      or Path.home() / ".claude" / "plugins" / "cache")
+                      or default_cache_root())
     user_dir = Path(os.environ.get("PAI_USER_LENS_DIR")
                     or Path.home() / ".claude" / "pai-lenses")
 
@@ -362,6 +498,10 @@ def main():
     elif pack_status == "unversioned" and detail == "skipped":
         warnings.append(
             f"{PACK_PLUGIN} 的非孤兒版本目錄全部被略過（理由見上方警告），沒有可載入的版本。本層已略過。"
+        )
+    elif pack_status == "unversioned" and detail == "mixed":
+        warnings.append(
+            f"{PACK_PLUGIN} 沒有可載入的版本：有目錄被略過（理由見上方警告），其餘的目錄名不是 semver。本層已略過。"
         )
     elif pack_status == "unversioned":
         warnings.append(
@@ -395,6 +535,16 @@ def main():
         "version": None,
         "status": user_status,
     })
+
+    # ── 個人 lens 與公共層撞名或內容相同的提示（#41）──
+    if user_status == "ok":
+        try:
+            builtin = builtin_lenses(profile)
+        except (OSError, UnicodeDecodeError, csv.Error, KeyError, AttributeError) as e:
+            builtin = []
+            warnings.append(f"讀不到內建 lens 清單（{BUILTIN_CATALOG}）：{e!r} —— 個人 lens 沒有和內建的比對，"
+                            "載入不受影響。")
+        warnings += public_layer_hints(builtin, lenses, pack_version, user_csv)
 
     json.dump({"lenses": lenses, "layers": layers, "warnings": warnings},
               sys.stdout, ensure_ascii=False)

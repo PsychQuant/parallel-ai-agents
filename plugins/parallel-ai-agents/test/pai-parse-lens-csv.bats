@@ -104,6 +104,13 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   [[ "$output" == *'"key": "perf"'* ]]
 }
 
+@test "中間的 BOM（把帶 BOM 的檔接在後面）→ 欄位頭尾的 U+FEFF 與空白（含全形）一起去掉，只剩 BOM 的 key 算空（同 harness 的 trim()，#41）" {
+  printf 'key,focus\n\xef\xbb\xbfperf,檢查\n \xef\xbb\xbf ,沒有名字\n\xe3\x80\x80\xef\xbb\xbf a\xef\xbb\xbfb\xe3\x80\x80,\xef\xbb\xbf x\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf '[{"key": "perf", "focus": "檢查"}, {"key": "a\xef\xbb\xbfb", "focus": "x"}]')" ]
+}
+
 @test "CRLF 行尾 → 正常解析（csv 模組處理）" {
   printf 'key,focus\r\nperf,檢查\r\n' > "$CSV"
   run "$BIN" "$CSV"
@@ -144,4 +151,27 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   run "$BIN"
   [ "$status" -eq 2 ]
   [[ "$output" == *"用法"* ]]
+}
+
+@test "欄位數多於 header（focus 的逗號沒引號）→ exit 1 並點名第幾列，不輸出被截斷的 lens（#41）" {
+  # 第 3 列照收的話：focus 只剩「檢查授權」，錯位的 true 落在 override，把內建的 security 換掉。
+  printf 'key,focus,needsSrt,override\nok,f1\nsecurity,檢查授權, 工作階段, true, x\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'第 3 列'* ]]
+  [[ "$output" != *'"key"'* ]]
+}
+
+@test "尾端多出來的逗號（多出的欄都是空的）→ 照收" {
+  printf 'key,focus\nperf,"a, b",,\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jlen)" -eq 1 ]
+}
+
+@test "少一個右引號 → exit 1，不把後面的 lens 吞進這一欄（#41）" {
+  printf 'key,focus\nalpha,"look for A, and B\nbeta,"look for C"\ngamma,"look for D"\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *'"key"'* ]]
 }

@@ -58,10 +58,10 @@ R25 之前的「0 存活」對 lint 與 neutralise **結構上沒說任何事**�
 R18 抽樣三個粗靶，三個都藏著細顆粒缺口；R19 拆了三處，R20 的 DA 又在 `errors="replace"` 找到第四處
 （11 個呼叫點 1 個靶）。R21 把它改成**機械不變式**而不是再手寫 9 個靶——見
 `test_every_decoding_call_site_survives_undecodable_bytes`。看到「0 存活」請先問：有沒有哪個靶蓋住了兩個實作？
-`EXPECTED_SURVIVE` 3 個：`_find_pack_at` git 分支的兩個守衛依構造不可達（R12 logic L3 / DA-6，保留為防禦）、
+`EXPECTED_SURVIVE` 的 validate 那一組有 2 個：`_find_pack_at` git 分支的 `old_pack != pack_rel` 依構造不可達（R12 logic L3 / DA-6，保留為防禦）、
 「換回 splitlines()」（LineSanitiser 對每一段獨立判定，過度切段只會過度消毒）。R27 到 R35 另有 lint 的 `<<<` here-string 分支
 （理由是「關掉後落到 `<<` 分支而 delim 為空」）——R37 全輪 mutation 殺掉它：拿掉這個分支後，`<<<<<EOF` 後面的 `<<` 會被登記成 heredoc、對齊錯位，那個論證是錯的。
-**注意這三個是 `mutation_check.py` 的具名靶集合**；`test/opsweep.py`（作者無關的運算子掃描）另有自己的
+**注意這是 `mutation_check.py` 的具名靶集合**；`test/opsweep.py`（作者無關的運算子掃描）另有自己的
 `EXPECTED_SURVIVE`（R40：48 條；R39：46 條；R33 時是 7 條——R32 DA-2 把 `fold_block` 的四條全部撤掉，理由本身就是那個 bug），兩者是不同的集合、不同的判準，不要混著數。R31 起 opsweep 那一組的
 「依構造等價」由 `--verify-expected` 在產生語料（R40：預設組 624＋`--strict` 組 88＝712 檔；R39 時 709 檔、R31 時 468 檔）上逐檔跑出來，不是散文。規則明寫在 mutation_check.py：每一條
 進來的靶都要能回答「關掉它，哪一行輸出會變」（R13 把「pack_name 讀取的 containment」列為預期存活，理由是假的——
@@ -104,6 +104,8 @@ def git(cwd, *args):
 class Fixture:
     """一份真實 repo 的可寫複本 —— 閘門讀的是檔案系統與 git，mock 不了。"""
 
+    VERSIONS = {"parallel-ai-agents": "2.0.0", "pai-lenses": "0.1.0"}
+
     def __init__(self):
         self.dir = pathlib.Path(tempfile.mkdtemp(prefix="pai-validate-"))
         self.repo = self.dir / "repo"
@@ -122,6 +124,12 @@ class Fixture:
             shutil.copytree(
                 plugin_dir, self.repo / "plugins" / plugin_dir.name, symlinks=True,
                 ignore=shutil.ignore_patterns(*skip))
+        # 版本固定成已知值：測試裡的「bump 到 0.3.0／2.99.0」才不會在真的發到那一版時全部變紅
+        #（貢獻者照 README 加一條 lens、bump 版本，CI 卻紅在一支與 lens 無關的測試檔）。
+        for name, version in self.VERSIONS.items():
+            self.edit_json(f"plugins/{name}/.claude-plugin/plugin.json",
+                           lambda d, v=version: d.__setitem__("version", v))
+            self.set_entry(name, version=version)
         git(self.repo, "init", "-q", ".")
         git(self.repo, "config", "user.email", "t@t")
         git(self.repo, "config", "user.name", "t")
@@ -718,20 +726,59 @@ class ValidateTest(unittest.TestCase):
         out = self.assertRed(contains="相對路徑")
         self.assertNotIn("沒有指向它的 entry", out)
 
-    # ---- 遠端 source（R6 M9：白名單讓第三方 plugin 把 CI 弄紅）----
-    def test_remote_sources_are_skipped_not_errors(self):
-        for src in ("https://example.com/x", "ssh://git@github.com/o/r",
-                    "github:o/r", "file:///tmp/x"):
+    # ---- source 的寫法：與 Claude Code 自己的 schema 一致 ----
+    def test_source_claude_code_rejects_is_error(self):
+        """字串 source 只收 './' 開頭，物件沒有 local／path 這兩種（`claude plugin validate` 2.1.358 實測）。先前少了 './'
+        的相對路徑印「版本一致 ✓」、`github:o/r` 靜默略過 —— 兩種都是 CI 全綠、使用者裝不到。"""
+        for src in ("plugins/pai-lenses", "github:o/r", "https://example.com/x", "ssh://git@github.com/o/r", "owner/repo", ""):
             with self.subTest(source=src):
                 fx = Fixture(); self.addCleanup(fx.cleanup)
-                fx.add_entry("third-party", src)
+                fx.set_entry("pai-lenses", source=src)
                 rc, out = fx.run()
-                self.assertEqual(rc, 0, f"{src} 不該讓 CI 變紅：\n{out}")
+                self.assertEqual(rc, 1, out); self.assertIn("必須以 './' 開頭", out)
+        for src in ({"source": "local", "path": "./plugins/pai-lenses"}, {"path": "./plugins/pai-lenses"}, {"source": "path"}, {}):
+            with self.subTest(source=src):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.set_entry("pai-lenses", source=src)
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn("沒有這種來源", out)
 
-    def test_ambiguous_source_warns_instead_of_silently_skipping(self):
-        self.fx.add_entry("third-party", "owner/repo")
-        out = self.assertGreen(msg="判不出來不該擋")
-        self.assertIn("判不出", out)
+    def test_repo_root_source_is_compared_not_skipped(self):
+        """`./`（plugin 就在 repo 根）是合法寫法，先前 rel 為空字串而靜默略過。"""
+        self.fx.add_entry("root-plugin", "./")
+        self.assertRed(contains="該處沒有 .claude-plugin/plugin.json")
+
+    def test_unresolvable_source_does_not_stop_the_reverse_check(self):
+        """含 NUL 或過長的字串 source 先前讓整道閘門中途拋例外：後面的 entry 與「有目錄沒 entry」都不檢查。"""
+        for src, want in (("./plugins/a\x00b", "含 NUL"), ("./plugins/" + "a" * 5000, "無法解析")):
+            with self.subTest(want=want):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.drop_entry("pai-lenses"); fx.add_entry("evil", src)
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn(want, out)
+                self.assertIn("沒有指向它的 entry", out, "反向檢查要照跑")
+        with self.subTest(want="symlink 迴圈"):
+            fx = Fixture(); self.addCleanup(fx.cleanup)
+            (fx.repo / "plugins/loop").symlink_to("loop")
+            fx.drop_entry("pai-lenses"); fx.add_entry("evil", "./plugins/loop")
+            rc, out = fx.run()
+            self.assertEqual(rc, 1, out); self.assertIn("無法解析", out)
+            self.assertIn("沒有指向它的 entry", out, "反向檢查要照跑")
+
+    def test_missing_required_manifest_fields_are_errors(self):
+        """plugin.json 缺 name、marketplace.json 頂層缺 name／owner：Claude Code 都拒絕，先前全綠還印「版本一致 ✓」。"""
+        for name in Fixture.VERSIONS:
+            with self.subTest(plugin=name):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.edit_json(f"plugins/{name}/.claude-plugin/plugin.json", lambda d: d.pop("name"))
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn("plugin.json 沒有 name", out)
+        for key in ("name", "owner"):
+            with self.subTest(top=key):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.edit_json(".claude-plugin/marketplace.json", lambda d: d.pop(key))
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn(f"頂層沒有 {key}", out)
 
     # ---- CSV 形狀 ----
     def test_short_row_is_allowed_but_missing_focus_is_not(self):
@@ -755,10 +802,49 @@ class ValidateTest(unittest.TestCase):
         self.fx.write_lenses('key,focus,needsSrt,override\nsecurity,"撞名",,\n')
         self.assertRed(contains="撞名")
 
+    def test_collision_behind_a_bom_in_the_middle_of_the_file_is_error(self):
+        """把帶 BOM 的檔接在另一份後面，BOM 會留在中間那一列的 key 前面；解析器會去掉它，所以這就是撞名。"""
+        self.fx.write_lenses('key,focus\nok-one,"f"\n \ufeffsecurity,"撞名"\n')
+        self.assertRed(contains="撞名")
+        self.fx.write_lenses('key,focus\nok-one,"f"\n\ufeff,"沒有 key"\n')
+        self.assertRed(contains="缺 key 或 focus")
+
+    def test_key_with_invisible_characters_is_error(self):
+        """零寬字元讓 key 看起來就是內建的 security，撞名檢查卻看不出來；換行與 ESC 會弄亂報表。"""
+        for ch in ("\u200b", "\u202e", "\x1b", "\n"):
+            with self.subTest(ch=ascii(ch)):
+                self.fx.write_lenses(f'key,focus\n"secu{ch}rity","f"\n')
+                self.assertRed(contains="看不見的字元")
+        self.fx.write_lenses('key,focus\n中文 key-1,"f"\n')
+        self.assertGreen()
+
     def test_collision_with_override_passes_but_warns(self):
         self.fx.write_lenses('key,focus,needsSrt,override\nsecurity,"刻意取代",,true\n')
         out = self.assertGreen(msg="標了 override")
         self.assertIn("取代", out)
+
+    def test_truthy_agrees_with_the_parser_the_harness_reads(self):
+        """`TRUTHY` 與 `bin/pai-parse-lens-csv` 各寫一份。少認一個值，validator 就會把 README 允許的寫法當成沒標。"""
+        import validate as V
+        values = [f(v) for v in ("1", "true", "yes", "0", "false", "no", "", "on", "y", "t", "2", "是") for f in (str, str.upper, lambda x: f" {x} ")]
+        p = self.fx.dir / "truthy.csv"
+        p.write_text("key,focus,needsSrt,override\n" + "".join(f'k{i},"f",{v},{v}\n' for i, v in enumerate(values)), encoding="utf-8")
+        got = json.loads(subprocess.run([sys.executable, str(REPO / "plugins/parallel-ai-agents/bin/pai-parse-lens-csv"), str(p)],
+                                        capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(len(got), len(values))
+        for col in ("needsSrt", "override"):
+            self.assertEqual([bool(l.get(col)) for l in got], [V._truthy(v) for v in values], col)
+
+    def test_replacing_a_transcript_lens_without_needsSrt_warns(self):
+        """取代 `fidelity` 而忘了標 needsSrt，核心的忠實性 lens 就收不到「對照逐字稿」的指示，審閱照樣 PASS。"""
+        said = "取代的 built-in lens 標了 needsSrt，這裡沒標"
+        self.fx.write_lenses('key,focus,needsSrt,override\nfidelity,"逐條對照逐字稿",,true\n', profile="minutes")
+        self.assertIn(said, self.assertGreen())
+        self.fx.write_lenses('key,focus,needsSrt,override\nfidelity,"逐條對照逐字稿",true,true\n', profile="minutes")
+        self.assertNotIn(said, self.assertGreen())
+        # 內建那條本來就沒標的，不提
+        self.fx.write_lenses('key,focus,needsSrt,override\ncross-document,"佐證文件",,true\n', profile="minutes")
+        self.assertNotIn(said, self.assertGreen())
 
     def test_duplicate_key_within_file_is_error(self):
         self.fx.write_lenses('key,focus\ndupe,"一"\ndupe,"二"\n')
@@ -849,6 +935,32 @@ class ValidateTest(unittest.TestCase):
         # 與 test_pure_rename_does_not_demand_a_bump 的第二段負責（那兩個有真的改內容）。
         self.assertEqual(rc, 0, f"純改名不該要求 bump：\n{out}")
         self.assertIn("純目錄改名", out)
+
+    def test_file_moved_in_from_another_plugin_is_not_a_pack_rename(self):
+        """git 把「從別的 plugin 搬一個檔進 pack」也報成 rename，先前那個來源目錄就被當成 pack 的舊位置：
+        (a) 從另一個 pack 搬來的 lens 不要求 bump；(b) 同一個 PR 新增 pack 並從主 plugin 搬檔時，拿主 plugin 的版本來比。"""
+        with self.subTest("a"):
+            other = self.fx.repo / "plugins/other-pack"
+            (other / ".claude-plugin").mkdir(parents=True); (other / "lenses").mkdir()
+            (other / ".claude-plugin/plugin.json").write_text('{"name":"other-pack","version":"9.9.9"}\n', encoding="utf-8")
+            (other / "lenses/academic.csv").write_text('key,focus\nmoved,"別的 pack 的 lens"\n', encoding="utf-8")
+            self.fx.add_entry("other-pack", "./plugins/other-pack")
+            base = self.fx.commit("base")
+            git(self.fx.repo, "mv", "plugins/other-pack/lenses/academic.csv", "plugins/pai-lenses/lenses/academic.csv")
+            self.fx.commit("把別的 pack 的 lens 搬進來，沒 bump")
+            out = self.assertRed(("--base", base, "--event", "push"), contains="版本沒有增加")
+            self.assertNotIn("純目錄改名", out)
+        with self.subTest("b"):
+            fx = Fixture(); self.addCleanup(fx.cleanup)
+            note = fx.repo / "plugins/parallel-ai-agents/NOTES-move.md"
+            note.write_text("一份會被搬走的筆記，內容夠長讓 git 認得出是同一個檔\n" * 3, encoding="utf-8")
+            hold = fx.dir / "pack"; shutil.move(str(fx.repo / "plugins/pai-lenses"), str(hold))
+            base = fx.commit("base：還沒有 pack")
+            shutil.move(str(hold), str(fx.repo / "plugins/pai-lenses"))
+            git(fx.repo, "mv", "plugins/parallel-ai-agents/NOTES-move.md", "plugins/pai-lenses/NOTES-move.md")
+            fx.commit("新增 pack，並從主 plugin 搬一個檔")
+            rc, out = fx.run("--base", base, "--event", "push")
+            self.assertEqual(rc, 0, out); self.assertIn("本次在新增整個 pack", out)
 
     def test_missing_base_ref_is_error_not_silent_skip(self):
         self.assertRed(("--base", "0" * 40, "--event", "push"), contains="不在本地歷史內")
@@ -950,8 +1062,11 @@ class ValidateTest(unittest.TestCase):
         self.bump_main()
         self.fx.commit("bump 主 plugin")
         out = self.assertGreen(("--base", base, "--event", "push"), msg="改層 ① 且已 bump")
-        now = json.loads((REPO / self.MAIN_PJ).read_text(encoding="utf-8"))["version"]   # 寫死版本號的話，主 plugin 每發一版這條就紅
-        self.assertIn(f"主 plugin 已 bump：{now} → 2.99.0", out)
+        self.assertIn(f"主 plugin 已 bump：{Fixture.VERSIONS['parallel-ai-agents']} → 2.99.0", out)
+        # 版本不同、但變小：不是 bump
+        self.bump_main("1.9.0")
+        self.fx.commit("主 plugin 降版")
+        self.assertRed(("--base", base, "--event", "push"), contains="parallel-ai-agents 的版本沒有增加")
 
     def test_builtin_gate_compares_canonical_text_not_python_values(self):
         """#42 verify R2：判定先前比 json.loads 後的 Python 值，而 Python 的 `False == 0`——`codexDefault: false` → `0`
@@ -1167,6 +1282,21 @@ class ValidateTest(unittest.TestCase):
         """pack README 明列的頭號陷阱：focus 的逗號沒 quote → 欄位錯位、focus 被截斷。"""
         self.fx.write_lenses('key,focus,needsSrt,override\nperf,檢查 a, b, c,,\n')
         self.assertRed(contains="欄位數多於 header")
+
+    def test_missing_closing_quote_is_error_not_a_swallowed_lens(self):
+        """少一個右引號時，csv 預設把後面幾列整段當成這一欄的內容：beta 不見了，alpha 的 focus 黏著 beta 的文字，印「2 條 lens ✓」。"""
+        self.fx.write_lenses('key,focus\nalpha,"look for A, and B\nbeta,"look for C"\ngamma,"look for D"\n')
+        self.assertRed(contains="解析失敗")
+
+    def test_lens_key_reserved_by_the_harness_is_error(self):
+        """harness 標 finding 來源用的名字都要擋。清單對照 harness 原始碼裡 `lens: '<名字>'` 的字面。"""
+        sys.path.insert(0, str(HERE)); import validate as V
+        js = (REPO / self.HARNESS).read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"\blens: '([^']+)'", js)), set(V.RESERVED_LENS_KEYS))
+        for key in V.RESERVED_LENS_KEYS:
+            with self.subTest(key=key):
+                self.fx.write_lenses(f'key,focus,needsSrt,override\n{key},"look for A, and B",,true\n')
+                self.assertRed(contains="席次名")
 
     def test_wholesale_copied_catalog_header_is_error(self):
         """整份複製 builtin-lenses.csv：key 欄拿到 profile 名、focus 欄拿到 key，每列看起來仍合法。"""
@@ -2177,6 +2307,18 @@ class ValidateTest(unittest.TestCase):
         out = self.assertGreen()
         self.assertIn("落在 repo 外", out, "要說出來，不能靜默當成已接線")
 
+    def test_deleted_collector_call_is_noticed_although_the_template_still_names_it(self):
+        """派發模板的 `customLenses` 佔位符也寫著 `pai-collect-lens-layers`：只找名字的話，呼叫整行刪掉仍算已接。"""
+        skill = self.fx.repo / "plugins/parallel-ai-agents/skills/ensemble-minutes-review/SKILL.md"
+        self.fx.write_lenses('key,focus\ntone,"語氣"\n', profile="minutes")
+        self.assertNotIn("找不到 pai-collect-lens-layers 的呼叫", self.assertGreen())
+        lines = skill.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = [ln for ln in lines if not ln.lstrip().startswith("python3 ") or "bin/pai-collect-lens-layers" not in ln]
+        self.assertEqual(len(lines) - len(kept), 1)
+        self.assertIn("pai-collect-lens-layers", "".join(kept), "前提：佔位符還在")
+        skill.write_text("".join(kept), encoding="utf-8")
+        self.assertIn("找不到 pai-collect-lens-layers 的呼叫", self.assertGreen())
+
     def test_pai_harness_env_cannot_redirect_what_gets_evaluated(self):
         """R14 regression E-2 / logic L-7：validate.py 對預設 harness 路徑做 containment，卻讓
         lister 繼承整個環境；`PAI_HARNESS` 一設，檢查的檔與求值的檔就是兩個（逐字是 R6 修過的缺陷）。"""
@@ -2357,6 +2499,11 @@ class ValidateTest(unittest.TestCase):
                            input=b"\xff\xfe::error::x\n", capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(b"\n::error", b"\n" + r.stdout)
+        # 一塊是 65536 位元組，而中文一字三位元組：逐塊解碼會把跨塊的那個字變成替代字元
+        for pad in ("", "a", "aa"):                      # 三種起點，不論一次讀到幾個位元組都至少有兩種會切到字
+            text = (pad + "中" * 30000 + "\n").encode()
+            r = subprocess.run([sys.executable, str(PACK / "scripts/neutralise.py")], input=text, capture_output=True)
+            self.assertEqual(r.stdout, text, "pad=%r" % pad)
 
     # ---- #33 verify R15 ----
 

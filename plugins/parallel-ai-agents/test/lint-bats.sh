@@ -9,6 +9,7 @@
 # 用法：test/lint-bats.sh [file...]      預設 test/*.bats（不含 fixtures/）
 #       test/lint-bats.sh --selftest     護欄自己的自測：對故意含 `!` 的 fixture 必須回非零
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--selftest" ]; then

@@ -147,7 +147,7 @@ writeFileSync(harnessFile, `export async function runEnsemble({ agent, parallel,
 const { runEnsemble: rawRun } = await import(pathToFileURL(harnessFile).href)
 const noop = () => {}
 const ensemble = (args, agent) => rawRun({ agent, parallel: async (thunks) => Promise.all(thunks.map((f) => f())), pipeline: async () => [], phase: noop, log: noop, args })
-const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexCallPath: '/bin/codex-call' }
+const ARGS = { profile: 'code', file: '/x', codexEnabled: true, codexModel: 'test-model', codexEffort: 'test-effort', codexCallPath: '/bin/codex-call' }
 // label → 'skip'（回 null）｜'throw'｜findings array；沒列到的 agent 回空 findings
 const scripted = (plan) => async (_p, o) => {
   const what = plan[o && o.label]
@@ -228,16 +228,21 @@ test('#74 逐字的 title 才算：措辭不同的、帶 file 的、lens 對不�
   assert.equal(report.defects.find((d) => d.id === 'ref').hits, 1)
 })
 
-test('流程附註（context not sent／args.json not saved／scratch）不是審閱 finding 也不是 integrity：另外計數，不算命中', async () => {
-  const bait = tmpJSON({ defects: [{ id: 'bait', match_any: ['did not', 'not sent', 'not saved', 'may remain', 'scratch', 'checkpoint'] }] })
-  // 每個 leg 都跑完；context 太長、args.json 沒存、暫存目錄沒確認清掉 → 三則附註都出現
-  const out = await ensemble({ ...ARGS, contextBlock: 'x'.repeat(8001) }, scripted({}))
-  assert.deepEqual(out.findings.map((f) => f.title).sort(), ['checkpoint: args.json not saved', 'codex: context not sent', 'scratch: temporary files may remain'],
-    'harness 的流程附註不是預期的那三則 —— 新增或改名時，bin/pai-eval-grade 的 PROCESS_NOTES 要一起改')
+test('流程附註（context not sent／args.json not saved／scratch／lenses dropped）不是審閱 finding 也不是 integrity：另外計數，不算命中', async () => {
+  const bait = tmpJSON({ defects: [{ id: 'bait', match_any: ['did not', 'not sent', 'not saved', 'may remain', 'scratch', 'checkpoint', 'security'] }] })
+  // 每個 leg 都跑完；context 太長、args.json 沒存、暫存目錄沒確認清掉、有一個 lens 裝不下 → 四則附註都出現
+  const out = await ensemble({ ...ARGS, contextBlock: 'x'.repeat(8001), maxAgents: 4 }, scripted({}))
+  assert.deepEqual(out.findings.map((f) => f.title).sort(), ['checkpoint: args.json not saved', 'codex: context not sent', 'lenses dropped by the agent ceiling', 'scratch: temporary files may remain'],
+    'harness 的流程附註不是預期的那四則 —— 新增或改名時，bin/pai-eval-grade 的 PROCESS_NOTES 要一起改')
   for (const input of [out, out.findings]) {
     const { runs: [r], defects: [d] } = grade(bait, input)
-    assert.deepEqual([r.findings, r.integrity, r.notes, d.hits], [0, 0, 3, 0])
+    assert.deepEqual([r.findings, r.integrity, r.notes, d.hits], [0, 0, 4, 0])
   }
+  // #125：repo 模式多一則，body 裡有 "not a git commit" 這類字
+  const repo = await ensemble({ ...ARGS, codexMode: 'repo' }, async (_p, o) => (o.label === 'codex' ? { findings: [] } : { findings: [], saved: true, cleaned: true }))
+  assert.deepEqual(repo.findings.map((f) => f.title), ['codex: read the repository itself'])
+  const { runs: [rr], defects: [rd] } = grade(bait, repo)
+  assert.deepEqual([rr.findings, rr.integrity, rr.notes, rd.hits], [0, 0, 1, 0])
   // 同樣的 title 但帶 file、或掛在別的 lens 名下的是真實 finding
   const real = grade(bait, [
     { lens: 'correctness', severity: 'LOW', title: 'scratch: temporary files may remain', file: null, body: 'b' },
@@ -248,9 +253,9 @@ test('流程附註（context not sent／args.json not saved／scratch）不是�
 
 test('#74 replicas：同一個 lens 只要有一個 replica 跑完，它的 finding 就是真實 finding（stats 規則不過度排除）', async () => {
   const real = { severity: 'HIGH', title: 'hallucinated reference', file: 'paper.md', body: 'tanaka 2019 not found' }
-  let n = 0
   const agent = async (_p, o) => {
-    if (o && /^review:security#/.test(o.label)) { if (n++ === 0) return null; return { findings: [real] } }
+    if (o && o.label === 'review:security#1') return null // 每次都沒有結果：null 會重派一次（#124）
+    if (o && /^review:security#/.test(o.label)) return { findings: [real] }
     return { findings: [] }
   }
   const out = await ensemble({ profile: 'code', file: '/x', codexEnabled: false, replicas: 2 }, agent)

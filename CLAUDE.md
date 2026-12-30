@@ -43,7 +43,7 @@ Changes can be parked（暫存）— temporarily moved out of `openspec/changes/
 
 當使用者要求改 ensemble 審閱邏輯、調整 agent 派發、改 Codex wrapper 時：**實作都在 `plugins/parallel-ai-agents/` 底下**，root 只保留 marketplace metadata 與整體文件。plugin 內部開發指引見 `plugins/parallel-ai-agents/CLAUDE.md`。
 
-要**新增或修改一條 lens** 則看目標層：既有 profile 加 lens → `plugins/pai-lenses/lenses/<profile>.csv`；需要新 profile → `plugins/parallel-ai-agents/workflows/ensemble-workflow.js` 的 `PROFILES`。判準見 `plugins/parallel-ai-agents/references/lens-layers.md`。**自動回流工具（層 ③ → 公共層）尚未就緒**，見 #39 —— 目前請照該文件的決策表手動做。**`references/builtin-lenses.csv` 是 generated 的唯讀投影，編它不改變任何行為。**
+要**新增或修改一條 lens** 則看目標層：既有 profile 加 lens → `plugins/pai-lenses/lenses/<profile>.csv`；需要新 profile → `plugins/parallel-ai-agents/workflows/ensemble-workflow.js` 的 `PROFILES`。判準見 `plugins/parallel-ai-agents/references/lens-layers.md`。已經寫在層 ③ 的 lens 要送進層 ② 用 `/ensemble-contribute-lenses`（只備好分支，不推送；新 profile 不收，照該文件的決策表手動做）。**`references/builtin-lenses.csv` 是 generated 的唯讀投影，編它不改變任何行為。**
 
 ## 重要區分
 
@@ -62,10 +62,8 @@ bump 版本時兩處必須一致。**這條對每一個 plugin 各自成立**，
 | `parallel-ai-agents` | `plugins/parallel-ai-agents/.claude-plugin/plugin.json` | `name: "parallel-ai-agents"` |
 | `pai-lenses` | `plugins/pai-lenses/.claude-plugin/plugin.json` | `name: "pai-lenses"` |
 
-**description 的版號前綴慣例**（#33 verify R12）：description 若以 `vX.Y.Z: …` 標示「這一版帶來什麼」，
-**第一個**版號段是最新版，且必須等於 `version` 欄（`validate.py` 的 `check_marketplace_sync` 對此印 warning）。
-舊版敘述放後面；只保留最近幾版，歷史看 CHANGELOG。**目前只有 `parallel-ai-agents` 採用此慣例**；
-`pai-lenses` 的 description 是功能敘述、不帶版號，這道 warning 對它結構上不觸發（R13）。
+**description 不寫版本號**（#86，`plugins/parallel-ai-agents/test/plugin-manifest.bats` 會擋）：兩個 plugin 的 description
+都是功能敘述，每一版帶來什麼只寫在 CHANGELOG。
 
 兩者不同步 → 使用者 `/plugin update` 會看到舊版或裝不到新功能，**而且沒有任何錯誤訊息**。
 

@@ -12,6 +12,7 @@
 # export, append `export { PROFILES }`, and let the real JS engine evaluate it (PROFILES' focus
 # strings use '...'+'...' concatenation, so a regex/brace parse would be fragile — eval is exact).
 set -euo pipefail
+unset CDPATH # an exported CDPATH would send the relative cd below somewhere else
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 harness="$here/../workflows/ensemble-workflow.js"
 out="$here/builtin-lenses.csv"
@@ -21,16 +22,17 @@ trap 'rm -rf "$(dirname "$tmp")"' EXIT
 awk '/^\/\/ ── Orchestration ──/{exit} {print}' "$harness" | sed 's/^export const meta/const meta/' > "$tmp"
 echo 'export { PROFILES }' >> "$tmp"
 
-node --input-type=module <<NODE
-import { PROFILES } from '${tmp}'
+# Paths go in through the environment, never spliced into the source: a repo path may contain a quote.
+PAI_TMP="$tmp" PAI_OUT="$out" node --input-type=module <<'NODE'
 import { writeFileSync } from 'fs'
+import { pathToFileURL } from 'url'
+const { PROFILES } = await import(pathToFileURL(process.env.PAI_TMP).href)
+const out = process.env.PAI_OUT
 const esc = (s) => '"' + String(s).replace(/"/g, '""') + '"'
 // The notice must sit AFTER the header, never before it: a leading '#' line would be read
 // as the header row and the whole file would parse to []. Placed here it lands in the first
 // column with key/focus empty, so pai-parse-lens-csv skips it (empty key) -- the file stays
 // safe to feed to --lens-file while the warning is the first thing a human sees.
-// NOTE: this heredoc is UNQUOTED (interpolates tmp/out), so no backticks in here -- the shell
-// would run them as command substitution.
 const rows = [
   'profile,key,focus,needsSrt',
   '# !!! GENERATED FILE — DO NOT EDIT !!! 唯讀 catalog — 編輯本檔不會改變任何行為。真源是 workflows/ensemble-workflow.js 的 PROFILES。' +
@@ -42,6 +44,6 @@ for (const [pname, p] of Object.entries(PROFILES)) {
     rows.push([pname, l.key, esc(l.focus), l.needsSrt ? 'true' : 'false'].join(','))
   }
 }
-writeFileSync('${out}', rows.join('\n') + '\n')
-console.log('wrote', rows.length - 2, 'built-in lenses →', '${out}')  // −2: header + notice row
+writeFileSync(out, rows.join('\n') + '\n')
+console.log('wrote', rows.length - 2, 'built-in lenses →', out)  // −2: header + notice row
 NODE

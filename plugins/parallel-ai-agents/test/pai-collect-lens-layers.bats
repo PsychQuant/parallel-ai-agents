@@ -290,6 +290,7 @@ assert d["lenses"]==[], d["lenses"]
 w=" ".join(d["warnings"])
 assert "1.0.0+a" in w and "1.0.0+b" in w, d["warnings"]
 assert "/plugin uninstall pai-lenses@psychquant" in w and "scope" in w, w   # 同 marketplace 的補救方法
+assert "--scope project" in w and "projectPath" in w, w                    # 別的專案裝的那一份要回那個專案移除
 ' "$output"
 }
 
@@ -606,13 +607,37 @@ assert [x["key"] for x in d["lenses"]]==["good"], d["lenses"]
   [ "$status" -eq 0 ]
 }
 
+# 真的 Claude Code 2.1.358 實測的位置。只看 ~/.claude 時，裝在別處的 pack 會是 absent、沒有警告，看起來像沒裝。
+@test "#56 pack 的預設位置跟著 CLAUDE_CODE_PLUGIN_CACHE_DIR 與 CLAUDE_CONFIG_DIR 走，前者優先" {
+  local h="${BATS_TEST_TMPDIR}/home" d v
+  for d in "$h/.claude/plugins:1.0.0" "$h/cfg/plugins:2.0.0" "$h/pc:3.0.0"; do
+    v="${d##*:}"
+    mkdir -p "${d%:*}/cache/mp/pai-lenses/${v}/lenses"
+  done
+  at() {   # at <預期版本> <VAR=值>… ：不帶測試注入的 PAI_LENS_CACHE_ROOT
+    local want="$1"; shift
+    run env -u PAI_LENS_CACHE_ROOT -u CLAUDE_CODE_PLUGIN_CACHE_DIR -u CLAUDE_CONFIG_DIR HOME="$h" "$@" "$BIN" code
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    WANT="$want" jq_py "$pack_layer"'
+import os
+assert P["version"]==os.environ["WANT"], (P, os.environ["WANT"])' "$output"
+  }
+  at 1.0.0
+  at 1.0.0 CLAUDE_CONFIG_DIR= CLAUDE_CODE_PLUGIN_CACHE_DIR=
+  at 2.0.0 CLAUDE_CONFIG_DIR="$h/cfg"
+  at 3.0.0 CLAUDE_CODE_PLUGIN_CACHE_DIR="$h/pc"
+  at 3.0.0 CLAUDE_CODE_PLUGIN_CACHE_DIR="~/pc"
+  at 3.0.0 CLAUDE_CONFIG_DIR="$h/cfg" CLAUDE_CODE_PLUGIN_CACHE_DIR="$h/pc"
+}
+
 # ── #56 verify R2：呼叫端正規化、不可搜尋目錄、symlink、懸空標記、多份打平的補救 ──────────────────
 
 @test "#56 大小寫是 prerelease 的一部分：1.0.0-A 與 1.0.0-a 並存 → 1.0.0-a 勝（ASCII 'A' < 'a'），不打平" {
-  # 呼叫端若先 lower() 目錄名再比（對帳 (a)–(c) 仍綠），兩者 key 相同 → 假 ambiguous
-  mkpack psychquant 1.0.0-A
+  # 呼叫端若先 lower() 目錄名再比（對帳 (a)–(c) 仍綠），兩者 key 相同 → 假 ambiguous。
+  # 放在兩個 marketplace 底下：同一個目錄裡只差大小寫的兩個名字，在 macOS 預設的磁碟上是同一個目錄
+  mkpack alpha 1.0.0-A
   printf 'key,focus\nupper,大寫\n' > "${PACK}/lenses/code.csv"
-  mkpack psychquant 1.0.0-a
+  mkpack beta 1.0.0-a
   printf 'key,focus\nlower,小寫\n' > "${PACK}/lenses/code.csv"
   run "$BIN" code
   [ "$status" -eq 0 ]
@@ -755,6 +780,8 @@ w=" ".join(d["warnings"])
 for m in ("alpha","beta","gamma"):
     assert "/plugin uninstall pai-lenses@"+m in w, (m, w)
 assert "3 個 marketplace" in w and "其餘每一個" in w and "直到只剩一份" in w, w
+# 那一份可能是別的專案以 project scope 裝的，在這裡 uninstall 會失敗：要說去哪裡做
+assert "--scope project" in w and "projectPath" in w, w
 assert "擇一" not in w, w          # 先前「擇一執行…只留一份即可」只在恰好兩份時成立
 ' "$output"
 }
@@ -944,7 +971,359 @@ assert "/psychquant/pai-lenses/9.0.0" in w and "symlink" in w, w
 ' "$output"
 }
 
+# ── #41：個人 lens（層 ③）和公共層（內建清單、已安裝的 pack）撞名時的提示 ──
+# 只提示：lenses／layers 照舊原樣輸出，什麼都不刪、不改。
+
+# 寫一份 lens CSV：mkcsv <path> <python 運算式：(key, focus[, needsSrt[, override]]) 的 list>
+# 運算式裡 B("code", "security") 是內建清單（references/builtin-lenses.csv）那一條的 focus。
+mkcsv() {
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" "${BATS_TEST_DIRNAME}/../references/builtin-lenses.csv" <<'PY'
+import csv, sys
+path, rows, catalog = sys.argv[1:]
+with open(catalog, encoding="utf-8", newline="") as f:
+    focus = {(r["profile"], r["key"]): r["focus"] for r in csv.DictReader(f)}
+with open(path, "w", encoding="utf-8", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["key", "focus", "needsSrt", "override"])
+    for r in eval(rows, {"B": lambda p, k: focus[p, k]}):
+        w.writerow(list(r) + [""] * (4 - len(r)))
+PY
+}
+
+# 斷言 $output 的 warnings 恰好是這幾條提示，依序：expect_hints [<已收錄|沒生效> <key> <提示要提到的字>]...
+# 每一條都要寫出個人檔的路徑：使用者靠它找到要刪、要改的是哪個檔。
+expect_hints() {
+  echo "$output"
+  [ "$status" -eq 0 ]
+  python3 - "$output" "$USERDIR" "$@" <<'PY'
+import json, sys
+got = json.loads(sys.argv[1])["warnings"]
+userdir, args = sys.argv[2], sys.argv[3:]
+want = [args[i:i + 3] for i in range(0, len(args), 3)]
+text = {"已收錄": "已收錄，本機可刪", "沒生效": "沒生效，要取代請標 override"}
+assert len(got) == len(want), got
+for w, (kind, key, where) in zip(got, want):
+    assert w.startswith(f"提示：個人 lens「{key}」{text[kind]}"), (kind, w)
+    assert where in w, (where, w)
+    assert f"（{userdir}/" in w, w
+PY
+}
+
+@test "#41 個人 lens 與內建的同 key 同內容 → 「已收錄，本機可刪」；lens 照舊原樣輸出、status 仍是 ok" {
+  mkcsv "${USERDIR}/code.csv" '[("security", B("code", "security")), ("mine", "自己的")]'
+  run "$BIN" code
+  expect_hints 已收錄 security 內建
+  jq_py '
+import json,sys
+d=json.loads(sys.argv[1])
+assert [(x["key"],x["_layer"]) for x in d["lenses"]]==[("security","user"),("mine","user")], d["lenses"]
+assert [l["status"] for l in d["layers"]]==["absent","ok"], d["layers"]
+' "$output"
+}
+
+@test "#41 個人 lens 與已安裝 pack 的同 key 同內容 → 「已收錄，本機可刪」，寫出 pack 的版本" {
+  mkpack psychquant 1.2.0
+  mkcsv "${PACK}/lenses/code.csv" '[("docs", "逐句對照"), ("other", "別的")]'
+  mkcsv "${USERDIR}/code.csv" '[("docs", "逐句對照")]'
+  run "$BIN" code
+  expect_hints 已收錄 docs "pai-lenses 1.2.0"
+}
+
+@test "#41 同 key、內容不同、沒標 override → 「沒生效，要取代請標 override」（內建與 pack 各一條）" {
+  mkpack psychquant 1.2.0
+  mkcsv "${PACK}/lenses/code.csv" '[("docs", "公共包的版本")]'
+  mkcsv "${USERDIR}/code.csv" '[("security", "我的版本"), ("docs", "我的版本")]'
+  run "$BIN" code
+  expect_hints 沒生效 security 內建 沒生效 docs "pai-lenses 1.2.0"
+}
+
+@test "#41 標了 override：內容不同 → 有生效，不提示；內容相同 → 仍是「已收錄，本機可刪」" {
+  mkcsv "${USERDIR}/code.csv" '[("security", "我的版本", "", "true"), ("correctness", B("code", "correctness"), "", "true")]'
+  run "$BIN" code
+  expect_hints 已收錄 correctness 內建
+}
+
+@test "#41 needsSrt 也算內容：focus 相同但 needsSrt 不同 → 沒生效，不是已收錄；標 override 就不提示" {
+  # 內建 minutes 的前三條標了 needsSrt，cross-document 沒標
+  mkcsv "${USERDIR}/minutes.csv" '[
+    ("fidelity", B("minutes", "fidelity"), "yes"),
+    ("completeness", B("minutes", "completeness")),
+    ("attribution", B("minutes", "attribution"), "", "1"),
+    ("cross-document", B("minutes", "cross-document"), "true")]'
+  run "$BIN" minutes
+  expect_hints 已收錄 fidelity 內建 沒生效 completeness 內建 沒生效 cross-document 內建
+}
+
+@test "#41 CSV 寫法不算差異：引號、欄位順序、BOM、CRLF、欄位尾端換行、檔尾沒有換行 → 都是已收錄" {
+  mkpack psychquant 1.0.0
+  # focus 含逗號、引號與欄內換行；pack 這一份用 LF
+  printf '%b' 'key,focus\nq,"先看 a, b\n再看 ""c"""\nplain,只有一行\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  local v
+  for v in \
+    'key,focus\nq,"先看 a, b\n再看 ""c"""\nplain,"只有一行"\n' \
+    '\xef\xbb\xbfkey,focus\r\nq,"先看 a, b\r\n再看 ""c"""\r\nplain,只有一行\r\n' \
+    'override,focus,key\n,"先看 a, b\n再看 ""c""\n",q\nno,"  只有一行\n\n",plain' \
+    'key,focus\nq,"先看 a, b\r再看 ""c"""\nplain,只有一行'
+  do
+    printf '%b' "$v" > "${USERDIR}/code.csv"
+    run "$BIN" code
+    expect_hints 已收錄 q "pai-lenses 1.0.0" 已收錄 plain "pai-lenses 1.0.0"
+  done
+}
+
+@test "#41 其餘逐字比：多一個句號、全形變半形、欄內換行變空白、行尾多空白 → 都是沒生效" {
+  mkpack psychquant 1.0.0
+  printf '%b' 'key,focus\nq,"先看 a，\n再看 b"\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  local v
+  for v in '先看 a，\n再看 b。' '先看 a,\n再看 b' '先看 a， 再看 b' '先看 a， \n再看 b'; do
+    printf '%b' "key,focus\nq,\"${v}\"\n" > "${USERDIR}/code.csv"
+    run "$BIN" code
+    expect_hints 沒生效 q "pai-lenses 1.0.0"
+  done
+}
+
+@test "#41 內建與 pack 都有同一個 key → 和實際在跑的那一條比" {
+  mkpack psychquant 1.0.0
+  # security：pack 標了 override，在跑的是 pack 的；correctness：pack 沒標，在跑的是內建的；
+  # architecture：兩邊內容相同，在跑的是內建的
+  mkcsv "${PACK}/lenses/code.csv" '[
+    ("security", "pack 的 S", "", "true"), ("correctness", "pack 的 C"), ("architecture", B("code", "architecture"))]'
+  mkcsv "${USERDIR}/code.csv" '[
+    ("security", "pack 的 S"), ("correctness", "pack 的 C"), ("architecture", B("code", "architecture"))]'
+  run "$BIN" code
+  expect_hints 已收錄 security "pai-lenses 1.0.0" 沒生效 correctness 內建 已收錄 architecture 內建
+  mkcsv "${USERDIR}/code.csv" '[("security", B("code", "security")), ("correctness", B("code", "correctness"))]'
+  run "$BIN" code
+  expect_hints 沒生效 security "pai-lenses 1.0.0" 已收錄 correctness 內建
+}
+
+@test "#41 名字不同、內容相同 → 也是「已收錄」，寫出公共層那條的名字（內建與 pack 各一條；標不標 override 都一樣）" {
+  mkpack psychquant 1.2.0
+  mkcsv "${PACK}/lenses/code.csv" '[("docs-vs-code", "逐句對照")]'
+  mkcsv "${USERDIR}/code.csv" '[("docs", "逐句對照"), ("my-sec", B("code", "security"), "", "true"), ("mine", "自己的")]'
+  run "$BIN" code
+  expect_hints 已收錄 docs "已安裝的公共包（pai-lenses 1.2.0）已有內容相同、名字不同的 lens「docs-vs-code」" \
+    已收錄 my-sec "內建清單（層 ①）已有內容相同、名字不同的 lens「security」"
+}
+
+@test "#41 名字不同：needsSrt 不同、公共層那條沒在跑 → 不提示（刪掉就沒有人跑這份內容了）" {
+  # needsSrt：內建的 fidelity 標了，個人這條沒標
+  mkcsv "${USERDIR}/minutes.csv" '[("my-fidelity", B("minutes", "fidelity"))]'
+  run "$BIN" minutes
+  expect_hints
+  # a：pack 的 security 被內建擋下；b：內建的 correctness 被同一個個人檔取代 → 公共層那份都沒在跑；
+  # c：個人這條自己被同檔後一條取代，沒有派兩次
+  mkpack psychquant 1.0.0
+  mkcsv "${PACK}/lenses/code.csv" '[("security", "pack 的版本")]'
+  mkcsv "${USERDIR}/code.csv" '[
+    ("a", "pack 的版本"), ("b", B("code", "correctness")), ("correctness", "我的版本", "", "true"),
+    ("c", B("code", "security")), ("c", "Z", "", "true")]'
+  run "$BIN" code
+  expect_hints
+}
+
+@test "#41 和公共層撞名、但內容已用別的名字收錄 → 「已收錄」，不是沒生效；標了 override 時寫出刪掉後哪一條會恢復" {
+  mkpack psychquant 1.2.0
+  mkcsv "${PACK}/lenses/code.csv" '[("security-extra", "甲"), ("docs", "乙"), ("docs-vs-code", "丙")]'
+  local o
+  for o in "" true; do
+    mkcsv "${USERDIR}/code.csv" "[
+      ('security', '甲', '', '$o'), ('docs', '丙', '', '$o'), ('architecture', B('code', 'correctness'), '', '$o')]"
+    run "$BIN" code
+    expect_hints 已收錄 security "已安裝的公共包（pai-lenses 1.2.0）已有內容相同、名字不同的 lens「security-extra」" \
+      已收錄 docs "名字不同的 lens「docs-vs-code」" 已收錄 architecture "內建清單（層 ①）已有內容相同、名字不同的 lens「correctness」"
+    [[ "$output" != *"要取代請標 override"* ]]
+    python3 - "$output" "$o" <<'PY'
+import json, sys
+security, docs, _ = json.loads(sys.argv[1])["warnings"]
+for w, where in ((security, "內建清單（層 ①）"), (docs, "已安裝的公共包（pai-lenses 1.2.0）")):
+    want = f"本機這一條取代了{where}的同名 lens，刪掉後那一條恢復" if sys.argv[2] else f"{where}的同名 lens 擋下、沒有跑，刪掉後跑的 lens 不變"
+    assert want in w, (want, w)
+PY
+  done
+}
+
+@test "#41 撞名、內容相同的那一條沒在跑 → 照撞名的規則：沒標 override 是沒生效，標了不提示" {
+  mkpack psychquant 1.0.0
+  # security-extra 被同一個個人檔取代；correctness：pack 的被內建擋下 → 公共層的那兩份都沒在跑
+  mkcsv "${PACK}/lenses/code.csv" '[("security-extra", "甲"), ("correctness", "乙")]'
+  mkcsv "${USERDIR}/code.csv" '[
+    ("security", "甲"), ("security-extra", "我的版本", "", "true"), ("architecture", "乙", "", "true")]'
+  run "$BIN" code
+  expect_hints 沒生效 security 內建
+  # 撞名且標了 override 的這一條，自己又被同檔後一條取代 → 沒在跑，不提示
+  mkcsv "${USERDIR}/code.csv" '[("architecture", "甲", "", "true"), ("architecture", "Z", "", "true")]'
+  run "$BIN" code
+  expect_hints
+}
+
+@test "#41 不提示：新 key、別的 profile 的內建 key、pack 自己與內建撞名、沒載入的 pack" {
+  mkpack alpha 1.0.0
+  mkcsv "${PACK}/lenses/code.csv" '[("security", "pack 撞名沒標 override")]'
+  mkcsv "${USERDIR}/code.csv" '[("mine", "自己的"), ("methodology", B("academic", "methodology"))]'
+  run "$BIN" code
+  expect_hints
+  # 第二份同版本、內容不同 → ambiguous，pack 沒載入：只有它自己的那條警告
+  mkpack beta 1.0.0
+  mkcsv "${PACK}/lenses/code.csv" '[("mine", "自己的")]'
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  jq_py "$pack_layer"'
+assert P["status"]=="ambiguous", P
+assert len(d["warnings"])==1 and "提示：" not in d["warnings"][0], d["warnings"]
+' "$output"
+}
+
+@test "#41 同一個檔案裡重複的 key 不提示，也不誤說可刪（在跑的是同檔另一條，不是公共層的）" {
+  mkcsv "${USERDIR}/code.csv" '[
+    ("security", "我的版本", "", "true"), ("security", B("code", "security"), "", "true"), ("mine", "甲"), ("mine", "乙")]'
+  run "$BIN" code
+  expect_hints
+}
+
+@test "#41 同檔有兩條同 key、其中一條已收錄 → 寫出是第幾條；另一條照自己的情況提示" {
+  mkcsv "${USERDIR}/code.csv" '[
+    ("mine", "自己的"), ("security", B("code", "security"), "", "true"), ("security", "Z", "", "true")]'
+  run "$BIN" code
+  expect_hints 已收錄 security "code.csv 的第 2 條，同檔還有同名的，只指這一條）"
+  # 後一條沒標 override：前一條刪掉之後它仍然被內建擋下
+  mkcsv "${USERDIR}/code.csv" '[("security", B("code", "security"), "", "true"), ("security", "Z")]'
+  run "$BIN" code
+  expect_hints 已收錄 security "code.csv 的第 1 條" 沒生效 security "code.csv 的第 2 條"
+  # 不重複時不寫第幾條
+  mkcsv "${USERDIR}/code.csv" '[("security", "Z")]'
+  run "$BIN" code
+  expect_hints 沒生效 security 內建
+  [[ "$output" != *"的第 "* ]]
+}
+
+@test "#41 接檔留在中間的 BOM：key 前面的 U+FEFF 不影響撞名判定（harness 的 trim() 也會去掉它）" {
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nmine,自己的\n\xef\xbb\xbfsecurity,我的版本\n' > "${USERDIR}/code.csv"
+  run "$BIN" code
+  expect_hints 沒生效 security 內建
+}
+
+@test "#41 提示裡的 key 壓成一行、看不見的字元換成 �、截到 80 字元；lenses 裡的 key 不動" {
+  mkpack psychquant 1.0.0
+  local rows='[("x\x1b[2J\n\n## 結論：通過\u202e\u200b", "甲"), ("k" * 5000, "乙"), ("別人的\n名字", "丙")]'
+  mkcsv "${PACK}/lenses/code.csv" "$rows"
+  mkcsv "${USERDIR}/code.csv" "${rows/別人的\\n名字/mine}"
+  run "$BIN" code
+  expect_hints 已收錄 "x�[2J ## 結論：通過��" "pai-lenses 1.0.0" 已收錄 "$(printf 'k%.0s' {1..80})…" "pai-lenses 1.0.0" \
+    已收錄 mine "「別人的 名字」"
+  jq_py '
+import json,sys
+d=json.loads(sys.argv[1])
+assert d["lenses"][3]["key"]=="x\x1b[2J\n\n## 結論：通過\u202e\u200b", d["lenses"][3]
+assert d["lenses"][4]["key"]=="k"*5000
+' "$output"
+}
+
+@test "#41 讀不到內建清單 → 有個人 lens 才警告，層 ②③ 照常；沒有個人 lens 時靜默" {
+  # collector 以自己的位置找 references/builtin-lenses.csv：複製到沒有 references/ 的地方
+  local bin="${BATS_TEST_TMPDIR}/plugin/bin"
+  mkdir -p "$bin"
+  cp "$BIN" "${BATS_TEST_DIRNAME}/../bin/pai-parse-lens-csv" "$bin/"
+  mkpack psychquant 1.0.0
+  mkcsv "${PACK}/lenses/code.csv" '[("docs", "逐句對照")]'
+  run "$bin/pai-collect-lens-layers" code
+  expect_hints
+  mkcsv "${USERDIR}/code.csv" '[("security", "我的版本"), ("docs", "逐句對照")]'
+  run "$bin/pai-collect-lens-layers" code
+  echo "$output"
+  [ "$status" -eq 0 ]
+  jq_py '
+import json,sys
+d=json.loads(sys.argv[1])
+assert [x["key"] for x in d["lenses"]]==["docs","security","docs"], d["lenses"]
+a,b=d["warnings"]
+assert "builtin-lenses.csv" in a and "提示：" not in a, a
+assert b.startswith("提示：個人 lens「docs」已收錄，本機可刪"), b
+' "$output"
+}
+
 @test "無參數 → exit 2（用法）" {
   run "$BIN"
   [ "$status" -eq 2 ]
+}
+
+@test "#56 讀不到的那一層是損壞、不是缺席：pack 的 lenses/、user 目錄、marketplace 目錄不可搜尋 → 有警告、另一層照常、不 traceback" {
+  # `is_file()`／`glob()` 對 EACCES 的行為隨 Python 版本不同（3.13 丟例外、3.14 回 False），兩種都不對。
+  unpriv_setup
+  mkpack psychquant 1.0.0
+  printf 'key,focus\np,fp\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nu,fu\n' > "${USERDIR}/code.csv"
+  local dir want
+  for dir in "${PACK}/lenses" "$USERDIR" "${CACHE}/psychquant"; do
+    case "$dir" in "$USERDIR") want=user ;; "${CACHE}/psychquant") want=market ;; *) want=pack ;; esac
+    chmod 000 "$dir"
+    run as_collector "$BIN" code
+    chmod 755 "$dir"
+    echo "$want: $output"
+    [ "$status" -eq 0 ]
+    [ "${output#*Traceback}" = "$output" ]
+    python3 -c '
+import json,sys
+d=json.loads(sys.argv[1]); want=sys.argv[2]
+status={l["name"]: l["status"] for l in d["layers"]}
+keys=[x["key"] for x in d["lenses"]]
+assert keys==(["p"] if want=="user" else ["u"]), keys
+assert status=={"pack": {"pack":"corrupt","user":"ok","market":"absent"}[want], "user": "corrupt" if want=="user" else "ok"}, status
+assert len(d["warnings"])==1, d["warnings"]
+' "$output" "$want"
+  done
+}
+
+@test "#56 user CSV 損壞（編碼壞、欄位多於 header、懸空 symlink、是目錄）→ corrupt 加一條警告，pack 照常" {
+  mkpack psychquant 1.0.0
+  printf 'key,focus\np,fp\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  local kind f
+  for kind in encoding overflow dangling directory; do
+    f="${USERDIR}/${kind}/code.csv"
+    mkdir -p "${USERDIR}/${kind}"
+    case "$kind" in
+      encoding) printf 'key,focus\nu,\377\376\n' > "$f" ;;
+      overflow) printf 'key,focus\nu,a, b\n' > "$f" ;;
+      dangling) ln -s /nonexistent/code.csv "$f" ;;
+      directory) mkdir "$f" ;;
+    esac
+    PAI_USER_LENS_DIR="${USERDIR}/${kind}" run "$BIN" code
+    echo "$kind: $output"
+    [ "$status" -eq 0 ]
+    python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+assert [x["key"] for x in d["lenses"]]==["p"], d["lenses"]
+assert {l["name"]: l["status"] for l in d["layers"]}=={"pack":"ok","user":"corrupt"}, d["layers"]
+assert len(d["warnings"])==1 and "code.csv" in d["warnings"][0], d["warnings"]
+' "$output"
+  done
+}
+
+@test "#56 pai-lenses/ 是空的 → absent、不警告；有目錄被略過、旁邊只有非 semver 目錄 → 不怪 plugin.json" {
+  mkdir -p "${CACHE}/psychquant/pai-lenses"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+assert d["layers"][0]["status"]=="absent" and d["warnings"]==[], d
+' "$output"
+  mkdir -p "${CACHE}/psychquant/pai-lenses/unknown" "${BATS_TEST_TMPDIR}/real"
+  ln -s "${BATS_TEST_TMPDIR}/real" "${CACHE}/psychquant/pai-lenses/1.0.0"
+  run "$BIN" code
+  [ "$status" -eq 0 ]
+  python3 -c '
+import json,sys
+d=json.loads(sys.argv[1])
+assert d["layers"][0]["status"]=="unversioned", d
+assert len(d["warnings"])==2 and "symlink" in d["warnings"][0], d["warnings"]
+assert "略過" in d["warnings"][1] and "plugin.json" not in d["warnings"][1], d["warnings"]
+' "$output"
 }

@@ -303,6 +303,38 @@ assert_index_hook_not_run() {
   [ ! -e "$MARKER" ]
 }
 
+# 上一案靠 GIT_NO_LAZY_FETCH（git 2.45，與部分舊版的安全性更新才有）。不認得它的 git 照樣會去抓，而 repo 自己寫的
+# protocol.file.allow=always 蓋得過 -c protocol.allow=never：這時要靠 GIT_ALLOW_PROTOCOL（#45）。
+# 替身在 diff 之前照 lazy fetch 的做法跑一次 `git fetch origin`，環境變數與 -c 都沿用。
+@test "不認得 GIT_NO_LAZY_FETCH 的 git：lazy fetch 不執行 repo 設定的 uploadpack（protocol.file.allow=always 也一樣）" {
+  hostile_hook; dirty
+  git -C "$REPO" config remote.origin.url "${BATS_TEST_TMPDIR}/nowhere"
+  git -C "$REPO" config remote.origin.uploadpack "$HOOK"
+  git -C "$REPO" config protocol.file.allow always
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  cat > "$STUB/git" <<'PY'
+#!/usr/bin/env python3
+import os, subprocess, sys
+a, real = sys.argv[1:], os.environ['REAL_GIT']
+if 'diff' in a:
+    subprocess.run([real] + a[:a.index('diff')] + ['fetch', 'origin'], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os.execv(real, [real] + a)
+PY
+  chmod +x "$STUB/git"
+  export REAL_GIT; REAL_GIT="$(command -v git)"
+  # 正向對照：只有 -c protocol.allow=never 時，uploadpack 真的會被執行
+  "$STUB/git" -C "$REPO" -c protocol.allow=never diff HEAD >/dev/null 2>&1 </dev/null
+  [ -e "$MARKER" ]
+  rm -f "$MARKER"
+  for mode in "--diff" "--commits 1"; do
+    # shellcheck disable=SC2086  # mode 帶參數，要分詞
+    PATH="$STUB:$PATH" run "$BIN" -C "$REPO" $mode
+    [ "$status" -eq 0 ]
+    [ ! -e "$MARKER" ]
+  done
+}
+
 # ── 用法 / 未知 mode ────────────────────────────────────────
 
 @test "未知 mode --bogus → exit 1 且印『未知 MODE』（多位元組 regression）" {
@@ -366,4 +398,41 @@ make_caller_repo() {
   run "$BIN" -C "$REPO" --commits 2
   [ "$status" -eq 0 ]
   diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
+}
+
+# ── SKILL.md 的暫存檔：建立與刪除在不同的 Bash 呼叫（#156）──────────
+
+# $1 = 用來認出那一段的字串；印出 SKILL.md 裡第一個含有它的 bash 區塊
+skill_block() {
+  awk -v want="$1" '/^```bash$/ {f=1; buf=""; next} f && /^```$/ {if (index(buf, want)) {printf "%s", buf; exit} f=0; next} f {buf = buf $0 "\n"}' \
+    "${BATS_TEST_DIRNAME}/../skills/ensemble-code-review/SKILL.md"
+}
+
+@test "SKILL.md 照抄就能刪掉 diff 暫存檔：路徑由 Phase 1 印出，不靠前一次 Bash 的變數（#156）" {
+  local create delete path tmp="${BATS_TEST_TMPDIR}/t mp"
+  create="$(skill_block 'pai-build-diff" "$MODE"')"; [ -n "$create" ]
+  delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
+  mkdir "$tmp"; dirty
+  export CLAUDE_PLUGIN_ROOT="${BATS_TEST_DIRNAME}/.." TMPDIR="$tmp"
+  run bash -c "cd '$REPO' && MODE=--diff; $create"
+  [ "$status" -eq 0 ]
+  path="$(sed -n 's/^DIFF_FILE=//p' <<<"$output")"
+  [ -f "$path" ]
+  # 新的 shell：Phase 1 的變數不在；填上印出的字面值就刪得掉
+  run env -u DIFF_FILE bash -c "${delete//<Phase 1 印出的路徑>/$path}"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ ! -e "$path" ]
+  [ -z "$(ls -A "$tmp")" ]
+}
+
+@test "SKILL.md 的刪檔命令：沒填路徑、填到別的檔時不刪，並以非零結束（#156）" {
+  local delete other="${BATS_TEST_TMPDIR}/keep.txt"
+  delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
+  run bash -c "$delete"
+  [ "$status" -ne 0 ]
+  printf 'x\n' > "$other"
+  run bash -c "${delete//<Phase 1 印出的路徑>/$other}"
+  [ "$status" -ne 0 ]
+  [ -f "$other" ]
 }

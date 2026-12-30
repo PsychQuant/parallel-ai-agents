@@ -22,7 +22,8 @@ allowed-tools:
 # /ensemble-minutes-review — 會議記錄 Ensemble 審閱
 
 會議記錄的品質關卡不是文筆，是**每一條陳述是否站得住**。這份 skill 派出四個角度互不重疊的
-審閱者（實際 lens 集合以 provenance 行為準；層 ②③ 可增加或取代），加一個魔鬼代言人，全部以逐字稿為唯一權威來源。
+審閱者（實際 lens 集合以 provenance 行為準；層 ②③ 可增加或取代），加一個魔鬼代言人。逐字稿是唯一權威來源；讀它的是 fidelity、completeness、attribution 三席，
+cross-document 對照佐證文件，不會被要求去讀逐字稿；魔鬼代言人只看會議記錄與其他席次的結論，拿不到逐字稿。
 
 ## 為什麼不用 academic 或 lecture profile
 
@@ -42,7 +43,7 @@ allowed-tools:
 | `completeness` | ✓ | 逐字稿有的，記錄漏了嗎？不利內容有沒有消失？ |
 | `attribution` | ✓ | 誰說的、誰要辦，依據何在？未確認者有無被具名？ |
 | `cross-document` | | 來函、開會通知、前次記錄，對得上嗎？交叉參照指對地方了嗎？ |
-| `devils-advocate` | ✓ | 上面四位判定「沒問題」的地方，真的沒問題嗎？ |
+| `devils-advocate` | | 上面四位判定「沒問題」的地方，真的沒問題嗎？（拿不到逐字稿，見 Phase 1） |
 
 DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條件句寫成確定句、把會後才知道的事寫得
 像會中已知。這三種在文本上都讀起來很正常。
@@ -61,7 +62,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 把下列資訊寫進 `contextBlock` 交給各 reviewer lens（開 Codex 時也交給 Codex 席次）。devil's-advocate 收不到 `contextBlock`（#116），它只看各 reviewer 的 finding 標題、自己的 focus 與會議記錄本身，也拿不到逐字稿：
 
 1. **任務定性**：這是行政文件的事實查核，不是論文審查；重點不在文筆，在每條陳述是否站得住
-2. **佐證文件清單**：逐一列出絕對路徑並說明各是什麼，agent 才知道要 Read 什麼
+2. **佐證文件清單**：逐一列出絕對路徑並說明各是什麼，agent 才知道要 Read 什麼（開了 codex 席次時，這些路徑會隨 context 送到 Codex 的後端，只有你家目錄的帳號名會換掉）
 3. **已知限制**（避免回饋都在講這些）：逐字稿字錯率、語者分離是否可靠、哪些專名已知為誤聽、
    哪些內容是刻意不記錄的（如製作說明移入註解、敏感內容依指示略去）
 4. **已知曾犯的錯**（如果有）：給具體實例比給抽象原則有效。例如「曾把『本案屬 top-down 推動』
@@ -74,7 +75,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 > **暫存檔（#137）**：席次要執行或重現東西時，暫存檔放在 engine 指定的 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，回報前自己刪掉；run 結束時另外多派一個 `scratch-cleanup` agent 再清一次（不算在 `maxAgents` 與 `stats.agents`）。沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO、`stats.scratch.cleaned` 為 false，照那則 INFO 寫的位置手動刪。位置、規則與清不到的情形見 `references/scratch-directory.md`。
 >
 > - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE" "$SRT_FILE" ${DOCS[@]+"${DOCS[@]}"}` 的輸出，輸入是 `file`（會議記錄）、`srtFile`（逐字稿）與 `contextBlock` 列出的每一個佐證文件。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
-> - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
+> - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 1. **蒐集 lens 層 ②③**（#29、#40），在呼叫 Workflow **之前**：
 
@@ -98,7 +99,8 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 
    > ⚠️ **層 ②③ 的 lens 會讀到本 skill 的全部輸入** —— 會議錄音逐字稿、佐證文件，以及 contextBlock
    > 裡「哪些內容是刻意不記錄的」這類敏感說明。lens 的 `focus` 逐字成為 reviewer 的角色級指令、
-   > **不經 sentinel 包裹**（結構性修法追蹤於 [#36](https://github.com/PsychQuant/parallel-ai-agents/issues/36)），
+   > **不經 sentinel 包裹**（這是決定，不是待辦：lens 等同程式碼，由 PR 審查把關，
+   > [#36](https://github.com/PsychQuant/parallel-ai-agents/issues/36)；層 ③ 是使用者自己的檔案，沒有人替他審過），
    > 而 reviewer 有 Read / Bash。所以：
    > - pack lens 的界線是 `pai-lenses` 的 README「界線：封閉列舉，不是總括判準」
    >   （[repo 上的版本](https://github.com/PsychQuant/parallel-ai-agents/blob/main/plugins/pai-lenses/README.md)；
@@ -127,14 +129,17 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 }})
 ```
 
-> ⚠️ **`args` 是物件，不是字串。** 傳字串時 `profile` 解析為 `undefined`，harness 回
+> ⚠️ **拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知**（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。呼叫不成時（被擋下、被拒、參數寫錯）照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md) 處理；本 skill 沒有 legacy 流程，workflow backend 不可用時停下來告訴使用者。
+
+> ⚠️ **`args` 是物件，不是字串。** 合法的 JSON 字串 harness 會自己解析；不是合法 JSON，或多包了一層引號時，
+> `profile` 解析為 `undefined`，harness 回
 > `unknown ensemble profile` 且 **0 個 agent 被派出**——workflow 會「成功」結束，
 > 只在 findings 裡留一條 harness 層級的 HIGH。看到 `agents: 0` 就是踩到這個。
 > `customLenses` 同理：放 collector 回的**陣列本身**，不是它的 JSON 字串 —— harness 對非陣列
 > 一律當成沒給（`Array.isArray` 為假即空），層 ②③ 會安靜消失，只有 provenance 行看得出來。
 >
-> ⚠️ **`agentModel` 一定要給。** 不給時 agent 繼承 session 的 main-loop model，
-> 高階 session 單輪 ensemble 曾燒掉 56–109 萬 token 並在 session limit 撞死 lens agent。
+> ⚠️ **`agentModel` 一定要給。** 不給時 harness 用 `opus`（#20 起不再繼承
+> session 的 model）。#20 之前繼承高階 session，單輪曾燒掉 56–109 萬 token，並在 session limit 撞死 lens agent。
 > 事實核對用 `sonnet` 即可；記錄爭議大或篇幅長再考慮 `opus`。
 
 ### Phase 3：讀結果
@@ -158,22 +163,22 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 
 **上限夾擠會安靜地切掉 lens。** harness 先把 lens 逐條記進 `lensProvenance`（`action: "added"`），**之後**才依
 `maxAgents`（`args.maxAgents` 夾在 4..30，沒給就是 16；本 skill `codexEnabled: false`，只保留 DA 一席，
-所以最多 `maxAgents − 1` 條）從**尾端**切掉多出的 lens —— 依位置切，不依層：新增（`added`）的層 ③ lens 排在最後、先被切，其次是層 ②；原位取代的 lens 佔的是被取代者的位置。被切的 lens 在
-`lensProvenance` 裡仍是 `added`，不能據此算成 `+`。判別方式：`stats.reviewers[].lens` 是**實際派出**的
-lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集合中的條目就是被切掉的
-（`journal.jsonl` 也會有 `lens set <總數> → <上限> … extra lenses dropped` 一行，可互相印證）。
+所以最多 `maxAgents − 1` 條）從**尾端**切掉多出的 lens —— 依位置切，不依層：新增（`added`）的層 ③ lens 排在最後、先被切，其次是層 ②；原位取代的 lens 佔的是被取代者的位置。每條被切的 lens 在
+`lensProvenance` 的最後**再多一筆** `action: "dropped"`，原本那筆 `added`／`overridden` 還在，不能據此算成 `+`／`⊕`；
+結果也多一則 INFO `lenses dropped by the agent ceiling`。下面所有的條數與配對（含 `C`）都**先拿掉 `dropped` 的條目**再算，
+它們只用來認出哪些 key 被切。
 被切的層 ②③ lens 記為 `✂`，並在 provenance 行下方印
 `⚠️ 上限 maxAgents=<m> 切掉了 <k> 條層 ②③ lens：<key>←<_layer>, …（本次審閱不含）`。
 
-**findings 表之前先印 provenance 行**（#29、#40）：lens 來源一行 + `warnings` 逐條，格式見
+**findings 表之前先印 provenance 行**（#29、#40）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41），格式見
 [`references/lens-layers.md`](../../references/lens-layers.md) §4–5；本 skill 在每層的 `+/⊕` 後多一欄
 `✂<e>`（有被切才印）。每個數字的來源：
 
 | 欄位 | 從哪裡來 |
 |---|---|
-| built-in `<n>` | `stats.lensProvenance` 中 `origin === "builtin"` 的條數 |
+| built-in `<n>` | `stats.lensProvenance` 中 `origin === "builtin"` 的條數（不含 `dropped`） |
 | pack `<version>` | collector `layers` 中 `name === "pack"` 那筆的 `version`；`version` 為 `null` 且 `status` 為 `absent`（沒裝）時整段省略，其他非 `ok` 狀態照 lens-layers.md §5「provenance 行的 pack 段」的表（例如 `pack 0.2.0（absent）`、`pack ambiguous（略過）`；原因在 `warnings`）|
-| `+<a>` / `⊕<b>` / `✂`（pack）、`+<c>` / `⊕<d>` / `✂`（user）| harness 不知道 pack 與 user 之分 —— 兩者在 `stats.lensProvenance` 裡都是 `origin === "custom"`。**依順序配對**：第 i 筆 `origin === "custom"` 的條目對應 collector `lenses[i]`，取後者的 `_layer`；再依該條目計：`ignored` 不計入（另列，見下）；其餘 key 不在 `stats.reviewers[].lens` 裡 → `✂`；否則 `added` → `+`、`overridden` → `⊕` |
+| `+<a>` / `⊕<b>` / `✂`（pack）、`+<c>` / `⊕<d>` / `✂`（user）| harness 不知道 pack 與 user 之分 —— 兩者在 `stats.lensProvenance` 裡都是 `origin === "custom"`。**依順序配對**：第 i 筆 `origin === "custom"` 的條目對應 collector `lenses[i]`，取後者的 `_layer`；再依該條目計：`ignored` 不計入（另列，見下）；其餘 key 有 `dropped` 條目 → `✂`；否則 `added` → `+`、`overridden` → `⊕` |
 | 被覆蓋者 | `action === "overridden"` 的條目：`<key>←<該條的 _layer>` |
 
 配對成立的前提（任一不成立，兩邊就會錯位）：
@@ -187,13 +192,16 @@ lens key（每個 replica 一筆）；`lensProvenance` 裡 key 不在這個集�
 所以 `C === N` 才配對。`N > 0` 且 `C === 0` 印上面的「未進入 harness」警告（**不是**歸屬問題，
 不要印成 `+0/⊕0`）；`0 < C ≠ N` 時**不要硬配**，改印
 `層 ②③ 合計 +<added>/⊕<overridden>/✂<cut>（無法歸屬 pack／user：collector <N> 條、harness 收到 <C> 條，多半是空白 key／focus 被丟掉）`。
-`action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）在 `warnings` 之後逐條列出。
+`action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）在 `warnings` 之後逐條列出；`warnings` 的「提示：」已經點名的個人 lens 不重複列。
 
 **built-in 被取代要出聲。** 對每一個有 `action === "overridden"` 且 `overrodeFrom === "builtin"` 條目的 key，
 在 provenance 行下方印一行警告：`⚠️ built-in lens「<key>」已被 <_layer> 層取代（override）——
 本次審閱不含原本的 <key> 檢查`。`<_layer>` 取**該 key 最後一筆** `overridden` 條目的 `_layer` ——
 pack 與 user 都 override 同一條 built-in 時會有兩筆（第二筆的 `overrodeFrom` 是 `custom`），實際在跑的是
 最後蓋上去的那一層（通常是 user），不是 `overrodeFrom === "builtin"` 的那一筆（pack）。
+**唯一的例外**（#41）：那最後一筆帶 `sameAsBuiltin: true`（harness 比過，在跑的內容和 built-in 相同），檢查沒有少，不印這行警告。
+只看這個欄位，不要改用「提示：」判斷：pack 換掉 built-in、個人檔又換回原文時沒有提示；提示說「已收錄」時，
+收錄它的可能是公共包，或 built-in 裡另一個名字的 lens，原本的檢查仍然不在。
 那個 key 若被上限切掉，改印成上面的 ✂ 警告。`fidelity`／`completeness`／`attribution` 是本 skill 的核心，
 被換掉而只在 provenance 行留一個 `⊕`，讀報表的人不會發現。
 

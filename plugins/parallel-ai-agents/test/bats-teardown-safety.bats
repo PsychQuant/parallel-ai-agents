@@ -57,3 +57,45 @@ run_skipping_file() {  # $1 = test/ 底下的檔案路徑；其餘參數照傳�
   run_skipping_file "$BATS_TEST_DIRNAME/codex-call-detach.bats" PATH="$probe:$PATH"
   [ ! -e "$BATS_TEST_TMPDIR/chflags-called" ]
 }
+
+# 一支 bats 檔缺了 #152 的記號就印出原因；沒有 teardown()、或 setup() 不會 skip 的檔不需要記號。
+# 靜態地看，因為上面兩則看不到的缺口正是這一種：teardown 沒刪東西、只拿外部的 BASE 去呼叫 --abort 時，canary 還在。
+guard_problem() {  # $1 = bats 檔
+  python3 - "$1" <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+def body(name):
+    """函式本體的命令行：去掉註解與空行。"""
+    m = re.search(r"^%s\(\) *\{\n(.*?)^\}" % name, src, re.M | re.S)
+    lines = [re.sub(r"(^|\s)#.*", "", l).strip() for l in m.group(1).splitlines()] if m else []
+    return m is not None, [l for l in lines if l]
+_, setup = body("setup")
+has_teardown, teardown = body("teardown")
+skips = [i for i, l in enumerate(setup) if re.search(r"\bskip\b", l)]
+if not has_teardown or not skips: sys.exit(0)
+if not any(re.match(r"unset\b.*\bSETUP_DONE\b", l) for l in setup[:skips[0]]):
+    print("setup() does not unset SETUP_DONE before it can skip")
+if "SETUP_DONE=1" not in setup[skips[-1] + 1:]:
+    print("setup() does not set SETUP_DONE=1 after its last skip")
+if teardown[:1] != ['[ -n "${SETUP_DONE:-}" ] || return 0']:
+    print("teardown() does not start with the SETUP_DONE check")
+PY
+}
+
+@test "有 teardown() 而且 setup 會 skip 的每一支 bats 檔都有 SETUP_DONE 記號（#152）" {
+  local f p drop n=0 bad="$BATS_TEST_TMPDIR/bad.bats" problem=""
+  # 檢查本身會紅：拿一支有記號的檔，三個部分各拿掉一個
+  for drop in 'unset SETUP_DONE' 'SETUP_DONE=1' 'SETUP_DONE:-'; do
+    grep -vF "$drop" "$BATS_TEST_DIRNAME/codex-call-stream-framing.bats" >"$bad"
+    [ -n "$(guard_problem "$bad")" ]
+  done
+  for f in "$BATS_TEST_DIRNAME"/*.bats; do
+    grep -q '^teardown()' "$f" || continue
+    n=$((n + 1))
+    p="$(guard_problem "$f")"
+    [ -z "$p" ] || problem="$problem$(basename "$f"): $p"$'\n'
+  done
+  printf '%s' "$problem" >&2
+  [ -z "$problem" ]
+  [ "$n" -ge 4 ]
+}
