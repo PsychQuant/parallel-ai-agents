@@ -1313,8 +1313,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
   本檔現為 67 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 18 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
-  本檔現為 63 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 18 個是 #41 加的）。
-  本檔現為 67 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`），含 #41 加的與上面讀不到／損壞那幾項的。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 
