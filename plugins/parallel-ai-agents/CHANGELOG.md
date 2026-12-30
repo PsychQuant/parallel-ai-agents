@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **報告**：多一則 INFO `codex: read the repository itself`，寫明讀了哪個 commit、本機的 checkout 有沒有改完的內容（可能停在別的 branch）、讀的期間有沒有變動、CLI 有沒有把要求的 service tier 拿掉；`stats` 多 `codexMode` 與 `codexRepo`，`codexVia` 是 `pai-codex-repo`。每份報告的 Codex 執行行（#43）也寫出它是只看得到送去的內容，還是自己讀 repo。Codex 說有需要的東西沒讀到時，另有一則 INFO `cross-model coverage partial`。
   - **engine 的註解更正**：原本說 idd-verify 自己跑 `codex exec`，它現在走同一個 engine；`codex exec` 會卡住的條件，重現得到的是 stdin 為沒有關的 pipe（0.138.0 與 0.180.0）。
   - **沒有對真的登入與模型跑過，也沒有在 macOS 跑過**：讀取限制在 Linux 上以官方的 0.138.0 與 0.180.0 程式驗過，模型端點是本機的替身。
-  - 測試：`test/pai-codex-repo.bats`，48 個 case（`grep -c "^@test" test/pai-codex-repo.bats`）；`test/ensemble-workflow.test.mjs` 新增 9 個。
+  - 測試：`test/pai-codex-repo.bats`，49 個 case（`grep -c "^@test" test/pai-codex-repo.bats`）；`test/ensemble-workflow.test.mjs` 新增 9 個。
 - **每天檢查 `codex-call` 有沒有包含官方 Codex 的協定（#123）**。`codex-call` 直接講後端的協定，官方 client 加了欄位或事件時，之前沒有任何東西會發現。新的 `test/codex-protocol-conformance.py` 從 `openai/codex` 的原始碼抽出請求欄位、串流事件、token 更新的欄位與內容格式、service tier 的線路值，與 `bin/codex-call` 的同樣四份清單做集合比對；官方預設的 WebSocket 那條路多出來的項目另列為 `ws-request:`、`ws-event:`。`openai/codex-plugin-cc` 用的 app-server 名稱先經對照表翻成同一組名稱再比。
   - **排程**：`.github/workflows/codex-protocol.yml` 每天跑一次，每個版本的官方檔案只下載一次。開著的報告裡還沒有的差異開成一張 issue，逐項列出官方位置與 `codex-call` 位置，開完就鎖定，別人不能留言。官方的寫法抽取程式看不懂時 job 變紅，不會略過它、當成沒有差異。
   - **`/idd-all --review`**：在新開的 issue 上自動跑、停在 verified，跑在 macOS runner 上。預設關閉，需要維護者設一個人的 personal access token、Claude 的憑證與 repository variable；步驟與風險在 `test/README.md`。
@@ -506,7 +506,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - §1 不再寫同步模式「逐 byte 不變」。用量行（#112）、參數解析（#80）早就改了它的輸出與 exit code。
   - exit `1` 的列舉刪掉一個程式從來不印的答案，補上漏掉的一個。狀態表改正三格：`--abort` 與等待中的 `--poll` 同時發生時誰先誰後會影響結果；`done` 的 run 也可能是 `FAILED` 或 `TIMEOUT`。
   - §6 改正「#76 之後 engine 的席次讀不到別的檔」：把預設輸出換成 symlink 時，席次仍會讀到它指向的檔（刪除有擋住）。`meta.json`、`status` 換成 FIFO 時各命令印什麼也寫明了。
-  - §6 寫明 engine 有兩樣東西不在 0700 的 base 裡：`${TMPDIR:-/tmp}` 的暫存 prompt 檔，以及啟動命令執行期間 argv 裡的 `contextBlock` 全文。context 裡的本機路徑會送到 Codex，只有家目錄的帳號名換成 `[REDACTED-USER]`、指紋行拿掉（#108），兩份 SKILL.md 也寫了。
+  - §6 寫明 engine 有兩樣東西不在 0700 的 base 裡：`${TMPDIR:-/tmp}` 的暫存 prompt 檔，以及啟動命令執行期間 argv 裡的 `contextBlock` 全文。context 裡的本機路徑會送到 Codex；預設模式下只有家目錄的帳號名換成 `[REDACTED-USER]`、指紋行拿掉（#108），兩份 SKILL.md 也寫了。
   - §2 寫明 `--abort` 印的是花費行，不是用量行；請求沒送出的 `usage unknown` 改列實際的 `<reason>`（前面有代碼）；不重試的例外寫成兩個（接回時的第一次輪詢、席次抄錯 run id）。§6 寫明帶 `--wait` 時 `service_tier` 的兩個欄位在印 `DONE` 前才讀，不等下一次呼叫。
   - §8 的遷移說明補上 #89 與 #93 改掉的 exit code 與終態。
   - §9 補上兩個一直沒列的限制：不帶 `--json-schema` 時，沒收到結束事件的回覆照樣寫檔、exit `0`（#93）；SSE 處理還沒做的部分（#100）。
