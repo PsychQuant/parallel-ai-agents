@@ -1,0 +1,29 @@
+# `bypass-i79-brace-expansion-literal-commands` 的正向對照：大括號展開不在選項的位置，或展開出來的不是會開 trace 的變數。最後一步的組合數是 10 的 8 次方（bash 不會執行到），lint 不得逐一展開。預設模式。
+# EXPECT: pass
+# EXPECT-EACH-STEP: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: s
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          A=1 B=2
+          export {A,B}
+          export {C,D}=1
+          echo bash {a,b}/c d{1..3}
+          if false; then bash {a,b}/none.sh; fi
+          env {A,B}=1 true
+          set -o pipefail
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: many combinations
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if false; then "$CMD" {a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}{a,b,c,d,e,f,g,h,i,j}; fi
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

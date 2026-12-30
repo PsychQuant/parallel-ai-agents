@@ -1,0 +1,37 @@
+# #81（R4′）：宣告了 `# LOG-FILTER:` 的 step 直接寫非字面的 `${{ … }}`——runner 在 bash 之前代換，宣告寫著「不印 PR 文字」，PR 標題卻直接進 log
+# （前四步），或變成要執行的程式碼（註解裡的運算式：值可以帶換行）。前一版 `--strict` 只在 step 觸發文法時才擋，沒有管線、沒提到 `$GITHUB_ENV` 就放行。
+# 每一步一種宣告位置或脈絡：run 區塊內的註解、YAML 註解行、`run:` 行尾註解、`in-process`、註解裡的運算式。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+# EXPECT-MSG: 宣告了 `# LOG-FILTER:`（宣告不放寬這一條），而 run 裡直接寫了 runner 運算式
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: declared inside the run block
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo "${{ github.event.pull_request.title }}"
+      - name: declared on a YAML comment line
+        # LOG-FILTER: none — prints no PR text
+        shell: bash
+        run: |
+          echo '${{ toJSON(github.event) }}'
+      - name: declared at the end of the run line
+        shell: bash
+        run: echo ${{ github.head_ref }} # LOG-FILTER: none — prints no PR text
+      - name: declared in-process
+        shell: bash
+        run: |
+          # LOG-FILTER: in-process
+          python3 scripts/validate.py --title "${{ github.event.pull_request.title }}"
+      - name: an expression inside a comment
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          # title: ${{ github.event.pull_request.title }}
+          echo done

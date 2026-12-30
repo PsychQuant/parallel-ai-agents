@@ -1,0 +1,10 @@
+# #96：檔尾沒有換行時，step 序列的結尾停在最後一行自己身上，範圍不退一行。NN2 直接把運算式插進 `run:`：lint 擋下（RULE）、神諭看到外流，判『一致』；退了一行，那條 RULE 就不屬於任何 step，變成『lint 放行而外流』。
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: NN1
+        uses: a/b@v1
+      - run: 'X="${{ github.event.pull_request.title }}"; echo "$X"'

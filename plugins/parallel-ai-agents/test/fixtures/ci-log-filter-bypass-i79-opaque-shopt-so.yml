@@ -1,0 +1,39 @@
+# #79：命令名不是字面時，`opaque_cmd` 前一版只認 `set` 的寫法——`shopt` 的 `-so xtrace`（`s`、`q` 不是 `set` 的選項字母）整串不匹配，
+# `set -eox pipefail` 的 `o` 不在最後也不匹配、裡面的 `x` 看不到。bash 5.2 實跑：四步都開了 xtrace，下一行展開後的命令（帶 PR 文字）印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: 命令名不是字面
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: shopt -so xtrace
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so xtrace
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: shopt -os xtrace
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -os xtrace
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: shopt -qso with a second name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -qso pipefail xtrace
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: set with o in the middle
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -eox pipefail
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

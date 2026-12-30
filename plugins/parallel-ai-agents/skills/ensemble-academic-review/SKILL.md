@@ -202,7 +202,13 @@ TaskCreate: "Final: merge all rounds"
 每一輪這樣呼叫：
 
 1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。並依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 `CODEX_MODEL`/`CODEX_EFFORT`（#23，codex-pro 契約；`--no-codex` 時不解析）。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
-2. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" academic` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"academic"`，不可改成 `"custom"`**。多輪模式**每一輪都重新蒐集**（使用者可能在輪次之間改了 `~/.claude/pai-lenses/`）。
+2. **蒐集 lens 層 ②③**（#29）：
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" academic
+   ```
+
+   → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"academic"`，不可改成 `"custom"`**。多輪模式**每一輪都重新蒐集**（使用者可能在輪次之間改了 `~/.claude/pai-lenses/`）。
 3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
 
    ```json
@@ -241,6 +247,12 @@ TaskCreate: "Final: merge all rounds"
 > ⚠️ **`--auto-iterate` 的 `<verdict>` 標記**：Codex 席次只把 Codex 列出的問題轉成 finding，其餘文字不轉述。所以標記要由 `codexInstructions` 要求 Codex 當成最後一則問題回報，它才會出現在 `findings` 裡。文字、取出與寫檔的做法見 Phase 5b「Verdict 解析 protocol」。
 
 #### Backend B — Legacy TeamCreate + Codex Bash（fallback）
+
+> ⚠️ **Backend B 吃不到層 ②③**（#33 verify R6）：上面 Phase 的 collector 結果只進
+> Backend A 的 `args.customLenses`，這裡的 reviewer 是固定的一組 prompt。也就是說
+> 不論為什麼走到這裡，**裝了 `pai-lenses` 也不會生效，而且不會有任何警告**。走這條路時，報表的 provenance 行固定印 `Lens 來源：built-in（Backend B）· 層 ②③ 未載入`（`lens-layers.md` §4）。
+> 讓 Backend B 也消費 lens 清單需要把 teammate prompt 由 lens 陣列生成，不在本次範圍。
+
 
 > 每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 >
@@ -732,7 +744,8 @@ Codex prompt 應包含：
 
 產出本輪比較表：
 
-0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」；同樣每輪都印，mix 模式的 `review-summary.md` 也印，各輪不同就逐輪寫。
+0. **Provenance 行**（#29）：本輪 findings 表之前先印 lens 來源一行（+ `warnings` 逐條，含個人 lens 撞名的「提示：」，#41）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。多輪模式**每輪都印** —— 輪次之間 lens 集合若變了，那正是必須看得見的事。下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」；同樣每輪都印，mix 模式的 `review-summary.md` 也印，各輪不同就逐輪寫。
+   - **本輪停用的 key**（#41）：`--no-numeric`／`--no-references` 停用的 key 每一層都不跑，標了 `override` 的個人 lens 也一樣，而且不會留下處置紀錄。collector 不知道這兩個旗標，所以提示提到的 key（個人那條，或「名字不同的 lens」點名的那條）在本輪的 `disableLenses` 裡時，不印那條提示。collector 的 `lenses` 裡有 key 在 `disableLenses` 裡的，每一條改印 `<_layer> lens「<key>」本輪停用（<旗標>），沒有跑；標 override 也不會跑`。
 1. **去重**：相同問題 → 合併，標註來源
 2. **severity 以最高為準**
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity

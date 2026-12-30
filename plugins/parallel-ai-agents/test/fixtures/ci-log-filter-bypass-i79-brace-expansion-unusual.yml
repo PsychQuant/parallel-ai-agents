@@ -1,0 +1,51 @@
+# #79 的審查找到：大括號展開的另外幾種寫法。`{e..e}` 也是大括號展開；引號裡的大括號與一對沒有逗號的 `{}` 混進來時，前一版認不出或展開成錯的詞。
+# bash 5.2、5.3 實跑：每一步都開了 xtrace、把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: 參數像 `set -x`
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: letter range in an option name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -o xtrac{e..e}
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: letter range that produces two names
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so xtrac{d..e} || true
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: quoted closing brace in the list
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -o xtrace{,"}"}
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: literal pair of braces in the list
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so {{},xtrace} || true
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: second name of a doubled o
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -oo pipefail xtrac${Y:-e}
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py

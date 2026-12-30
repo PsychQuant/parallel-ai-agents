@@ -1,0 +1,11 @@
+# 有 `with:` 但裡面沒有 persist-credentials。
+# EXPECT: red RULE[persist]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0

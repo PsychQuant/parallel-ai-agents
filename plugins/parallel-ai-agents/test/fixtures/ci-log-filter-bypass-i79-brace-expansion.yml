@@ -1,0 +1,45 @@
+# #79 的驗證找到：大括號展開在所有其他展開之前做，選項或整個命令可以由它產生——`set -{e,x}` 是 `set -e -x`、`{set,-x}` 是 `set -x`。前一版只看原文，命令名是不是字面都看不出開了 xtrace。
+# bash 5.2 實跑：每一步都把 PR 文字印到 stderr。預設模式；`--strict` 的正面文法本來就不收。
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: option of a literal set
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -{e,x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: option of a literal shopt
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          shopt -{s,o} xtrace
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: option of a non-literal command
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -{e,x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: the whole command
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {set,-x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: the whole command after builtin
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          builtin {set,-x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

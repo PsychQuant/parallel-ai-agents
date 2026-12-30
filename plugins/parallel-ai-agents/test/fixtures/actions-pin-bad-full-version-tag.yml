@@ -1,0 +1,9 @@
+# 完整版號的 tag 一樣可以被重新指向。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4.1.0

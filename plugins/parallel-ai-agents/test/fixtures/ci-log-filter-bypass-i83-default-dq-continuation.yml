@@ -1,0 +1,26 @@
+# #83 的續行問題在預設模式的樣子：雙引號裡的反斜線換行整個消失，`"s⏎et"`（⏎ 前有反斜線）就是 `set`、`"/d⏎ev/stderr"` 就是 `/dev/stderr`。前一版把換行留在去引號後的字裡，兩個都認不出來。
+# bash 5.2 實跑：兩步都把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: command name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          "s\
+          et" -x
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: redirection target
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$PR_TITLE" > "/d\
+          ev/stderr"
+          echo hi 2>&1 | python3 scripts/neutralise.py

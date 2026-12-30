@@ -1,0 +1,39 @@
+# #79：命令名不是字面、選項詞以字面的 `-` 開頭而裡面有展開——展開之前只有 `set`／`shopt` 的選項字母，就可能是 `set -ex`、`shopt -so xtrace`。
+# 命令名是字面時 `set_cmd`／`shopt_cmd` 本來就擋（「參數不是字面」）。bash 5.2 實跑：四步都開了 xtrace。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: 命令名不是字面
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: letters then expansion
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -e${Y:-x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: dash then expansion
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -${Y:-x}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: quoted expansion then letters
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -"${Y:-e}"x
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: shopt letters then expansion
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -s${Y:-o} xtrace
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

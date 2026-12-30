@@ -91,7 +91,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-lens-csv" "$LENS_FILE"
 | `needsSrt` | — | truthy 時標記此 lens 需要 SRT |
 | `override` | — | truthy 時**取代**同 key 的既有 lens；不標記則撞名時被忽略（#29）|
 
-`needsSrt` / `override` 的 truthy 判準相同：`1` / `true` / `yes`（不分大小寫）。
+`needsSrt` / `override` 的判準相同（不分大小寫）：`1` / `true` / `yes` 是 true，`0` / `false` / `no` 與空白是 false。
+
+解析器 exit 1 時（少一個右引號、欄位數多於 header、上面兩欄是認不得的值、編碼壞）不派發：把它的訊息轉給使用者，請他修好那一列再跑，**不要**略過這個檔照跑。
 
 ## 三層 lens 疊加（#29）
 
@@ -101,7 +103,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-lens-csv" "$LENS_FILE"
 python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" "$BASE_PROFILE"
 ```
 
-輸出的 `lenses` 排在 `--lens` / `--lens-file` **之前**（使用者當下打的指令優先序最高），`layers` / `warnings` 進 Phase 3 的 provenance 行。不帶 `--base` → 跳過本步（沒有 profile 就沒有對應的 pack 檔）。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。
+輸出的 `lenses` 排在 `--lens` / `--lens-file` **之前**，`layers` / `warnings` 進 Phase 3 的 provenance 行。撞名時先到的勝：`--lens` 與層 ②③ 或基底 profile 的 lens 同 key 時不會派出，要取代就用 `--lens-file` 並標 `override`，或換一個 key；沒派出的在 Phase 3 列出。不帶 `--base` → 跳過本步（沒有 profile 就沒有對應的 pack 檔）。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。
 
 ## 執行流程
 
@@ -178,7 +180,9 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 ### Phase 3: 渲染比較表
 
-**先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條，格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。`--codex` 時下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」。
+**先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41）+ 撞名而沒派出的 lens 逐條（含 `--include` 的），格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。`--codex` 時下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」。
+
+**用了 `--include` 或 `--lens-file` 時先核對「提示：」**（#41）：collector 不知道這兩個旗標。include 的 lens 排在層 ②③ 之前、會佔掉同名的 key；`--lens-file` 標了 `override` 的列排在之後、會取代同名的 lens。提示提到的 key（個人那條，或「名字不同的 lens」點名的那條）與某個 `--include` 的 lens、或 `--lens-file` 裡標了 `override` 的列同名時，不印那條提示，改印 `個人 lens「<key>」這一輪沒有比對：提示提到的「<同名的 key>」和 <--include 的 lens｜--lens-file 標了 override 的列> 同名`。照原本的提示刪掉它，跑的 lens 可能會變。提示點名的 lens 被 `maxAgents` 切掉時也不印，照 §5「沒有比的」。
 
 接著依 `lens` 分組 render（同其他 ensemble skill 的比較表：# / 嚴重性 / title—body / lens·file:line）。**不要**再 dedup。附 `stats`（實際 agent 數、被砍掉的 lens 若有）。有 Codex 時寫一行它看到的範圍：`stats.codexMode` 是 `prompt` → 「只有送去的檔案」；`repo` → 照抄 INFO `codex: read the repository itself`（目錄、commit）；那一席失敗 → 「repo 模式，沒有完成」與原因。
 

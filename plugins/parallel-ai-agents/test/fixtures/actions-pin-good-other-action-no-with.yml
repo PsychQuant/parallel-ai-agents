@@ -1,0 +1,10 @@
+# persist 規則只管 actions/checkout：別的 action 不需要 `with:`。子路徑形式（owner/repo/path@sha）也是遠端引用。
+# EXPECT: pass uses=2 checkout=0
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@0123456789abcdef0123456789abcdef01234567 # v4.1.0
+      - uses: github/codeql-action/init@0123456789abcdef0123456789abcdef01234567 # v3.27.0

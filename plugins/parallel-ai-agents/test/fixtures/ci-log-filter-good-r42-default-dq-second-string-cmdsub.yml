@@ -1,0 +1,37 @@
+# #84 的正向對照：跨行的命令替換之後，同一行的另一個雙引號字串、下一行加了引號的命令名都照常剖析——沒有外流就放行，不是「跨行之後一律不解析」。
+# 第二步：命令替換裡加了引號的 `"case"` 是一般的字、不是保留字；`_lex` 前一版看去引號後的字面，把它當成 case 開頭而一路吃到檔尾。
+# 第三步：舊式算術 `$[…]` 裡掃描器只留收尾引號，不可以當成下一個字串的開頭。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: harmless second string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          x="$(
+          true
+          ) y" z="$(echo "a b")"
+          "echo" "`
+          true
+          `" "$(
+          true
+          )" "$(echo "$PR_TITLE")" 2>&1 | python3 scripts/neutralise.py
+      - name: quoted case word
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          echo "case"
+          )" "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: quoted operand in legacy arithmetic
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo $[ "1" + 1 ] "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

@@ -1,0 +1,24 @@
+# #90：同一份拒絕集合也管**觸發了的**宣告 step（有寫出來的管線，或提到 `$GITHUB_ENV`／`$GITHUB_PATH`）；鍵寫在 workflow 層一樣算。
+# 前一版對這種 step 只擋 bash 的啟動鍵與文法信任的變數。沒有觸發的宣告 step 不看 `env:`，見 `good-i90-env-keys-not-denied`。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+# EXPECT-MSG: `NODE_OPTIONS`
+name: t
+on: pull_request
+env:
+  NODE_OPTIONS: --max-old-space-size=4096
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: declared step with a written pipe
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo a | cat
+      - name: declared step that writes the env file
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo FOO=bar >> "$GITHUB_ENV"

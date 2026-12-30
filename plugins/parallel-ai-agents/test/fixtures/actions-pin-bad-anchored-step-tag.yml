@@ -1,0 +1,14 @@
+# anchor 定義的 step 沒釘、另一個 job 用 alias 引用：同一個節點，報一次。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - &sn
+        uses: actions/setup-node@v4
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - *sn

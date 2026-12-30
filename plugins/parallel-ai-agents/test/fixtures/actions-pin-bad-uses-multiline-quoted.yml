@@ -1,0 +1,10 @@
+# 雙引號純量用反斜線跨行：解碼後的值是釘對的、註解也接在收尾引號後，但值不在同一行——不接受（block scalar 以外的另一種跨行）。
+# EXPECT: red RULE[shape]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: "actions/setup-node@\
+          0123456789abcdef0123456789abcdef01234567" # v4.1.0

@@ -4609,6 +4609,226 @@ test('#45 round3 #3 bundler 收到 profile key（--profile，單引號化）：�
   assert.ok(!d.includes('--profile'))
 })
 
+// ── #36：lens 等同程式碼，由 PR 審查把關 ──
+test('#36 lens 的 key 與 focus 逐字在 reviewer prompt 的第一行，不包 sentinel（contextBlock 照舊有包）', async () => {
+  const { seen, impl } = captureLenses()
+  await runEnsemble(
+    { profile: 'custom', file: '/x', codexEnabled: false, contextBlock: 'CTX_TEXT',
+      customLenses: [{ key: 'my-lens', focus: 'LENS_FOCUS_TEXT' }] },
+    impl
+  )
+  const prompt = seen.find((s) => s.key === 'my-lens').prompt
+  const first = prompt.split('\n')[0]
+  assert.ok(first.includes('**my-lens**') && first.endsWith('through your lens: LENS_FOCUS_TEXT'), first)
+  assert.ok(!first.includes('<<<PAI_ENSEMBLE_'), 'lens 被包成資料了 —— #36 的決定是不包')
+  assert.ok(prompt.includes('<<<PAI_ENSEMBLE_CONTEXT_BEGIN>>>\nCTX_TEXT\n'), 'contextBlock 沒有包 sentinel')
+})
+
+test('#36 文件：講 lens 信任模型的三處都寫出決定，不再說待決', () => {
+  const plugin = join(__dirname, '..')
+  const docs = [
+    join(plugin, 'references', 'lens-layers.md'),
+    join(plugin, 'skills', 'ensemble-minutes-review', 'SKILL.md'),
+  ]
+  // pai-lenses 是 sibling plugin：只有在 monorepo 佈局才讀得到
+  const pack = join(plugin, '..', 'pai-lenses', 'README.md')
+  if (existsSync(join(plugin, '..', 'pai-lenses'))) docs.push(pack)
+  for (const f of docs) {
+    const md = readFileSync(f, 'utf8')
+    assert.ok(!/追蹤於\s*\[?#36/.test(md), `${f} 還說 #36 待決`)
+    assert.ok(/lens 等同(?: plugin )?程式碼/.test(md), `${f} 沒有寫出 #36 的決定`)
+  }
+})
+
+test('#36 needsSrt 不是「拿不拿得到逐字稿」的界線：minutes／lecture 沒標的 lens 也看得到路徑，文件照實寫', async () => {
+  // contextBlock 第一行照兩支 SKILL.md 的派發規則：給指紋工具的參數含逐字稿
+  for (const profile of ['minutes', 'lecture']) {
+    const { seen, impl } = captureLenses()
+    await runEnsemble(
+      { profile, file: '/w/doc.md', srtFile: '/w/rec.srt', codexEnabled: false,
+        contextBlock: 'artifact sha256: abc inputs: /w/doc.md /w/rec.srt\n審閱重點',
+        customLenses: [{ key: 'plain', focus: 'PLAIN' }, { key: 'marked', focus: 'MARKED', needsSrt: true }] },
+      impl
+    )
+    const prompt = (key) => seen.find((s) => s.key === key).prompt
+    for (const { key } of seen) assert.ok(prompt(key).includes('/w/rec.srt'), `${profile}/${key} 看不到逐字稿路徑`)
+    assert.ok(!prompt('plain').includes('逐字稿路徑：') && prompt('marked').includes('逐字稿路徑：`/w/rec.srt`'), profile)
+    const skill = readFileSync(join(__dirname, '..', 'skills', `ensemble-${profile}-review`, 'SKILL.md'), 'utf8')
+    assert.match(skill, /pai-artifact-fingerprint" "\$FILE" [^`]*\$SRT_FILE/, `${profile} 的 SKILL.md 不再把逐字稿寫進那一行`)
+  }
+  // 審 lens PR 的人照這兩份文件判斷；寫成「標了才拿得到」會讓他放過沒標的 lens
+  const docs = [[join(__dirname, '..', 'references', 'lens-layers.md'), /只決定 prompt 要不要叫 reviewer 逐段對照逐字稿/]]
+  const pack = join(__dirname, '..', '..', 'pai-lenses')
+  if (existsSync(pack)) docs.push([join(pack, 'README.md'), /\| `needsSrt` \|[^\n]*標不標都看得到逐字稿的路徑/])
+  for (const [f, says] of docs) {
+    const md = readFileSync(f, 'utf8')
+    assert.match(md, says, f)
+    assert.ok(!/標了的 lens 會拿到逐字稿|拿不拿得到逐字稿/.test(md), `${f} 還把 needsSrt 說成取用的界線`)
+  }
+})
+
+// ── #41：個人 lens 撞名的提示 ──
+// collector 為了提示自己疊了一遍三層；疊加的真源是 harness。逐一放一條個人 lens，兩邊的結論要一致。
+test('#41 collector 的撞名提示與 harness 實際的疊加結果一致', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pai-lens-hints-'))
+  const firstLines = async (customLenses) => {
+    const { seen, impl } = captureLenses()
+    const out = await runEnsemble({ profile: 'code', file: '/x', codexEnabled: false, customLenses }, impl)
+    return { lines: seen.map((s) => s.prompt.split('\n')[0]), provenance: out.stats.lensProvenance }
+  }
+  const quote = (s) => `"${s.replace(/"/g, '""')}"`
+  const writeCsv = (file, rows) =>
+    writeFileSync(file, ['key,focus,needsSrt,override', ...rows.map(([k, f, o]) => `${k},${quote(f)},,${o ? 'true' : ''}`)].join('\n') + '\n')
+  const collect = () => {
+    const r = spawnSync('python3', [join(__dirname, '..', 'bin', 'pai-collect-lens-layers'), 'code'], {
+      encoding: 'utf8',
+      env: { ...process.env, PAI_LENS_CACHE_ROOT: join(dir, 'cache'), PAI_USER_LENS_DIR: join(dir, 'user') },
+    })
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  try {
+    const packDir = join(dir, 'cache', 'm', 'pai-lenses', '1.0.0', 'lenses')
+    mkdirSync(packDir, { recursive: true })
+    mkdirSync(join(dir, 'user'))
+    // 內建的 focus 從 harness 自己的 prompt 取，不從 builtin-lenses.csv 取
+    const builtin = {}
+    for (const line of (await firstLines([])).lines) {
+      const m = line.match(/\*\*(.+?)\*\* reviewer .* through your lens: (.*)$/)
+      builtin[m[1]] = m[2]
+    }
+    // security：pack 取代內建；correctness：pack 撞名被忽略；docs：只有 pack 有；architecture：只有內建有；mine：都沒有；
+    // 帶 U+FEFF 的 security：接檔留在中間的 BOM，harness 的 trim() 會去掉它
+    writeCsv(join(packDir, 'code.csv'), [['security', 'PACK', true], ['correctness', 'PACK', false], ['docs', 'PACK', false]])
+    const without = await firstLines(collect().lenses)
+    const kinds = new Set()
+    for (const rawKey of ['security', 'correctness', 'docs', 'architecture', 'mine', '\uFEFFsecurity']) {
+      const key = rawKey.trim()
+      for (const focus of [builtin[key], 'PACK', 'MINE'].filter(Boolean)) {
+        for (const override of [false, true]) {
+          writeCsv(join(dir, 'user', 'code.csv'), [[rawKey, focus, override]])
+          const { lenses, warnings } = collect()
+          const withUser = await firstLines(lenses)
+          const label = `${key}/${focus.slice(0, 8)}/${override}: ${warnings}`
+          const running = without.lines.find((l) => l.includes(`**${key}**`))
+          const sameFocus = (l) => l.endsWith(`through your lens: ${focus}`)
+          const action = withUser.provenance[withUser.provenance.length - 1].action
+          // 內容在別的名字底下跑：沒撞名就派了兩次（added），撞名就是沒跑（ignored）或擠掉同名的那條（overridden）
+          const twin = !(running && sameFocus(running)) && without.lines.find(sameFocus)
+          const want =
+            (running && sameFocus(running)) || twin ? '已收錄，本機可刪'
+            : action === 'ignored' ? '沒生效，要取代請標 override'
+            : ''
+          assert.equal(warnings.length, want ? 1 : 0, label)
+          if (want) assert.ok(warnings[0].startsWith(`提示：個人 lens「${key}」${want}`), label)
+          if (twin) assert.ok(warnings[0].includes(`名字不同的 lens「${twin.match(/\*\*(.+?)\*\*/)[1]}」`), label)
+          assert.equal(warnings.some((w) => w.includes('刪掉後那一條恢復')), !!twin && action === 'overridden', label)
+          // 照「可刪」刪掉之後，跑的 lens 是 without.lines：
+          if (twin && action === 'added') {
+            assert.deepEqual(withUser.lines.slice(0, -1), without.lines, label) // 只少這個重複的
+            assert.ok(sameFocus(withUser.lines[withUser.lines.length - 1]), label)
+          } else if (twin && action === 'overridden') {
+            const slot = without.lines.indexOf(running)
+            assert.ok(sameFocus(withUser.lines[slot]) && withUser.lines.includes(twin), label) // 同一份清單派了兩次
+            assert.deepEqual(withUser.lines.map((l, i) => (i === slot ? running : l)), without.lines, label) // 只有同名的那條恢復
+          } else if (want) assert.deepEqual(withUser.lines, without.lines, label) // 刪掉或留著，跑的 lens 都一樣
+          else assert.ok(withUser.lines.some(sameFocus), label)
+          kinds.add(want + (twin ? `（名字不同，${action}）` : ''))
+        }
+      }
+    }
+    assert.equal(kinds.size, 6, `六種結果都要走到：${[...kinds].join('／')}`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// collector 只看得到 profile。下面幾種情形照印它的提示會說錯或漏說，由各 skill 的報表段處理；
+// 每一種先用 harness 證明例外真的存在，再看 SKILL.md 有沒有寫。
+test('#41 報表段的例外：compose 的 --include 與 --lens-file、maxAgents、disableLenses、minutes 的「built-in 被取代」警告', async () => {
+  const run = async (args) => {
+    const { seen, impl } = captureLenses()
+    const out = await runEnsemble({ file: '/x', codexEnabled: false, ...args }, impl)
+    const focus = (key) => (seen.find((s) => s.key === key) || { prompt: '' }).prompt.split('\n')[0].split('through your lens: ')[1]
+    return { focus, provenance: out.stats.lensProvenance.filter((p) => p.origin === 'custom') }
+  }
+  const skill = (name) => readFileSync(join(__dirname, '..', 'skills', name, 'SKILL.md'), 'utf8')
+  const layers = readFileSync(join(__dirname, '..', 'references', 'lens-layers.md'), 'utf8')
+
+  // compose：提示說「刪掉後跑的 lens 不變」，但 include 佔著同名的 key，刪掉就變了
+  const pack = { key: 'methodology', focus: 'PACK' }
+  const include = { profile: 'code', includeLenses: ['academic.methodology'] }
+  assert.equal((await run({ ...include, customLenses: [pack, { ...pack, override: true }] })).focus('methodology'), 'PACK')
+  assert.notEqual((await run({ ...include, customLenses: [pack] })).focus('methodology'), 'PACK')
+  // compose：提示說「docs 照跑」，但 --lens-file 標了 override 的 docs 取代了它，刪掉個人那條就沒有人跑這份內容；沒標的不影響
+  const twin = [{ key: 'docs', focus: 'PACK-DOCS' }, { key: 'my-docs', focus: 'PACK-DOCS' }]
+  const lensFile = { key: 'docs', focus: 'LENSFILE' }
+  assert.equal((await run({ profile: 'code', customLenses: [...twin, { ...lensFile, override: true }] })).focus('docs'), 'LENSFILE')
+  assert.equal((await run({ profile: 'code', customLenses: [...twin, lensFile] })).focus('docs'), 'PACK-DOCS')
+  assert.match(skill('ensemble-compose'), /與某個 `--include` 的 lens、或 `--lens-file` 裡標了 `override` 的列同名時，不印那條提示/)
+  // compose：include 佔著 key，個人那條沒跑而 collector 沒有提示可印 → 只有 lensProvenance 看得到
+  const blocked = await run({ ...include, customLenses: [{ key: 'methodology', focus: 'MINE' }] })
+  assert.notEqual(blocked.focus('methodology'), 'MINE')
+  assert.deepEqual(blocked.provenance, [{ key: 'methodology', origin: 'custom', action: 'ignored' }])
+  assert.match(layers, /沒派出的 lens 要列出來[\s\S]*`origin === "custom"`：[\s\S]*報表上\*\*實際印出來\*\*的「提示：」（§5）已經點名的個人 lens 不重複列/)
+  // 只有這一處列沒派出的 lens：compose 自己再寫一段，同一條會印兩次、略過的條件還不一樣
+  assert.match(skill('ensemble-compose'), /撞名而沒派出的 lens 逐條（含 `--include` 的），格式與資料來源見 [^。]*lens-layers\.md\) §4/)
+  assert.doesNotMatch(skill('ensemble-compose'), /列出沒生效的 lens/)
+  // --include 點名的 lens 和前面的同名時也不派，條目是 origin: "include"
+  const twice = await runEnsemble({ file: '/x', codexEnabled: false, profile: 'custom', includeLenses: ['lecture.completeness', 'minutes.completeness'] }, captureLenses().impl)
+  assert.deepEqual(twice.stats.lensProvenance.filter((p) => p.action === 'ignored'), [{ key: 'completeness', origin: 'include', action: 'ignored' }])
+  assert.match(layers, /沒派出的 lens 要列出來[\s\S]*`origin` 是 `include` 的（只有 `ensemble-compose` 有）/)
+  // 兩條都要時換一個 key 重派：同名的內建 lens 只有兩條 completeness，都要逐字稿。`--lens` 的寫法帶不出 needsSrt，派出的那條不會對照逐字稿
+  const renamed = async (extra) => {
+    const { seen, impl } = captureLenses()
+    await runEnsemble({ file: '/x', srtFile: '/s.srt', codexEnabled: false, profile: 'lecture', customLenses: [{ key: 'minutes-completeness', focus: 'F', ...extra }] }, impl)
+    return seen.find((s) => s.key === 'minutes-completeness').prompt
+  }
+  assert.doesNotMatch(await renamed({}), /\/s\.srt/)
+  assert.match(await renamed({ needsSrt: true }), /\/s\.srt/)
+  assert.match(layers, /⚠️ --include 的 lens[^\n]*focus 與 needsSrt 抄進 --lens-file 的 CSV/)
+
+  // maxAgents：個人那條標了 override、佔內建的位置，內容相同的 pack 那條排在尾端先被切掉 → 提示說的「它照跑」不成立，
+  // 照著刪掉個人那條，這份內容就沒有人審
+  const packs = [{ key: 'docs', focus: 'D' }, { key: 'security-extra', focus: 'SAME' }]
+  const capped = { profile: 'code', maxAgents: 5 }
+  const keep = await run({ ...capped, customLenses: [...packs, { key: 'security', focus: 'SAME', override: true }] })
+  assert.equal(keep.focus('security'), 'SAME')
+  assert.equal(keep.focus('security-extra'), undefined)
+  assert.ok(keep.provenance.some((p) => p.key === 'security-extra' && p.action === 'dropped'))
+  const gone = await run({ ...capped, customLenses: packs })
+  assert.notEqual(gone.focus('security'), 'SAME')
+  assert.equal(gone.focus('security-extra'), undefined)
+  assert.match(layers, /`maxAgents`（五個 skill 都可能）[\s\S]*有 `dropped` 條目時[\s\S]*不印那條提示/)
+
+  // academic：停用的 key 標了 override 也不跑、不留 provenance，所以「要取代請標 override」沒有用
+  const off = await run({ profile: 'academic', disableLenses: ['number-verifier'], customLenses: [{ key: 'number-verifier', focus: 'MINE', override: true }] })
+  assert.equal(off.focus('number-verifier'), undefined)
+  assert.deepEqual(off.provenance, [])
+  assert.match(skill('ensemble-academic-review'), /在本輪的 `disableLenses` 裡時，不印那條提示/)
+
+  // minutes：標了 override 的 lens 一律記成 overridden，內容和 built-in 相同時檢查其實沒有少。
+  // 看的是在跑的那一筆的 sameAsBuiltin，不是「提示：」—— pack 換掉、個人檔換回原文時沒有提示
+  const { focus: of } = await run({ profile: 'minutes' })
+  const own = { key: 'fidelity', focus: of('fidelity'), needsSrt: true, override: true }
+  const pack2 = { key: 'fidelity', focus: 'PACK', needsSrt: true, override: true }
+  const other = { ...own, focus: of('completeness') }   // 內建清單裡另一條的文字
+  for (const [customLenses, same] of [
+    [[own], true], [[pack2, own], true],
+    [[own, pack2], false], [[pack2], false], [[other], false], [[{ ...own, needsSrt: false }], false],
+  ]) {
+    const { focus, provenance } = await run({ profile: 'minutes', customLenses })
+    const last = provenance[provenance.length - 1]
+    assert.deepEqual(last, { key: 'fidelity', origin: 'custom', action: 'overridden',
+      overrodeFrom: customLenses.length > 1 ? 'custom' : 'builtin', ...(same ? { sameAsBuiltin: true } : {}) })
+    if (same) assert.equal(focus('fidelity'), own.focus)
+  }
+  // 只有 built-in 自己的那條算：跨 profile 拉進來的 include 被同文取代，不是 built-in
+  const inc = await run({ profile: 'code', includeLenses: ['minutes.fidelity'], customLenses: [own] })
+  assert.deepEqual(inc.provenance, [{ key: 'fidelity', origin: 'custom', action: 'overridden', overrodeFrom: 'include' }])
+  assert.match(skill('ensemble-minutes-review'), /那最後一筆帶 `sameAsBuiltin: true`[^。]*不印這行警告/)
+})
+
 // ── #125 codexMode "repo"：Codex 自己讀 repo 的那一席 ──────────────────────────────
 const REPO_LINE = `PAI-CODEX-REPO: codex=0.180.0 commit=${'a'.repeat(40)} branch=topic/x changed=2 diff=applied moved=no tier=requested`
 const REPO_ARGS = { profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call', codexMode: 'repo' }

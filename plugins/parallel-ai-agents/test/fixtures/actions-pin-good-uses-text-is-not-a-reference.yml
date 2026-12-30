@@ -1,0 +1,17 @@
+# `uses:` 這幾個字出現在 run 區塊、step 名稱、註解裡都不是引用——解析器知道那是字串內容。
+# （手寫的逐行掃描在這裡要嘛誤擋、要嘛得自己判 block scalar 的邊界。）
+# EXPECT: pass uses=1 checkout=1
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # - uses: actions/checkout@v4
+      - name: 'uses: actions/checkout@v4'
+        run: |
+          echo "- uses: actions/checkout@v4"
+          uses: actions/setup-node@v4

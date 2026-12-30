@@ -1,0 +1,17 @@
+# Dependabot 版本更新（#75）。
+#
+# `.github/workflows/` 裡的 action 都釘在 commit SHA（#58）。釘住之後 upstream 的修正不會自己進來，
+# 這份設定就是更新管道：Dependabot 每週看一次，有新版就開 pull request，把 `@<SHA>` 與行尾的
+# `# vX.Y.Z` 註解一起改掉。
+#
+# 「每個 action 都釘 SHA、帶 `# vX.Y.Z` 註解」這個形狀由
+# `plugins/parallel-ai-agents/test/lint-actions-pin.sh` 機械檢查；Dependabot 改出來的行也要過那條 lint。
+#
+# `directory: "/"` 對 github-actions 生態的意思是 repo root 的 `.github/workflows/`（以及 root 的 action.yml），
+# 不會去動 `plugins/**/test/fixtures/` 底下那些長得像 workflow 的測試 fixture。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

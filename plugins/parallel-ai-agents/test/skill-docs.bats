@@ -168,8 +168,8 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
     grep -qF "\`$a\`" "$f" || { echo "沒寫到：$a"; return 1; }
   done
   [ "$n" -ge 3 ]
-  sec="$(awk '/^### 5\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
-  [[ "$sec" == *"處置是 \`ignored\`"* ]]
+  sec="$(awk '/^### 4\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
+  [[ "$sec" == *"沒派出的 lens 要列出來"*'`action === "ignored"`'* ]]
   [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
   # --include 拉進來的與 --lens 給的都沒有 CSV 列可以標 override，要給做得到的做法
   [[ "$sec" == *"\`origin\` 是 \`include\`"*"拿掉先到的"* ]]

@@ -1,0 +1,9 @@
+# GitHub 的 owner/repo 不分大小寫：`Actions/Checkout` 就是 checkout，不能靠大小寫躲開 persist 規則。
+# EXPECT: red RULE[persist]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: Actions/Checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

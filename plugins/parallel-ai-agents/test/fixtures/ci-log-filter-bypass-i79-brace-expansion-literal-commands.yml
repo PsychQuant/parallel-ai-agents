@@ -1,0 +1,69 @@
+# #79 的審查找到：命令名是字面的 `set`、`shopt`、`bash`、`env` 時，由大括號展開產生的選項名、選項、變數也要看。前一版只看 `set`／`shopt` 的選項詞本身。
+# bash 5.2、5.3 實跑：每一步都開了 xtrace、把 PR 文字印到 stderr。預設模式；`--strict` 的正面文法本來就不收。
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: option name of set
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o xtrac{e,}
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: list of option names of set
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o {xtrace,x}
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: second option name of shopt
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          shopt -so pipefail {xtrace,verbose}
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: options of a child shell
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          bash {-x,-e} -c ': "$PR_TITLE"'
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: option and command string of a child shell
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          bash {-xc,': "$PR_TITLE"'}
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: option name of a child shell
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          bash -o xtrac{e..e} -c ': "$PR_TITLE"'
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: variables of env
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          env {SHELLOPTS=xtrace,A=1} bash -c ': "$PR_TITLE"'
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: quoted brace in the variables of env
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          env {SHELLOPTS=xtrace,A='}'} bash -c ': "$PR_TITLE"'
+          echo x 2>&1 | python3 scripts/neutralise.py

@@ -14,6 +14,14 @@ setup() {
   NAME="$PLUGIN_NAME:$META_NAME"
 }
 
+# 會呼叫 engine 的 skill。ensemble-contribute-lenses 只整理 lens 檔、不跑審閱，所以不在裡面（下面有一條測試守著）。
+engine_skills() {
+  local f
+  for f in "$SKILLS"/ensemble-*/SKILL.md; do
+    case "$f" in */ensemble-contribute-lenses/SKILL.md) ;; *) printf '%s\n' "$f" ;; esac
+  done
+}
+
 @test "名字組得出來：plugin 名稱與 meta.name 都不是空的（#154）" {
   [ -n "$PLUGIN_NAME" ]
   [ -n "$META_NAME" ]
@@ -21,12 +29,17 @@ setup() {
 
 @test "六個 skill 都以 name 呼叫 engine，沒有一個傳 scriptPath（#154）" {
   local f n=0
-  for f in "$SKILLS"/ensemble-*/SKILL.md; do
+  while IFS= read -r f; do
     n=$((n + 1))
     grep -qF "name: \"$NAME\"" "$f" || { echo "沒有以 $NAME 呼叫：$f"; return 1; }
     if grep -n 'scriptPath' "$f"; then echo "還在傳 scriptPath：$f"; return 1; fi
-  done
+  done < <(engine_skills)
   [ "$n" -eq 6 ]
+}
+
+@test "ensemble-contribute-lenses 不呼叫 engine，所以不在上面那六個裡（#39、#154）" {
+  run grep -nF -e '`Workflow`' -e 'Workflow(' -e "$NAME" -e 'scriptPath' "$SKILLS/ensemble-contribute-lenses/SKILL.md"
+  [ "$status" -eq 1 ]
 }
 
 # row <表格第一欄的粗體開頭>：印出 engine-dispatch.md 那一列
@@ -34,11 +47,11 @@ row() { grep -F "| **$1" "$DISPATCH"; }
 
 @test "六個 skill 都核對載入的 script、不符就停掉 run，也都指到 engine-dispatch.md（#154）" {
   local f text
-  for f in "$SKILLS"/ensemble-*/SKILL.md; do
+  while IFS= read -r f; do
     text="$(tr -d '\n' < "$f")"
     [[ "$text" == *'下一個動作就是核對載入的 script，不要等完成通知'*'cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"'*'不同或檔案讀不到，'*'就以 `TaskStop` 停掉那個 run、不採用結果'*'旁邊寫明沒有核對'* ]] || { echo "沒有核對 script：$f"; return 1; }
     [[ "$text" == *'(../../references/engine-dispatch.md)'* ]] || { echo "沒有指到處置表：$f"; return 1; }
-  done
+  done < <(engine_skills)
 }
 
 @test "有 legacy 流程的四個 skill：開新的 run 被拒時改走 legacy，不停住；被擋下、參數寫錯、接回被拒不改走（#154）" {

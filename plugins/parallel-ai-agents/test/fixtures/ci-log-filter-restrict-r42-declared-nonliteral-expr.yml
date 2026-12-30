@@ -1,0 +1,16 @@
+# #33 R42 WP10：宣告不過濾、寫了管線（觸發文法）的 step 裡有非字面運算式：值看不到，文法無從判斷 bash 看到什麼（值可以帶 `|`、換行）——保守擋下。
+# 原本釘的是文法那一層（`flat_substitute` 的「非字面的 runner 運算式」）；#81 起宣告的 step 也受運算式規則管（R4′），在進文法之前就擋，訊息跟著換。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-MSG: 宣告了 `# LOG-FILTER:`（宣告不放寬這一條），而 run 裡直接寫了 runner 運算式
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: declared with a matrix expression and a pipe
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints the matrix OS
+          echo "${{ matrix.os }}" | cat

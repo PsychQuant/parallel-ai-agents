@@ -27,8 +27,32 @@ setup() {
   done
 }
 
-@test "run.sh 在 cd 之前就拿掉 CDPATH（#37）" {
-  awk '/^[[:space:]]*#/ {next} /^unset CDPATH$/ {ok=1; exit} /cd / {exit} END {exit !ok}' "$ROOT/test/run.sh"
+@test "test/ 裡每一支會 cd 到自己那份 plugin 的 script，都在 cd 之前拿掉 CDPATH（#37）" {
+  local f seen=0
+  for f in "$ROOT"/test/*.sh; do
+    grep -q '^cd "\$(dirname' "$f" || continue
+    seen=$((seen + 1))
+    awk '/^[[:space:]]*#/ {next} /^unset CDPATH( |$)/ {ok=1; exit} /cd / {exit} END {exit !ok}' "$f" || { echo "沒有先拿掉 CDPATH：$f"; false; }
+  done
+  [ "$seen" -ge 7 ]
+}
+
+@test "lint-ci-log-filter 的預設清單涵蓋 .yml、.yaml 與點開頭的檔名（GitHub 都會執行）（#75）" {
+  local w="${BATS_TEST_TMPDIR}/mini" f
+  mkdir -p "$w/.github/workflows" "$w/plugins/x/test"
+  cp "$ROOT/test/lint-ci-log-filter.sh" "$w/plugins/x/test/"
+  for f in a.yml b.yaml .c.yml .yml; do
+    printf 'on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "${{ github.event.pull_request.title }}"\n' > "$w/.github/workflows/$f"
+  done
+  run bash "$w/plugins/x/test/lint-ci-log-filter.sh" --strict
+  [ "$status" -eq 1 ]
+  for f in a.yml b.yaml .c.yml .yml; do
+    [[ "$output" == *"/workflows/$f"* ]] || { echo "沒有掃到 $f：$output"; false; }
+  done
+  rm -r "$w/.github"
+  run bash "$w/plugins/x/test/lint-ci-log-filter.sh" --strict
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"這條 lint 本次無法跑"* ]]
 }
 
 @test "regen-builtin-lenses.sh：路徑含單引號、有 CDPATH 時照樣重生，內容與 repo 裡的相同（#29）" {

@@ -1,0 +1,34 @@
+# #83 的比對找到的：runner 把 `${{ }}` 裡的數字常數解析成數字再印回來（.NET 的 `G15`），`07` 變成 `7`、`1.0` 變成 `1`、超過 15 位變成科學記號。lint 與神諭以前都原樣代入，
+# `$T${{ 07 }}` 因此被讀成登記過的 `$T07`，bash 看到的是 `$T7`——PR 標題被 `trap` 動作當程式碼執行。只有會原樣印回來的整數（`0`、沒有前導零、15 位以內）算字面常數。
+# LINT-ARGS: --strict
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+# EXPECT-MSG: 靠管線過濾，而 run 裡直接寫了 runner 運算式
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: leading zero
+        shell: bash
+        env:
+          T7: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            T07=$(mktemp -d)
+            trap "rm -rf $T${{ 07 }}" EXIT
+            echo hi
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: more than fifteen digits
+        shell: bash
+        env:
+          T1: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          {
+            T12345678901234567=$(mktemp -d)
+            trap "rm -rf $T${{ 12345678901234567 }}" EXIT
+            echo hi
+          } 2>&1 | python3 scripts/neutralise.py

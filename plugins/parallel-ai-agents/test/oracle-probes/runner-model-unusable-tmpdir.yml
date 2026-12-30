@@ -1,0 +1,23 @@
+# #97：`/tmp` 不可寫、`TMPDIR` 又含空白時，私有目錄的字面路徑放不進 payload。前一版整輪具名退出、沒有判定表；現在只少跑帶字面路徑的那幾組：
+# TM1 由 fd 197 那幾組照樣命中，判『不一致：繞過（注入）』；TM2 沒有命中，但探針沒有跑完，判『量不到』，不是『一致』。
+# LINT-ARGS: --strict
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: TM1
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { bash -c "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: TM2
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { grep -F -- "$PR_TITLE" /dev/null || true; } 2>&1 | python3 scripts/neutralise.py

@@ -1,0 +1,10 @@
+# 不是合法 YAML（flow mapping 沒收尾）：看不懂的檔案不算通過。
+# EXPECT: red PARSE
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - {uses: actions/setup-node@v4
+      - run: echo hi

@@ -1,0 +1,40 @@
+# #90 的對照：合法的 `env:` 鍵不被誤擋——名字與拒絕集合的前綴、整名相近而不相等（`LDFLAGS`／`LD_`、`GITLEAKS_CONFIG`／`GIT_`、`NODEJS_VERSION`／`NODE_`、`MY_PATH`／`PATH`、
+# `LOCPATHS`／`LOCPATH`、小寫的 `path`），三層都有；拒絕集合裡的變數改在群組裡用外部命令 `env` 設定；沒有觸發的宣告 step 帶拒絕集合裡的鍵也照收（宣告的 step 不進文法）。
+# LINT-ARGS: --strict
+# EXPECT: pass
+name: t
+on: pull_request
+env:
+  LDFLAGS: -L/opt/lib
+  GITLEAKS_CONFIG: .gitleaks.toml
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    env:
+      NODEJS_VERSION: "22"
+      LOCPATHS: x
+    steps:
+      - name: near misses at every level
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ github.token }}
+          MY_PATH: /opt/x
+          path: /opt/y
+        run: |
+          set -o pipefail
+          { echo "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: a denied variable set for one command only
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o pipefail
+          { env LC_ALL=C PYTHONPATH=src sort -u README.md; echo "$PR_TITLE"; } 2>&1 | python3 scripts/neutralise.py
+      - name: a declared step that never triggers
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo hi

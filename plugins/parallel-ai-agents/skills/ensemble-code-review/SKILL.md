@@ -184,7 +184,13 @@ esac
 1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。
 2. **解析 codex 治理**（#23，codexEnabled=true 必經；`--no-codex` 時跳過這一步）：依 [`references/codex-governance.md`](../../references/codex-governance.md) 從 codex-pro 契約解析 `CODEX_MODEL`/`CODEX_EFFORT`。解析失敗就停在這裡，照該檔「解析失敗時」辦：不派發、不自己改成不跑 Codex（diff 模式先刪 `$DIFF_FILE`）。engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
 3. 解析 wrapper 絕對路徑：`${CLAUDE_PLUGIN_ROOT}/bin/codex-call`（**用絕對路徑**，不賭 workflow agent shell 的 PATH —— install-time PATH 注入是 version-pinned、可能 stale/不存在）。
-4. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" code` → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"code"`，不可改成 `"custom"`** —— 理由（`profile.title` 無 args 覆寫路徑）在該文件。
+4. **蒐集 lens 層 ②③**（#29）：
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" code
+   ```
+
+   → `lenses` **原樣**（含 `override` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"code"`，不可改成 `"custom"`** —— 理由（`profile.title` 無 args 覆寫路徑）在該文件。
 5. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
 
    ```json
@@ -223,6 +229,11 @@ esac
 > 跨模型獨立性由 harness 保證：codexPrompt **不**提及 Claude reviewers、**不**餵 Codex 他們的 findings；DA 則**會**看到 Claude reviewers 每則 finding 的嚴重度與標題，沒有內文（兩者 prompt builder 分開）。DA 為 downstream node（等 reviewer 全部結束才跑，非 live SendMessage）。
 
 #### Backend B — Legacy TeamCreate + Codex Bash（fallback）
+
+> ⚠️ **Backend B 吃不到層 ②③**（#33 verify R6）：上面 Phase 的 collector 結果只進
+> Backend A 的 `args.customLenses`，這裡的 reviewer 是固定的一組 prompt。也就是說
+> 不論為什麼走到這裡，**裝了 `pai-lenses` 也不會生效，而且不會有任何警告**。走這條路時，報表的 provenance 行固定印 `Lens 來源：built-in（Backend B）· 層 ②③ 未載入`（`lens-layers.md` §4）。
+> 讓 Backend B 也消費 lens 清單需要把 teammate prompt 由 lens 陣列生成，不在本次範圍。
 
 > **不支援 `--codex-repo`（#125）**：使用者帶了它而 `Workflow` 不可用時，停下來告訴使用者，不要改用預設模式照跑，也不要自己跑 `codex exec`。
 
@@ -580,7 +591,7 @@ Codex 正常完成（輪詢命令印出 `DONE <path>`）時，照 2b 第 3 步�
 
 產出比較表：
 
-0. **Provenance 行**（#29）：findings 表之前先印 lens 來源一行（+ `warnings` 逐條）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。**沒裝 lens pack 時也要印** —— 換了刻度不說，是 eval 數字不可比的根源。下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」。
+0. **Provenance 行**（#29）：findings 表之前先印 lens 來源一行（+ `warnings` 逐條，含個人 lens 撞名的「提示：」，#41）。格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。**沒裝 lens pack 時也要印** —— 換了刻度不說，是 eval 數字不可比的根源。下一行印 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見 [`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」。
 1. **去重**：相同檔案 + 相似描述 → 合併，標註來源 `[team:architecture+codex]`
 2. **severity 以最高為準**：如果 correctness 說 MEDIUM 但 codex 說 HIGH → HIGH
 3. **Devil's Advocate 的反駁如果成立** → 升級 severity

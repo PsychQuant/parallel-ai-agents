@@ -1,0 +1,21 @@
+# #84 的同一個根因、沒有第二個命令替換也沒有同一行：跨行命令替換的收尾 `"` 被當成開頭，吃掉換行與下一行的 `"set"`，命令名讀不到，
+# `-x` 因此沒人看。這是修 `_word` 的引號奇偶、不是「同一個邏輯行裡再出現 `$(` 就不解析」的理由——那條規則碰不到這一格。
+# bash 5.2 實跑：xtrace 開了，下一行展開後的命令（帶 PR 文字）印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `set -x` 開了 xtrace
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: quoted set on the next line
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          x="$(
+          true
+          )"
+          "set" -x
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

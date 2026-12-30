@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """codex-call 與官方 Codex 協定的一致性檢查（#123）。維護者工具；每日排程見 .github/workflows/codex-protocol.yml。
 
 從官方原始碼抽出四份清單——請求欄位、串流事件、token 更新（欄位與內容格式）、service tier 的線路值——再從

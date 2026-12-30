@@ -1,0 +1,7 @@
+# job 層的 reusable workflow 用 tag：與 step 層同一條規則。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  call:
+    uses: octo-org/shared/.github/workflows/build.yml@v2

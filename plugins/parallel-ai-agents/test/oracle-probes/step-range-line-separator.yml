@@ -1,0 +1,15 @@
+# #96：PyYAML 把 U+2028 也算換行，lint 與 runner 只認 `\n`。LS1 `name:` 行尾的註解裡有一個 U+2028：神諭的行號要照 `\n` 算，否則之後每個 step 的範圍都差一行、LS2 `run:` 值行尾的註解讀到別行去。
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: LS1  # a 
+        run: echo hi  # LOG-FILTER: none — LS1
+      - name: LS2
+        run: echo hi  # LOG-FILTER: none — LS2
+      - name: LS3
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: echo "$PR_TITLE"

@@ -1,0 +1,60 @@
+# `bypass-i84-single-quoted-dquote-in-param` 的正向對照：去掉引號字元的日常寫法之後接 heredoc、單引號字面裡落單的反引號或 `$(`，都沒有外流（同一次回歸把這幾步誤擋成「命令替換對不到收尾」）。預設模式。
+# EXPECT: pass
+# EXPECT-EACH-STEP: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: heredoc in a substitution afterwards
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          NAME="${NAME//'"'/}"
+          NOTES=$(cat <<EOF
+          release notes
+          EOF
+          )
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: lone backtick in a later literal
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          NAME="${NAME#'"'}"
+          echo 'it`s'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: lone substitution opener in a later literal
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          NAME="${NAME%$'"'}"
+          echo 'run $(cmd >&2) to see'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: ansi-c quoted single quote
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          NAME="${NAME//$'\''/}"
+          echo 'it`s'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: lone backtick inside single quotes in a pattern
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          NAME="${NAME//'`'/}"
+          BODY="${NAME%'$('}"
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: closing brace inside single quotes
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          NAME="${NAME%'}'}"
+          echo 'it`s'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

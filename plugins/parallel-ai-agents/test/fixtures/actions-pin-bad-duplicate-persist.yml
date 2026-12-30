@@ -1,0 +1,12 @@
+# persist-credentials 寫兩次、一個 false 一個 true。
+# EXPECT: red RULE[shape]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          persist-credentials: true

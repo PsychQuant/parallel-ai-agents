@@ -1,0 +1,7 @@
+# job 層的 `uses:`（遠端 reusable workflow）與 step 層同一條規則：釘 SHA、帶版本註解。
+# EXPECT: pass uses=1 checkout=0
+name: t
+on: pull_request
+jobs:
+  call:
+    uses: octo-org/shared/.github/workflows/build.yml@0123456789abcdef0123456789abcdef01234567 # v2.3.1

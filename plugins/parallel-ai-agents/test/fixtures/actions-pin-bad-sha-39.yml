@@ -1,0 +1,9 @@
+# 39 碼：少一碼。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@0123456789abcdef0123456789abcdef0123456 # v4.1.0

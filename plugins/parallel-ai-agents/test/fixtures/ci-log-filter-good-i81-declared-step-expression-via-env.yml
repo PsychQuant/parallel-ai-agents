@@ -1,0 +1,21 @@
+# #81（R4′）的對照：宣告的 step 照收字面常數與 GitHub 產生的欄位（`GH_SAFE_EXPRS`）；其他運算式改經 step 的 `env:` 傳進來就通過。
+# LINT-ARGS: --strict
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: declared step with safe expressions only
+        shell: bash
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo "run ${{ github.run_id }} of ${{ 'nightly' }} at ${{ github.sha }}"
+      - name: declared step that takes the matrix value through env
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          # LOG-FILTER: none — prints no PR text
+          echo "$OS"

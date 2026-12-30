@@ -1,0 +1,21 @@
+# #79 的審查找到：命令名是變數、選項含 `-o` 時，前一版把**任何位置**的 `"v$VERSION"` 都當成可能是 `verbose`。只有在選項名的位置才算；其他位置照常放行。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: s
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          GH=true GIT=true KUBECTL=true FIND=true OPENSSL=true VERSION=1.2
+          "$GH" release create "v$VERSION" -o out
+          "$GIT" push -o ci.skip origin "v$VERSION"
+          "$KUBECTL" get deploy -o yaml "v$VERSION"
+          "$FIND" . -not -name "v$VERSION"
+          "$OPENSSL" req -out "$NAME" -subj "v$VERSION"
+          "$GH" -o "build/v$VERSION" -o "$NAME"
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

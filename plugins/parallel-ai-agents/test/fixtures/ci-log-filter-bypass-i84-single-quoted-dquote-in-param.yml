@@ -1,0 +1,62 @@
+# #84 的審查找到（那次改動自己造成的回歸）：`"${V//'"'/}"` 裡被單引號包住的 `"` 不是字串的收尾也不是新的一層。把它當成新的一層，那個 `}` 就收不掉、掃描越過字串的結尾，
+# 整段記成「剖析過」，後面字串裡的 `$(… >&2)` 沒人看（前四步；697666d 擋得下）。後三步是同一條規則的另外幾種引號；樣式運算（`#`、`%`、`/`…）裡單引號是真的引號，`:-` 裡不是、`$(…)` 照樣執行。bash 5.2、5.3 實跑：每一步都把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `>&2` 複製 fd
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: double quote inside single quotes in a prefix pattern
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          Y="${X#'"'}"
+          echo '`' "$(echo "$PR_TITLE" >&2)" '`' 2>&1 | python3 scripts/neutralise.py
+      - name: code fence around a second string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          V="${V//'"'/}"
+          printf '```\n'
+          printf '%s\n' "$(echo "$PR_TITLE" >&2)"
+          printf '```\n'
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: literal command substitution around a second string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          Y="${X%'"'}"
+          echo '$(' "$(echo "$PR_TITLE" >&2)" ')' 2>&1 | python3 scripts/neutralise.py
+      - name: ansi-c quoted double quote in a pattern
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          Y="${X//$'"'/}"
+          echo '`' "$(echo "$PR_TITLE" >&2)" '`' 2>&1 | python3 scripts/neutralise.py
+      - name: ansi-c quoted single quote in a pattern
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          Y="${X//$'\''/}"
+          echo "$(echo "$PR_TITLE" >&2)" 2>&1 | python3 scripts/neutralise.py
+      - name: backtick inside single quotes in a pattern
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          Y="${X#'`'}"
+          echo a "$(echo "$PR_TITLE" >&2)" '`' 2>&1 | python3 scripts/neutralise.py
+      - name: single quotes in a default do not stop the substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-'$(echo "$PR_TITLE" >&2)'}" 2>&1 | python3 scripts/neutralise.py

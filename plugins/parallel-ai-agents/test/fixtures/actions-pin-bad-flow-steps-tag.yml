@@ -1,0 +1,8 @@
+# 整個 steps 寫成 flow sequence。
+# EXPECT: red RULE[pin]
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps: [{uses: actions/setup-node@v4}]

@@ -1,0 +1,44 @@
+# #84 的審查找到：沒加引號的 `${X:-…}` 裡，`$'\''` 的 `\'` 不是收尾、巢狀的 `"…"` 裡的 `}` 不是展開的結尾，process substitution 也會執行。前一版把結尾算得太早或不找 `<(`，
+# 後面的重導向沒人剖析。bash 5.2、5.3 實跑：每一步都把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `>&2` 複製 fd
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ansi-c quoted single quote before the substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo ${X:-$'\''$(echo "$PR_TITLE" >&2)} 2>&1 | python3 scripts/neutralise.py
+      - name: ansi-c quoted brace before the substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo ${X:-$'\'}'$(echo "$PR_TITLE" >&2)} 2>&1 | python3 scripts/neutralise.py
+      - name: brace inside nested double quotes
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo ${X:-"${Y:-"}"}$(echo "$PR_TITLE" >&2)"} 2>&1 | python3 scripts/neutralise.py
+      - name: process substitution in a default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo ${X:-<(echo "$PR_TITLE" >&2)} 2>&1 | python3 scripts/neutralise.py
+          sleep 0.2
+      - name: output process substitution in a default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo x > ${X:->(echo "$PR_TITLE" >&2)}
+          sleep 0.2
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
