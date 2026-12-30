@@ -149,16 +149,15 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 那一筆帶 `sameAsBuiltin: true` 時，在跑的內容（`focus` 與 `needsSrt`）和這個 profile 的同名 built-in 相同，檢查沒有少，
 不印「built-in 被取代」的警告（#41）。
 
-**沒派出的 lens 要列出來。** `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
-在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出；<怎麼辦>`。來源依上面的配對
-（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`；`origin` 是 `include` 的寫 `--include`），配不了對就只印 key。怎麼辦看來源：
+**沒派出的 lens 要列出來。** `action === "ignored"` 的條目（和排在前面的 lens 撞名，一個 agent 都沒派）在 `warnings` 之後逐條印，句尾寫做得到的辦法：
 
-- 來自 CSV（pack 層、user 層、`--lens-file`）：`要取代它就在 CSV 那一列標 override`。
-- 以 `--lens` 給的：這個寫法沒有地方標 `override`，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
-- `origin` 是 `include`：沒有 CSV 列可以標，寫 `要跑這一條就拿掉先到的那條同名 lens`。先到的就是同一條內建 lens 時
-  （例如 `--base code --include code.security`）它已經跑了，不用印。
+- `origin === "custom"`：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出；<怎麼辦>`。來源依上面的配對
+  （`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key、不寫怎麼辦。來自 CSV 的（`pack`、`user`、`--lens-file`）寫
+  `要取代它就在 CSV 那一列標 override`；以 `--lens` 給的沒有地方標，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
+- `origin` 是 `include` 的（只有 `ensemble-compose` 有）：`⚠️ --include 的 lens「<key>」與排在前面的 lens 撞名，本次沒有派出；要跑這一條就拿掉先到的那條同名 lens，兩條都要就用 --lens 換一個 key`。
+  先到的就是同一條內建 lens 時（例如 `--base code --include code.security`）它已經跑了，不印。這些條目不參與上面 `customLenses` 的配對，也不算進 `C`。
 
-`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
+報表上**實際印出來**的「提示：」（§5）已經點名的個人 lens 不重複列。照 §5 不印的提示不算，那條照列。
 
 **標了 `override` 卻沒取代到任何一條，也要列出來。** `customLenses` 那一條標了 `override`、它的處置卻是 `added`：沒有同名的 lens
 可以取代，它變成多跑的一條，原本想取代的那條也照跑，多半是 key 打錯。印
@@ -183,7 +182,7 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
 **個人 lens 撞名或內容相同的提示（#41）**也走 `warnings`，以「提示：」開頭，五個 skill 都照上面的規則原文逐條印
-（`ensemble-compose` 與 `ensemble-academic-review` 各有一種情形不印，見下方「沒有比的」）。它與層的 `status`
+（有三種情形不印，見下方「沒有比的」）。它與層的 `status`
 無關（`ok` 也會有），不是損壞：
 
 | 層 ③ 的一條 lens，和內建清單或已安裝的 pack 裡的一條比 | 提示 |
@@ -205,13 +204,15 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
   被它取代的公共 lens 會恢復。和 pack 相同、但 pack 那條自己也被內建擋下時，那份內容沒在跑，說的是「沒生效」。
 - **提示裡的 key 是顯示用的**：壓成一行，看不見的控制與格式字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
   同一個個人檔裡這個 key 不只一條時，提示寫出是第幾條（不算標題列與缺 `key`／`focus` 的列），只指那一條。
-- **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面兩種情形上一條不保證成立，由 skill 的報表段處理：
+- **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面三種情形上一條不保證成立，由 skill 的報表段處理：
   - `ensemble-compose` 的 `--include`、`--lens`、`--lens-file`。include 的 lens 排在層 ②③ 之前，會佔掉同名的 key；
     `--lens-file` 標了 `override` 的列排在之後，會取代同名的 lens。提示提到的 key 與它們同名時不印那條提示。
-    `--lens` 與沒標 `override` 的列不會動到層 ②③。被 include 擋下的個人 lens 沒有提示，所以 compose 另外逐條列出
-    `lensProvenance` 裡 `ignored` 的條目。
+    `--lens` 與沒標 `override` 的列不會動到層 ②③。被 include 擋下的個人 lens 沒有提示，由 §4「沒派出的 lens 要列出來」列出。
   - `disableLenses`（`ensemble-academic-review` 的 `--no-numeric`／`--no-references`）。被停用的 key 每一層都不跑，標了
     `override` 也一樣，而且不留 provenance；提示提到的 key 被停用時不印那條提示，改印「本輪停用」。
+  - `maxAgents`（五個 skill 都可能）。提示寫出「名字不同的 lens」、而那一條在 `stats.lensProvenance` 有 `dropped` 條目時，它沒有跑，
+    「它照跑」「那一條照跑」不成立，照著刪掉個人那條，這份內容就沒有人審。不印那條提示，改印
+    `個人 lens「<key>」這一輪沒有比對：內容相同的「<被切掉的 key>」被 maxAgents 切掉，沒有跑`。
 
   另外也沒有比：同一個個人檔裡自己重複的 key；`ambiguous`／`unversioned` 而沒載入的 pack。內建清單讀的是
   `references/builtin-lenses.csv`，讀不到時多一條警告，只和 pack 比。

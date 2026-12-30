@@ -197,7 +197,7 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 所以 `C === N` 才配對。`N > 0` 且 `C === 0` 印上面的「未進入 harness」警告（**不是**歸屬問題，
 不要印成 `+0/⊕0`）；`0 < C ≠ N` 時**不要硬配**，改印
 `層 ②③ 合計 +<added>/⊕<overridden>/✂<cut>（無法歸屬 pack／user：collector <N> 條、harness 收到 <C> 條，多半是空白 key／focus 被丟掉）`。
-`action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）在 `warnings` 之後逐條列出；`warnings` 的「提示：」已經點名的個人 lens 不重複列。
+`action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）在 `warnings` 之後逐條列出；報表上實際印出來的「提示：」已經點名的個人 lens 不重複列（照 lens-layers.md §5 不印的提示不算）。
 
 **built-in 被取代要出聲。** 對每一個有 `action === "overridden"` 且 `overrodeFrom === "builtin"` 條目的 key，
 在 provenance 行下方印一行警告：`⚠️ built-in lens「<key>」已被 <_layer> 層取代（override）——

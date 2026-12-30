@@ -4745,7 +4745,7 @@ test('#41 collector 的撞名提示與 harness 實際的疊加結果一致', asy
 
 // collector 只看得到 profile。下面幾種情形照印它的提示會說錯或漏說，由各 skill 的報表段處理；
 // 每一種先用 harness 證明例外真的存在，再看 SKILL.md 有沒有寫。
-test('#41 報表段的例外：compose 的 --include 與 --lens-file、disableLenses、minutes 的「built-in 被取代」警告', async () => {
+test('#41 報表段的例外：compose 的 --include 與 --lens-file、maxAgents、disableLenses、minutes 的「built-in 被取代」警告', async () => {
   const run = async (args) => {
     const { seen, impl } = captureLenses()
     const out = await runEnsemble({ file: '/x', codexEnabled: false, ...args }, impl)
@@ -4753,6 +4753,7 @@ test('#41 報表段的例外：compose 的 --include 與 --lens-file、disableLe
     return { focus, provenance: out.stats.lensProvenance.filter((p) => p.origin === 'custom') }
   }
   const skill = (name) => readFileSync(join(__dirname, '..', 'skills', name, 'SKILL.md'), 'utf8')
+  const layers = readFileSync(join(__dirname, '..', 'references', 'lens-layers.md'), 'utf8')
 
   // compose：提示說「刪掉後跑的 lens 不變」，但 include 佔著同名的 key，刪掉就變了
   const pack = { key: 'methodology', focus: 'PACK' }
@@ -4769,7 +4770,27 @@ test('#41 報表段的例外：compose 的 --include 與 --lens-file、disableLe
   const blocked = await run({ ...include, customLenses: [{ key: 'methodology', focus: 'MINE' }] })
   assert.notEqual(blocked.focus('methodology'), 'MINE')
   assert.deepEqual(blocked.provenance, [{ key: 'methodology', origin: 'custom', action: 'ignored' }])
-  assert.match(skill('ensemble-compose'), /`origin: "custom"`、`action: "ignored"` 的條目[^。]*逐條印/)
+  assert.match(layers, /沒派出的 lens 要列出來[\s\S]*`origin === "custom"`：[\s\S]*報表上\*\*實際印出來\*\*的「提示：」（§5）已經點名的個人 lens 不重複列/)
+  // 只有這一處列沒派出的 lens：compose 自己再寫一段，同一條會印兩次、略過的條件還不一樣
+  assert.match(skill('ensemble-compose'), /撞名而沒派出的 lens 逐條（含 `--include` 的），格式與資料來源見 [^。]*lens-layers\.md\) §4/)
+  assert.doesNotMatch(skill('ensemble-compose'), /列出沒生效的 lens/)
+  // --include 點名的 lens 和前面的同名時也不派，條目是 origin: "include"
+  const twice = await runEnsemble({ file: '/x', codexEnabled: false, profile: 'custom', includeLenses: ['lecture.completeness', 'minutes.completeness'] }, captureLenses().impl)
+  assert.deepEqual(twice.stats.lensProvenance.filter((p) => p.action === 'ignored'), [{ key: 'completeness', origin: 'include', action: 'ignored' }])
+  assert.match(layers, /沒派出的 lens 要列出來[\s\S]*`origin` 是 `include` 的（只有 `ensemble-compose` 有）/)
+
+  // maxAgents：個人那條標了 override、佔內建的位置，內容相同的 pack 那條排在尾端先被切掉 → 提示說的「它照跑」不成立，
+  // 照著刪掉個人那條，這份內容就沒有人審
+  const packs = [{ key: 'docs', focus: 'D' }, { key: 'security-extra', focus: 'SAME' }]
+  const capped = { profile: 'code', maxAgents: 5 }
+  const keep = await run({ ...capped, customLenses: [...packs, { key: 'security', focus: 'SAME', override: true }] })
+  assert.equal(keep.focus('security'), 'SAME')
+  assert.equal(keep.focus('security-extra'), undefined)
+  assert.ok(keep.provenance.some((p) => p.key === 'security-extra' && p.action === 'dropped'))
+  const gone = await run({ ...capped, customLenses: packs })
+  assert.notEqual(gone.focus('security'), 'SAME')
+  assert.equal(gone.focus('security-extra'), undefined)
+  assert.match(layers, /`maxAgents`（五個 skill 都可能）[\s\S]*有 `dropped` 條目時[\s\S]*不印那條提示/)
 
   // academic：停用的 key 標了 override 也不跑、不留 provenance，所以「要取代請標 override」沒有用
   const off = await run({ profile: 'academic', disableLenses: ['number-verifier'], customLenses: [{ key: 'number-verifier', focus: 'MINE', override: true }] })
