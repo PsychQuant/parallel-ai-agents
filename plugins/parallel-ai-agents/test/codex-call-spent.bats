@@ -244,6 +244,33 @@ within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec
   [ "$status" -eq 0 ]; [ "$output" = "REAPED" ]
 }
 
+@test "--help says what --abort exits with once the run is gone, and that --detach waits for the worker" {
+  run "$BIN" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"once the worker is running (about 1 s, 20 s at most)"* ]]
+  [[ "$output" == *"exit 1 (unknown run id) once the run is gone"* ]]
+  detach --_selftest-sleep 0
+  within 30 "$BIN" --poll "$id" --wait 20
+  [ "$status" -eq 0 ]
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]; [[ "$stderr" == *"unknown run id"* ]]
+}
+
+@test "--abort says what the 24 h GC does with a run whose claim file is gone, and with one whose claim cannot be trusted" {
+  detach --_selftest-sleep 60
+  rm "$BASE/$id/claim"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *"the 24 h GC also reclaims it"* ]]
+  [[ "$stderr" != *"the 24 h GC leaves"* ]]
+  detach --_selftest-sleep 60
+  rm "$BASE/$id/claim"; mkdir "$BASE/$id/claim"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *"the 24 h GC leaves a run whose claim file it cannot trust"* ]]
+  [[ "$stderr" != *"also reclaims it"* ]]
+}
+
 # ── 串流失敗時已知的用量 ───────────────────────────────────────────────────────
 
 sse() { local f="$1" e; shift; : >"$f"; for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done; }

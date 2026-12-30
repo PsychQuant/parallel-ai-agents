@@ -1473,7 +1473,7 @@ func claimRun(_ dir: String) -> ClaimResult {
             let id = (dir as NSString).lastPathComponent
             return .failed("its claim file is missing while the run directory is still on disk (waited 2 s — it is not being torn down; something removed the claim file, contract §9). Left in place: `--force-reap \(id)` terminates its worker and retrieves its output, and the 24 h GC also reclaims it")
         }
-        return .failed("claim file: " + why + " — no other poll is involved; retrying will not help")
+        return .failed("claim file: " + why + " — no other poll is involved; retrying will not help, and the 24 h GC leaves a run whose claim file it cannot trust")
     }
     var fl = flock()
     fl.l_type = Int16(F_WRLCK); fl.l_whence = Int16(SEEK_SET); fl.l_start = 0; fl.l_len = 0
@@ -1903,7 +1903,7 @@ func doAbort(id: String) -> Never {
         if unterminated { die("run \(id): could not confirm the worker stopped after SIGTERM/SIGKILL AND the run could not be claimed — \(why); left at \(resolved)") }
         // Round 9 A1: say which half of the post-condition holds. The worker is stopped (that is
         // what --abort is for and it is done); the run is not cleaned, and it is still on disk.
-        die("run \(id): the worker was terminated (nothing more will be spent) but the run could not be claimed for cleanup — \(why); left at \(resolved). Remove it with `--force-reap \(id)` or by hand: the 24 h GC leaves a run whose claim file it cannot trust")
+        die("run \(id): the worker was terminated (nothing more will be spent) but the run could not be claimed for cleanup — \(why); left at \(resolved). Remove it with `--force-reap \(id)` or by hand")
     }
     // Under the claim now. Round 11 R11-3 (L-R10-16): the probe HERE is the truth, not the
     // remembered one — `unterminated ||` short-circuited it, so a worker that stopped between the
@@ -2429,11 +2429,12 @@ func parseArgs() -> Args {
 
             Background mode (#37 — contract: references/codex-call-contract.md):
               codex-call --detach --model M --effort E [--output FILE] [same flags] [--prompt-file FILE | PROMPT]
-                         → prints a 32-char run id and returns immediately
+                         → prints a 32-char run id once the worker is running (about 1 s, 20 s at most)
               codex-call --poll  <id> [--wait N]
                          → RUNNING | DONE <path> | FAILED <reason> | TIMEOUT
                            (--wait N: re-probe inside codex-call for up to N s (1…120), never a shell sleep)
-              codex-call --abort <id>   → ABORTED when this call terminated it; silent exit 0 when it was already finalized
+              codex-call --abort <id>   → ABORTED when this call terminated it; exit 0 and empty stdout while another call
+                           finalizes it; exit 1 (unknown run id) once the run is gone
               codex-call --force-reap <id>
                          → REAPED [<path>]: bypasses the claim protocol — terminates the worker found
                            by argv (lock file NOT trusted), keeps <base>/<id>.out.md if present,
