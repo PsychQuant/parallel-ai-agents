@@ -4682,6 +4682,17 @@ test('#125 repo 模式的 prompt：只跑 engine 組好的命令、失敗不改�
   assert.match(firstBash(ck), /c-125\.txt/)
 })
 
+test('#125 repo 模式的席次交得出 PAI-CODEX-REPO 那一行：schema 有 repoTree，放得下最長的一行', async () => {
+  const longest = `PAI-CODEX-REPO: codex=999.999.999 commit=${'a'.repeat(64)} branch=${'b'.repeat(100)} changed=999999999 diff=not-applied moved=unknown tier=requested`
+  for (const checkpoint of [true, false]) {
+    let schema
+    await runEnsemble({ ...REPO_ARGS, checkpoint }, async (_p, o) => { if (o.label === 'codex') schema = o.schema; return { findings: [], saved: true, cleaned: true } })
+    assert.equal(schema.properties.repoTree && schema.properties.repoTree.type, 'string')
+    assert.ok(schema.properties.repoTree.maxLength >= longest.length)
+    assert.equal('checkpointState' in schema.properties, checkpoint)
+  }
+})
+
 test('#125 repo 模式的步驟只寫 pai-codex-repo 真的會有的結果：啟動要等、沒啟動就沒有花費、--abort 沒有輸出時答案還在', async () => {
   for (const extra of [{ checkpoint: false }, {}]) {
     const p = await codexPromptFor({ ...REPO_ARGS, ...extra })
@@ -4787,10 +4798,10 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   }
 })
 
-test('#125 log 尾段每行有「codex| 」前綴：憑證的 key 與值分在兩行時照樣遮罩', async () => {
+test('#125 log 尾段每行有「codex| 」前綴：憑證的 key 與值分在兩行、或值被截短時照樣遮罩', async () => {
   const secret = 'sekrit' + '125'
-  for (const lines of [['mail_password:', `  "${secret}"`], ['"api_key"', `: "${secret}"`], [`db_password=${secret}`]]) {
-    const body = `FAILED codex exec ended with status 1 (exit code 2)\nspent unknown: x\n${lines.map((l) => `codex| ${l}`).join('\n')}\ncodex| after`
+  for (const lines of [['mail_password:', `  "${secret}"`], ['"api_key"', `: "${secret}"`], [`db_password=${secret}`], [`{"access_token": "${secret}" [cut]`]]) {
+    const body = `FAILED codex exec ended with status 1 (exit code 2)\nspent unknown: x\n${lines.map((l) => `codex| ${l}`).join('\n')}\ncodex| after {"x":"y"}`
     const out = await runEnsemble(REPO_ARGS, repoSeat({ findings: [{ severity: 'INFO', title: 'cross-model pass incomplete', file: null, body }] }))
     const [f] = out.findings.filter((x) => x.lens === 'codex')
     assert.ok(!f.body.includes(secret), f.body)
@@ -4831,8 +4842,14 @@ esac
     runIn(shell, fenced(p, 'rm -f -- ').replace("'<id>'", `'${id}'`), env)
     assert.ok(!existsSync(own))
   }
-  chmodSync(stub, 0o644)
-  const none = runIn('sh', start, env)
+  // PATH 上只留它自己要用的程式：這台機器裝了真的 Codex CLI 時，不會去跑那一支
+  const bare = join(home, 'bare')
+  mkdirSync(bare)
+  const python = "python3 -c 'import sys; print(sys.executable)'"     // PATH 上的可以是 pyenv 的腳本，它還要 bash
+  for (const [c, find] of [['sh', 'command -v sh'], ['git', 'command -v git'], ['python3', python]]) {
+    symlinkSync(spawnSync('sh', ['-c', find], { encoding: 'utf8' }).stdout.trim(), join(bare, c))
+  }
+  const none = runIn('sh', start, { ...env, PATH: bare })
   assert.equal(none.code, 1)
   assert.equal(none.out, '')
   assert.match(none.err, /the Codex CLI \(codex\) is not on PATH/)
