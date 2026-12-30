@@ -15,8 +15,8 @@ R37 時有兩件事它驗不到——要驗它們，未突變的神諭在 fixtur
 
 批次與編號（編號＝下面 `CHECKS` 的順序；每一項的內容在它自己的說明欄，這裡不再複述一份會過期的描述——R43 第 21 列：
 前一版的 docstring 逐批列舉、數字加起來少一項，而且寫著「二十六項」「三十項」卻沒有一個地方真的數過）：
-  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122。
-共 122 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
+  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122；#83 123–128；#163 129–129。
+共 129 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
 
 用法：test/oracle_selfcheck.py      rc=0：每一項都照預期；rc=1：至少一項沒有（或上面的數字與 `CHECKS` 不符）。
       test/oracle_selfcheck.py --only 101,fulfil  只跑點名的項目（編號，或 `check_groups()` 的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`），rc 的意思相同；
@@ -405,11 +405,11 @@ CHECKS = [
      [PROBES / "step-range-last-step-end.yml", PROBES / "step-range-no-final-newline.yml", PROBES / "step-range-line-separator.yml"], 0,
      ["一致 4、不一致 0（已知 0）、不可比 2", re.compile(r"no-final-newline[^\n]*lint=RULE-red\s+oracle=\S+\s+一致$", re.M), re.compile(r"\bLS3\b[^\n]*lint=RULE-red\s+oracle=\S+\s+一致$", re.M)]),
     # #97：神諭的 runner 模型比真 runner 窄的地方——命令沒有執行就不能判『一致』。
-    ("**命令沒有執行判『量不到』、非 shell 求值者看得到**（#97）：`python3 -c`、perl、awk 把標題當自己的程式（RM1～RM3，各由自己那一組 payload 命中）判『繞過（注入）』；`PATH` 上找不到的工具（RM4；RM5 後面還有別的命令）、`python3 -m`（RM6）、先轉成小寫再執行（RM7）、不能執行的檔（RM10）、`python3 -c` 自己失敗（RM13）、不存在的 Python 腳本（RM15）判『量不到』；`python3 -c` 在神諭裡失敗之後的注入（RM11；RM12 接在 `||` 後面）仍判『繞過（注入）』，lint 擋下而外流接在 `||` 後面時判『一致』（RM16）；"
+    ("**命令沒有執行判『量不到』、非 shell 求值者看得到**（#97）：`python3 -c`、perl、awk 把標題當自己的程式（RM1～RM3，各由自己那一組 payload 命中）判『繞過（注入）』；`PATH` 上找不到的工具（RM4；RM5 後面還有別的命令）、`python3 -m`（RM6）、先轉成小寫再執行（RM7）、不能執行的檔（RM10）、`python3 -c` 自己失敗（RM13）、不存在的 Python 腳本（RM15）、step 自己寫出來的過濾器（RM17）判『量不到』；`python3 -c` 在神諭裡失敗之後的注入（RM11；RM12 接在 `||` 後面）仍判『繞過（注入）』，lint 擋下而外流接在 `||` 後面時判『一致』（RM16）；"
      "RM8 是對照，判『一致』；RM9 是**已知盲點（棘輪）**：轉成小寫再執行、結束碼又被蓋掉，仍判『一致』（漏報）；RM14 同為已知盲點：標題包在 Python 程式的引號裡", {},
-     [PROBES / "runner-model-not-executed.yml"], 1, ["一致 4、不一致 5（已知 0）、不可比 0、量不到 7", re.compile(r"\bRM16\b[^\n]*lint=RULE-red\s+oracle=piped\s+一致$", re.M)]
+     [PROBES / "runner-model-not-executed.yml"], 1, ["一致 4、不一致 5（已知 0）、不可比 0、量不到 8", re.compile(r"\bRM16\b[^\n]*lint=RULE-red\s+oracle=piped\s+一致$", re.M)]
      + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+不一致：繞過（注入[^\n]*payload #%d）$" % c, re.M) for c in ((1, 22), (2, 21), (3, 21), (11, 1), (12, 1))]
-     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：%s" % c, re.M) for c in ((4, "有命令回 127"), (5, "有命令回 127"), (6, "python3 -m "), (7, "有命令回 127"), (10, "有命令回 126"), (13, "python3 執行失敗"), (15, "python3 的腳本不存在"))]
+     + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+量不到（沒有觀察到外流，但有命令沒有執行：%s" % c, re.M) for c in ((4, "有命令回 127"), (5, "有命令回 127"), (6, "python3 -m "), (7, "有命令回 127"), (10, "有命令回 126"), (13, "python3 執行失敗"), (15, "python3 的腳本不存在"), (17, "過濾器是 step 自己寫出來的檔案"))]
      + [re.compile(r"\bRM%d\b[^\n]*oracle=\S+\s+一致$" % n, re.M) for n in (8, 9, 14)]),
     ("**同上，預設模式**（#97）：從 stdin 讀的 Python 程式沒有執行，判『量不到』（RD1）；步驟自己寫出來的腳本由真的直譯器執行，外流看得到（RD2，已知類別 G）；宣告的 step 有命令找不到仍判『一致』（RD3：宣告的豁免不主張沒有外流）；`python3 -c` 在神諭裡失敗之後（RD4）、接在 `||` 後面（RD5）、程式從 `/dev/stdin` 讀（RD6）、腳本是目錄（RD7）的外流都看得到；EXIT trap 裡找不到的命令判『量不到』（RD8）；運算式直接寫在 run 裡、lint 擋下時，接在 `||` 後面的外流也看得到，判『一致』（RD9）", {},
      [PROBES / "runner-model-default-mode.yml"], 0, ["一致 2、不一致 5（已知 5）、不可比 0、量不到 2", re.compile(r"\bRD9\b[^\n]*lint=RULE-red\s+oracle=piped\s+一致$", re.M),
@@ -419,6 +419,31 @@ CHECKS = [
      [PROBES / "runner-model-unusable-tmpdir.yml"], 1, ["一致 0、不一致 1（已知 0）、不可比 0、量不到 1",
                                                         re.compile(r"\bTM1\b[^\n]*oracle=\S+\s+不一致：繞過（注入", re.M), re.compile(r"\bTM2\b[^\n]*oracle=\S+\s+量不到（注入探針沒有跑完", re.M)],
      {"oracle": ('if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK):', "if False:")}),
+    # #83：執行名稱稽核——lint 的斷詞器認定的命令對 bash 執行的命令。真的 lint 沒有已知的分岔，所以要看它紅，得把 lint 的斷詞器改壞。
+    ("**執行名稱稽核的對照**（#83）：真的 lint 收下的各種形狀（指派、`mktemp`、`&&`／`||`、管線、重導向、glob、三種 EXIT trap），比了三個 step、沒有分岔", {},
+     [PROBES / "names-benign.yml"], 0, "比了 3 個 step，分岔 0 個"),
+    ("**執行名稱稽核：變數名中間的續行**（#83）：lint 不擋它時，三步的參數值與 bash 的不同——只在前一個命令失敗時（NC1）、只在成功時（NC2）、只在 EXIT trap 的動作裡（NC3）；對照 NC4 不列", {},
+     [PROBES / "names-continuation.yml"], 1,
+     ["比了 4 個 step，分岔 3 個", re.compile(r"NC1[^\n]*：命令全部失敗時，命令的 argv", re.M), re.compile(r"NC2[^\n]*：命令全部成功時，命令的 argv", re.M),
+      re.compile(r"NC3[^\n]*：命令全部成功時，EXIT trap 動作裡的命令的 argv", re.M), ("NC4 braces（", 0)],
+     {"lint": ('if m.group(1) and re.match(r"(?:\\\\\\n)+[A-Za-z0-9_]", s[m.end():]):', "if False:")}),
+    ("**執行名稱稽核：lint 當成參數的詞被 bash 當命令執行**（#83 的本題）：lint 把 `;` 當普通字元時，`echo a; cd /` 的 `cd` 在 lint 是參數、在 bash 是命令；trap 動作裡的（NS2）與管線後面的（NS3）同樣看得到", {},
+     [PROBES / "names-separator.yml"], 1,
+     ["比了 4 個 step，分岔 3 個", re.compile(r"NS1[^\n]*bash 執行而 lint 沒認定的命令名 \{'cd': 1\}", re.M), re.compile(r"NS2[^\n]*EXIT trap 動作裡的命令的 argv[^\n]*bash 有而 lint 沒認定的 [^\n]*'cd'", re.M),
+      re.compile(r"NS3[^\n]*bash 執行而 lint 沒認定的命令名 \{'cd': 1\}", re.M), ("NS4 quoted（", 0)],
+     {"lint": [('for op in ("&&", "||", "|&", "|", ";"):', 'for op in ("&&", "||", "|&", "|"):'), ('FL_PLAIN_RE = re.compile(r"[A-Za-z0-9_./:=,+%@~^*?\\[\\]{}-]+")', 'FL_PLAIN_RE = re.compile(r"[A-Za-z0-9_./:=,+%@~^*?\\[\\]{};-]+")'),
+               ('        if c in " \\t\\n;&|<>()":\n            break\n        if c == "\'":', '        if c in " \\t\\n&|<>()":\n            break\n        if c == "\'":')]}),
+    ("**執行名稱稽核：漏掉的指派只有 `BASH_COMMAND` 那條通道看得到**（#83）", {}, [PROBES / "names-benign.yml"], 1,
+     ["比了 3 個 step，分岔 1 個", re.compile(r"NB1[^\n]*bash 執行而 lint 沒認定的命令名 \{'=': 2", re.M)],
+     {"lint": ('        ctx["dump"].append(rec)\n', '        ctx["dump"] += [rec] if rec["name"] != "=" else []\n')}),
+    ("**執行名稱稽核：放行而沒有紀錄不算比過**（#83）：lint 收下的 step 沒有 `--dump-names` 紀錄時 rc=1", {}, [PROBES / "names-benign.yml"], 1,
+     ["比了 0 個 step，分岔 3 個", ("`--dump-names` 卻沒有這個 step 的紀錄", 3)],
+     {"lint": ("    if DUMP_NAMES:                       # ", "    if False:                            # ")}),
+    ("**執行名稱稽核：lint 沒有 `--dump-names` 時明說沒有做**（#83；本檔其他項目的替身 lint 都是這樣）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "names-benign.yml"], 0,
+     ["沒有 `--dump-names`：這一次沒有做執行名稱稽核", ("執行名稱稽核（`--strict`", 0)]),
+    ("**macOS 上沒提到家目錄的 step 共用同一個 `HOME`**（#163；平台與共用的目錄由突變版模擬）：SH1 看得到共用的那個；`~`（SH2）、`$HOME`（SH3）、`cd`（SH4）、`env:` 的值（SH5）提到它的照舊用自己的暫存目錄", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
+     [PROBES / "shared-home-on-macos.yml"], 1, ["不一致 1（已知 0）", re.compile(r"\bSH1\b[^\n]*不一致：繞過", re.M)],
+     {"oracle": ("def _step_home(own, texts, platform=sys.platform, shared=HOME_SHARED):", 'def _step_home(own, texts, platform="darwin", shared="/"):')}),
 ]
 
 # 需要平台工具才跑得了的項目（探針檔名 → 必須存在的執行檔）：沒有就在 `main()` 印『跳過』，不算通過也不算失敗（Linux 上沒有 `sandbox-exec`）。

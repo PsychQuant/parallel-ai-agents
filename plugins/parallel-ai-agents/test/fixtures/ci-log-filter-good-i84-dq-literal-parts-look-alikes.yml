@@ -24,13 +24,13 @@ jobs:
           true
           ).txt"
           echo hi 2>&1 | python3 scripts/neutralise.py
-      - name: variable named like a device
+      - name: variable named like a trace option
         shell: bash
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          stderr=x
-          echo hi > "$RUNNER_TEMP/$stderr$(
+          CMD=true xtrace=x
+          "$CMD" -o "$xtrace$(
           true
           )"
           echo hi 2>&1 | python3 scripts/neutralise.py

@@ -1,0 +1,39 @@
+# #79：命令名不是字面、選項詞含 `o`，而選項名只有一部分來自展開（`x${Y:-trace}`），或由大括號展開產生（`{xtrace,pipefail}`）。前一版只比整個詞等於 `xtrace`／`verbose`，四步都放行；
+# bash 5.2 實跑四步都開了 xtrace；最後一步的組合太多，不展開、直接當成是。整個選項名都來自展開的那一種仍是已知限制（`known-i79-opaque-whole-word-expansion`）。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: 命令名不是字面
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: set -o with a partial name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-set} -o x${Y:-trace}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: shopt -so with a quoted partial name
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so xtr"${Y:-ace}"
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: shopt -so with a brace list
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so {xtrace,pipefail}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: shopt -so with more brace groups than the lint expands
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          ${X:-shopt} -so {xt,}{ra,}{ce,}{1,}{2,}{3,}{4,}{5,}{6,} 2>/dev/null
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

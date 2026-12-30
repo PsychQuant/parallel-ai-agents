@@ -47,6 +47,8 @@
 5. **殺掉要是突變造成的，這一點只對 `oracle-inverted` 逐靶確認**（#120）。selfcheck 有項目在高負載下會紅。這個守備單位的靶，紅的項目要在未突變的樹上是綠的、
    在突變體上再跑一次仍然紅才算殺；分不出來時報「靶壞」、不進快取、rc=1。其他守備單位仍然是「驗證指令的結束碼不是 0 就算殺」；其中 `oracle` 守備單位跑的也是神諭，
    同樣有每個步驟的逾時，負載高時的紅不一定是突變造成的。
+6. **磁碟滿了的紅不算殺掉**（#163，所有守備單位）。驗證指令紅的時候，輸出裡有「沒有空間」的錯誤，或跑完時可用空間低於 `MIN_FREE`，就報「靶壞」、不進快取、rc=1。
+   可用空間只在跑完那一刻看：中途滿過、結束前又空出來，而錯誤訊息沒有留在輸出裡（被測的程式吞掉了）時看不出來。
 
 ## 一個踩過的坑
 
@@ -1414,8 +1416,8 @@ MUTATIONS += [
      '        if c == "\\\\" and i + 1 < n and body[i + 1] in \'$`"\\\\\':',
      '        if False:', "lint"),
     ('`_hidden_subs` 雙引號模式不在收尾 `"` 停下（R37 → good-r37t8-dq-cmdsub-then-sq-literal-cmdsub）',
-     '        if dq and c == \'"\':\n            break',
-     '        if False:\n            break', "lint"),
+     '                if not open_:\n                    break ',
+     '                if not open_:\n                    open_ = [\'"\'] ', "lint"),     # #84 重新對位（內層引號另記一層）
     ('`_word` 不解挖空的逃脫字元（R37 → good-r37t8-escaped-char-in-safe-target）',
      '            if s == "\\\\":\n                ch = S[p + 1] if p + 1 < n else ""',
      '            if False:\n                ch = S[p + 1] if p + 1 < n else ""', "lint"),
@@ -1647,7 +1649,7 @@ MUTATIONS += [
      '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)',
      '        if (any("\\0" in t for t in bundles)', "lint"),     # R40、#79 重新對位（單字母與合寫形式併成 bundles）
     ("lint: 非字面命令名的 `-o xtrace` 不 fail-closed（R39 → bypass-r39-xtrace-prefix-nonliteral-name-o-xtrace）",
-     '                or (any("o" in t for t in bundles) and any(t in _TRACE_OPTS for t in texts))):',
+     '                or (any("o" in t for t in bundles) and any(_may_be_trace(t) for t in texts))):',
      '                or False):', "lint"),     # R40、#79 重新對位（`-o` 併進合寫形式的判斷）
     ("lint: 非字面命令名的選項字母不限 `set` 的（R39 → good-r39-nonliteral-name-option-not-set-letters）",
      're.match(r"-(?:[%so]*|[opqsu]*)(?:\\0|\\Z)" % _SET_LETTERS, t)', 're.match(r"-[A-Za-z]*(?:\\0|\\Z)", t)', "lint"),     # R40、#79 重新對位（合寫 -…o）
@@ -2098,6 +2100,14 @@ MUTATIONS += [
      '  echo "N python3 執行失敗（可能是神諭沒有它要的檔案或模組）" 2>/dev/null >&198 || :\n', '', 'oracle-inverted'),
     ('oracle: 不存在的 Python 腳本沒有執行卻不記事件（#97 → selfcheck 120 的 RM15）',
      'echo "N python3 的腳本不存在，沒有執行"', 'echo "X python3 的腳本不存在，沒有執行"', 'oracle-inverted'),
+    ('oracle: step 自己寫出來的過濾器沒有執行卻不記事件（#97 → selfcheck 120 的 RM17）',
+     'echo "N 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'echo "X 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'oracle-inverted'),
+    ('oracle: macOS 上每個 step 仍各換一個 `HOME`（#163 → selfcheck 129 的 SH1）',
+     '"HOME": _step_home(d, [run, *(yaml_env or {}).values()])', '"HOME": d', 'oracle-inverted'),
+    ('oracle: 提到家目錄的 step 也用共用的 `HOME`（#163 → selfcheck 129 的 SH2～SH4）',
+     ' or any(HOME_MENTION_RE.search(str(t)) for t in texts):', ':', 'oracle-inverted'),
+    ('oracle: 判斷有沒有提到家目錄時不看 `env:` 的值（#163 → selfcheck 129 的 SH5）',
+     '_step_home(d, [run, *(yaml_env or {}).values()])', '_step_home(d, [run])', 'oracle-inverted'),
     ('oracle: 注入探針不以 python3 真的結束碼再跑一輪（#97 → selfcheck 120 的 RM12）',
      'hit = next((pl for env in envs for mode', 'hit = next((pl for env in envs[:1] for mode', 'oracle-inverted'),
     ('oracle: python3 失敗時不看交還真的結束碼那一次的外流（#97 → selfcheck 121 的 RD5）',
@@ -2639,13 +2649,27 @@ MUTATIONS += [
      """                hs = None if C[p:e].strip(" \\n'\\"") else _interior_subs""", '                hs = _interior_subs', "lint"),
 ]
 
+# ── #83：執行名稱稽核（`oracle.py` 的 `names_audit`）─────────────────────────────────────────────
+MUTATIONS += [
+    ("oracle: 執行名稱稽核的結果不看（#83 → names-continuation.yml、names-separator.yml）", '            for x in names_audit(', '            for x in [] and names_audit(', "oracle-inverted"),
+    ("oracle: 稽核只跑「命令全部成功」那一種（#83 → names-continuation.yml 的 NC1）", "    for mode in (0, 1):\n        names, argvs, traps", "    for mode in (0,):\n        names, argvs, traps", "oracle-inverted"),
+    ("oracle: 稽核只跑「命令全部失敗」那一種（#83 → names-continuation.yml 的 NC2）", "    for mode in (0, 1):\n        names, argvs, traps", "    for mode in (1,):\n        names, argvs, traps", "oracle-inverted"),
+    ("oracle: 稽核不比 `BASH_COMMAND` 的命令名（#83 → names-separator.yml、names-benign.yml 的漏掉的指派）", "        if seen != names:", "        if False:", "oracle-inverted"),
+    ("oracle: 稽核不比 EXIT trap 動作裡的命令（#83 → names-continuation.yml 的 NC3、names-separator.yml 的 NS2）",
+     '(("命令", argvs, argv), ("EXIT trap 動作裡的命令", traps, trapv)):', '(("命令", argvs, argv),):', "oracle-inverted"),
+    ("oracle: 稽核不停用沒有包裝的 builtin，trap 動作裡的看不到（#83 → names-separator.yml 的 NS2）", '"enable -n %s\\nbuiltin trap __orn_dbg DEBUG\\n" %', '": %s\\nbuiltin trap __orn_dbg DEBUG\\n" %', "oracle-inverted"),
+    ("oracle: lint 放行而沒有 `--dump-names` 紀錄當成比過（#83 → names-benign.yml 的沒有紀錄那一項）", '        if (names is not None and rec is None and "--strict" in largs', '        if (False and rec is None and "--strict" in largs', "oracle-inverted"),
+    ("oracle: 管線一段裡的 EXIT trap 當成整個群組的（誤報；#83 → names-benign.yml 的對照）", "                if len(segs) > 1: ", "                if False: ", "oracle-inverted"),
+    ("oracle: 說不準的參數先配（誤報；#83 → names-benign.yml 的對照）", "key=known, reverse=True)", "key=known)", "oracle-inverted"),
+]
+
 # ── #79：命令名不是字面時，`opaque_cmd` 認 `shopt` 的 `-so xtrace` 與裡面有展開的選項詞 ──────────────────────
 MUTATIONS += [
     ('_word：被切開的雙引號字串裡，收得掉的命令替換不剖析（#84 → bypass-i84-dq-parts-around-multiline 前五步）',
      '                    elif S.startswith("$(", p) or S[p] == "`":\n                        e = _cmdsub_end_case(S, p)', '                    elif False:\n                        e = _cmdsub_end_case(S, p)', 'lint'),
     ('_word：被切開的雙引號字串，字面部分不進骨架（#84 → bypass-i84-dq-parts-around-multiline 後三步）',
      '                        skel.append("\\0" if S[p] == "$" else S[p])\n', '                        skel.append("\\0")\n', 'lint'),
-    ('_word：被切開的雙引號字串，變數名當成字面（誤擋；#84 → good-i84-dq-literal-parts-look-alikes 的 variable named like a device）',
+    ('_word：被切開的雙引號字串，變數名當成字面（誤擋；#84 → good-i84-dq-literal-parts-look-alikes 的 variable named like a trace option）',
      '                        m = _PARAM_RE.match(S, p)\n                        skel', '                        m = None\n                        skel', 'lint'),
     ("lint: 命令名的大括號展開不看（#79 → bypass-i79-brace-expansion 的 the whole command）", '        if _brace_expands(words[k]):', '        if False:', 'lint'),
     ("lint: 命令名不是字面時，選項的大括號展開不看（#79 → bypass-i79-brace-expansion 的 option of a non-literal command）",
@@ -2656,6 +2680,19 @@ MUTATIONS += [
      '            if a is None or _brace_expands(args[i]):\n                self.hit("`shopt` 的參數', '            if a is None:\n                self.hit("`shopt` 的參數', 'lint'),
     ("lint: 沒有逗號或 `..` 的大括號也當成展開（誤擋；#79 → good-i79-brace-expansion-look-alikes 的 arguments of ordinary commands）",
      r'return re.search(r"\{[^{}]*(?:,|\.\.)", w["code"]) is not None', r'return re.search(r"\{", w["code"]) is not None', 'lint'),
+    ("lint: `-o` 的選項名只比整個詞（#79 → bypass-i79-opaque-partial-option-name 的 set -o with a partial name）",
+     'return t.strip("\\0") != "" and any(re.fullmatch(".*".join(map(re.escape, t.split("\\0"))), o) for o in _TRACE_OPTS)', 'return t in _TRACE_OPTS', "lint"),
+    ("lint: 整個來自展開的 `-o` 選項名也當成 trace（誤擋；#79 → good-i79-opaque-option-look-alikes 的 `-o \"$OUT\"`）",
+     'return t.strip("\\0") != "" and any(', 'return any(', "lint"),
+    ("lint: `-o` 的選項名不看大括號展開（#79 → bypass-i79-opaque-partial-option-name 的 shopt -so with a brace list）",
+     '(_brace_alts(a["skel"] or "") if _brace_expands(a) else [a["skel"] or ""])', '[a["skel"] or ""]', "lint"),
+    ("lint: 大括號太多組時當成什麼都不是（#79 → bypass-i79-opaque-partial-option-name 的 shopt -so with more brace groups than the lint expands）",
+     '        return ["xtrace"]\n', '        return []\n', "lint"),
+    ('_hidden_subs：`${…}` 裡的雙引號當成外層字串的結尾（#84 → bypass-i84-quotes-inside-param）', '            if open_[-1] == "{":\n                open_.append(c)', '            if False:\n                open_.append(c)', "lint"),
+    ('_hidden_subs：`${…}` 的 `}` 不收那一層（誤擋；#84 → good-i84-quotes-inside-param）', '        if c == "}" and open_[-1] == "{" and len(open_) > 1:', '        if False:', "lint"),
+    ('_hidden_subs：內層雙引號裡的 `}` 也收 `${…}` 那一層（#84 → bypass-i84-quotes-inside-param 的 literal brace inside the inner quotes）',
+     '        if c == "}" and open_[-1] == "{" and len(open_) > 1:\n            open_.pop()', '        if c == "}" and "{" in open_[1:]:\n            open_ = open_[:len(open_) - open_[::-1].index("{") - 1]', "lint"),
+    ("_hidden_subs：`${…}` 的雙引號裡，單引號也當成引號（#84 → bypass-i84-quotes-inside-param 的 apostrophe in a quoted default）", '        if c == "\'" and \'"\' not in open_:', '        if c == "\'" and not dq:', "lint"),
     ("lint: opaque_cmd 不認 shopt 的選項字母（#79 → bypass-i79-opaque-shopt-so）",
      're.match(r"-(?:[%so]*|[opqsu]*)(?:', 're.match(r"-(?:[%so]*)(?:', "lint"),
     ("lint: opaque_cmd 不看選項詞裡的展開（#79 → bypass-i79-opaque-nonliteral-option）",
@@ -3060,6 +3097,20 @@ def named_items(desc, rows):
 # selfcheck 有項目會因為環境而紅：神諭的步驟有 5 秒逾時（`oracle.TIMEOUT_S`），機器忙的時候最可能是第 71 項的深目錄樹先建不完（R70 的正式量測裡紅過的就是它），那一格變成「量不到（逾時）」、可比的 step 不足、項目紅，與突變無關。
 # 基準驗證擋不到：它只在開跑時驗一次，負載是之後才上來的。所以一項在突變體上紅了之後，馬上在**未突變**的樹上單獨跑它（對照），綠了再在突變體上單獨跑一次，仍然紅才算是突變造成的。
 # 對照夾在兩次之間，不是排在最後：負載一路下降時，「紅、紅、對照綠」會把負載造成的紅算給突變。這裡不維護「已知會因環境而紅的項目」清單——那份清單要靠人補，漏一項就回到原樣。
+MIN_FREE = 1 << 30       # 1 GiB。#163 那一輪在可用空間低於它的 24 分鐘裡陸續出現 `Errno 28`
+DISK_FULL_RE = re.compile(r"No space left on device|\[Errno 28\]|\bENOSPC\b|Disk quota exceeded|\bEDQUOT\b")
+
+
+def disk_trouble(output, paths):
+    """紅的那一次是不是磁碟滿了造成的（#163）：回原因，不是就回空字串。`output` 是驗證指令的 stdout 加 stderr，`paths` 是它會寫的地方。
+    先看訊息：滿過之後可能馬上又有空間（別的行程刪了暫存檔）。再看可用空間：被測的程式常把錯誤吞掉，訊息也可能是別的語言。"""
+    m = DISK_FULL_RE.search(output)
+    if m:
+        return "驗證輸出裡有「%s」" % m.group(0)
+    free = min(shutil.disk_usage(p).free for p in paths)
+    return "跑完時可用空間只剩 %d MB（低於 %d MB）" % (free >> 20, MIN_FREE >> 20) if free < MIN_FREE else ""
+
+
 def attribute_red(item, run_mutant, run_original):
     """突變體上紅了的一項是不是突變造成的，回 `(判定, 突變體再跑的那一次)`：`"mutation"`（對照綠、突變體再跑一次仍紅）、`"transient"`（突變體再跑一次就沒有再紅）、
     `"environment"`（對照不是綠的）、`"unmeasured"`（對照綠，但再跑的那一次沒有量到這一項：被跳過，或沒有跑完）。
@@ -3141,12 +3192,16 @@ def run_serial(sel, emit, named_first=True):
                 if mutated == original:
                     results[i] = ("broken", "替換後檔案沒變")
                 else:
+                    full = []
                     def run(ids, text=mutated):
                         target.write_text(text, encoding="utf-8")
                         try:
-                            return subprocess.run(cmd() + (["--only", ",".join(ids)] if ids else []), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                            r = subprocess.run(cmd() + (["--only", ",".join(ids)] if ids else []), cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
                         finally:
                             target.write_text(original, encoding="utf-8")
+                        if r.returncode != 0 and not full:
+                            full.extend(filter(None, [disk_trouble(r.stdout + r.stderr, [cwd, tempfile.gettempdir()])]))
+                        return r
                     if where in ITEM_SUITES:
                         if where not in rows:
                             rows[where] = suite_items(cmd(), cwd)
@@ -3154,6 +3209,8 @@ def run_serial(sel, emit, named_first=True):
                     else:
                         r = run([])
                         results[i] = ("survived", "") if r.returncode == 0 else ("killed", _killer_evidence(r.stdout, r.stderr))
+                    if full and results[i][0] == "killed":
+                        results[i] = ("broken", "磁碟空間不夠，這時的紅不能算是突變造成的：%s。清出空間之後重跑這個靶" % full[0])
             kind, why = results[i]
             print({"killed": "  殺掉 ", "survived": "  存活 "}.get(kind, "  靶壞 ") + name
                   + (" | " + why if why else ""), flush=True)
@@ -3189,29 +3246,40 @@ def run_parallel(sel, jobs, named_first=True):
     """`--jobs N`（R39）：串行一輪 433 靶在高負載下要 6 小時以上，每改一版就等半天。每個 worker 拿一份 repo 副本
     （不含 `.git`——與 `git archive` 的量測副本同一個條件），在副本裡以 `--only i --worker` 跑單一個靶；副本同一時間只給
     一個靶用（`queue` 借還），本樹從頭到尾不被改寫。結果依 MUTATIONS 原順序彙整，摘要與串行相同。
-    worker 沒回報結果（當掉、被砍）一律算「靶壞」——fail-loud，不當成殺掉或存活。"""
+    worker 沒回報結果（當掉、被砍）一律算「靶壞」——fail-loud，不當成殺掉或存活。它的副本下次用之前重新複製（#163）：worker 可能停在還原之前（磁碟滿了時還原會失敗、檔案被截斷），
+    留著的話，之後拿到這份副本的別的守備單位會因為那個壞檔而紅、記成殺掉。"""
     root = PACK.parent.parent
     script = pathlib.Path(__file__).resolve().relative_to(root)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="mutation-jobs-"))
     trees = queue.Queue()
-    results = {}
+    results, dirty = {}, set()
+    def copy(d):
+        shutil.copytree(root, d, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     try:
         for k in range(jobs):
             d = tmp / ("w%d" % k)
-            shutil.copytree(root, d, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            copy(d)
             trees.put(d)
 
         def one(i):
             d = trees.get()
             try:
+                if d in dirty:
+                    shutil.rmtree(d, ignore_errors=True)
+                    copy(d)
+                    dirty.discard(d)
                 r = subprocess.run([sys.executable, str(d / script), "--only", str(i), "--worker"] + ([] if named_first else ["--no-cache"]),
                                    capture_output=True, text=True)
+                m = RESULT_RE.search(r.stdout)
+                if not m or int(m.group(1)) != i:
+                    dirty.add(d)
+                    return i, "broken", "worker 沒有回報結果（rc=%d）：%s" % (r.returncode, (r.stdout + r.stderr)[-300:])
+                return i, m.group(2), m.group(3) or ""
+            except OSError as e:                 # `shutil.Error` 也是；副本建不起來時這個靶判不出來，下一個靶再試一次
+                dirty.add(d)
+                return i, "broken", "worker 的副本或行程建不起來：%s" % str(e)[-300:]
             finally:
                 trees.put(d)
-            m = RESULT_RE.search(r.stdout)
-            if not m or int(m.group(1)) != i:
-                return i, "broken", "worker 沒有回報結果（rc=%d）：%s" % (r.returncode, (r.stdout + r.stderr)[-300:])
-            return i, m.group(2), m.group(3) or ""
 
         with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
             for fut in concurrent.futures.as_completed([ex.submit(one, i) for i in sel]):

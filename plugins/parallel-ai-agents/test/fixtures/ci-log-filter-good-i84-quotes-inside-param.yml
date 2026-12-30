@@ -1,0 +1,15 @@
+# `bypass-i84-quotes-inside-param` 的正向對照：內層引號之後就是外層字串的結尾，後面的詞各讀各的；沒加引號的 `${X:-'…'}` 裡單引號仍是引號，裡面的 `$(…)` 不執行。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: s
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-"a b"}" "${Y:-"$(echo c)"}" ${Z:-"it's"} ${W:-'$(echo d >&2)'}
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

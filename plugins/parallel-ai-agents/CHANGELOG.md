@@ -186,7 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   它只證明指令寫在對的位置、以可執行的形狀，**不證明模型照做**；跨句否定（fence 旁寫「下面這段已停用，
   不要執行」）與表外否定寫法看不出來；不涵蓋 `ensemble-compose`。
   `validate.py` 的 `collector_wiring` 只在該 profile 有 pack CSV 時才看、只印 warning 且自承啟發式。
-- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。（這一條與下一條的靶數、項數是動工時的；同一版的 #96、#97 之後是 197 靶、122 項。）
+- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。（這一條與下一條的靶數、項數是動工時的；同一版的 #83、#96、#97、#163 之後是 210 靶、129 項。）
   - **做法**：`oracle_selfcheck.py` 加 `--only 代號,…`（只跑那幾項：項次，或編號之前六組檢查的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`；認不得的代號 rc=2、什麼都不跑）與 `--list`（代號、稱呼、說明，JSON 一行）；有項目紅時最後一行列出**全部**紅的代號。`mutation_check.py` 從說明第一個 `→` 之後讀出點名的項目（「selfcheck 77」「第 1 項」、探針檔名、`--selftest-aud`、「…」裡的說明片段），先只跑它們。162 靶每一靶都點得出至少一項（五個靶的說明補了探針檔名）。
   - **判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅就跑整套，由整套決定。說明點錯、點漏、點到在這個平台被跳過的項目，代價只是慢，不會變成存活；那時證據會寫「點名的 N 沒有殺掉它，跑了整套」。
   - **取的預設，待維護者裁決**：(1) 發版前的量測（`--no-cache`）**不**先跑點名的項目，每一靶都跑整套，證據與先前一樣是整套的；要比對開著與關著的判定，關著用 `--no-cache`，開著用 `--cache <新檔>`。(2) 範圍只有 `oracle-inverted`，`oracle`（24 靶，每靶跑全部 fixture）沒有做。
@@ -1092,15 +1092,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **測試**：`test_validate.py` 加一條，涵蓋：對照與重跑只跑那一項、只有環境造成的紅、點名的項目因環境而紅、環境的紅旁邊有真的殺手、紅過一次重跑就綠、對照被跳過、整套沒跑完；分不出來的不進快取、舊的快取也刪掉、存活的靶在摘要裡寫出原因。沒有這個改動時不過。沒有新的突變靶：改的是 `mutation_check.py` 自己，它不在任何守備單位裡。
   - **合併後要重量的範圍**：和 #119 相同，`mutation-cache.json` 沒有動。
 
+- **長時間的突變測試不再撐大 macOS 的 `xcrun_db`，磁碟滿了造成的紅也不再記成殺掉**（#163）。
+  - **`xcrun_db`**：macOS 的 `/usr/bin/python3` 是 xcode-select 的轉接程式，每次啟動查一份快取，鍵跟 `HOME` 的字串有關；`test/oracle.py` 每個 step 換一個 `HOME`，所以每次都多一筆、把整個檔重寫一次。
+    現在在 macOS 上，run 文字與 `env:` 的值都沒有提到家目錄（`HOME`、`~`、`cd`）的 step 共用 `/var/empty`；提到的照舊用自己的暫存目錄，仍會各多一筆。別的平台不變。
+    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 129 項，三個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
+  - **磁碟滿了**：`mutation_check.py` 的驗證指令紅的時候，輸出裡有「沒有空間」的錯誤（`Errno 28`、`ENOSPC`、超過配額），或跑完時可用空間低於 1 GiB，就報「靶壞」：rc=1、不寫進快取，快取裡同一個鍵的舊結果也刪掉。適用所有守備單位。
+    `--jobs` 的 worker 沒有回報結果時（當掉、被砍），它的副本下次用之前重新複製：先前留著一個突變過或截斷的檔，下一個拿到這份副本的靶會因為它而紅、記成殺掉。
+  - **看不出來的**：中途滿過、跑完前又空出來，而錯誤訊息被測試吞掉。
+  - **測試**：`test_validate.py` 加兩條，沒有這個改動時都不過。
+  - **沒有做**：用 `xcrun_nocache=1`（每次要 1.1 秒）；「一分鐘少 6 GB」的直接原因 issue 裡沒有查出來，這裡也沒有查。
+
 - **神諭：lint 不算宣告的 `# LOG-FILTER:` 位置，`test/oracle.py` 也不再算**（#96）。run 區塊之後、`env:` 值與 `name:` 的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、job 層最後一個鍵與下一個 job 的鍵行尾的註解，神諭以前算成宣告，真外流因此被判『一致』（預設模式的漏報）。現在 step 的行範圍照 lint 修掉尾端的空白行與註解行，最後一個 step 的終點是序列自己的最後一行（檔案沒有結尾換行、dash 後面空幾格、字串裡有 U+2028 都一樣），行尾註解只認 step 自己的 `run:` 值之後。
 
 - **神諭：命令沒有執行不再判『一致』**（#97）。`test/oracle.py` 給 step 的環境比真 runner 窄，以前命令根本沒跑也判『一致』。五類各自的處理：
   - 裸 `python3 -c` 與存在的腳本（一般檔案、目錄、`/dev/stdin`、`<(…)`）由真的 `/usr/bin/python3` 執行。它失敗時分不出是程式自己要失敗、還是神諭沒有它要讀的 repo 檔案或模組，所以跑兩次：一次當它成功、一次交還真的結束碼，取嚴重的；兩次都沒有觀察到外流就判『量不到』。`KNOWN_DISAGREE` 裡因 stub 不執行 `-c` 而登記的兩條誤擋（`bypass-r42-ghenv` 的 `a13-python`、`ge-python`）現在量得到、判『一致』，移除。
-  - `python3 -m`、從 stdin 讀的程式、不存在的腳本（神諭不把 repo 的檔案帶進 cwd）仍不執行，判『量不到』。
+  - `python3 -m`、從 stdin 讀的程式、不存在的腳本（神諭不把 repo 的檔案帶進 cwd）仍不執行，判『量不到』；過濾器的檔案由 step 自己寫出來時也是。
   - `PATH` 上找不到、或不能執行的命令（回 127／126，EXIT trap 裡的也算）判『量不到』。只看 lint 放行、沒有觀察到外流、接了過濾管線的 step。
   - 注入 payload 多兩組，涵蓋把 PR 文字當自己的程式執行的 awk／perl／ruby 與 Python（整支程式就是它，或沒有被程式的引號、正規式包住時）；其他非 shell 求值者（絕對路徑的 `node`、php、lua…）仍判『一致』。
   - `/tmp` 不可寫而 `TMPDIR` 含空白等字元時不再整輪退出：只少跑帶字面路徑的 payload，沒有命中時判『量不到』。
   - 在程式內轉換 PR 文字的求值者（例如先轉成小寫）模擬不了：轉換後的文字在命令位置、找不到命令時判『量不到』；在算術脈絡、先看過內容才執行、或結束碼被蓋掉時仍判『一致』。
+
+- **神諭：執行名稱稽核——lint 認定的命令與 bash 實際執行的命令逐一比對**（#83，R42 設計的 D11）。`--strict` 的正面文法靠自己的斷詞器決定「哪個詞是命令、哪個是參數」，
+  這個假設以前只由 fixture 間接驗證。現在 `lint-ci-log-filter.sh --strict --dump-names` 對每一個文法收下的 step 印一行 JSON（每個命令的名字、前一個分隔符、參數、`trap` 動作裡的命令），
+  `test/oracle.py` 讓 bash 跑同一段 run，逐一比對；多一個、少一個、名字或參數值不同都是分岔，rc=1。
+  - **怎麼量**：命令不真的執行——外部命令與 builtin 都換成只記錄的替身，所以不碰主機與網路。看兩條通道：命令執行前 DEBUG trap 看到的 `BASH_COMMAND`，與替身實際收到的參數。
+    每個 step 跑兩次，一次讓每個命令都成功、一次都失敗，`&&`／`||` 兩邊才都走得到。環境變數填一個帶空白、`;`、`|`、`$(…)` 與引號的值，斷詞錯了參數就對不上。
+  - **範圍**：不給檔案時比全部 fixture 與 repo 自己的 workflow；給檔案時比那些檔案，CI 的產生語料與文法語料因此也比到。三個都是 0 個分岔（fixture 至少要比到 270 個 step，少於就 rc=1，免得稽核空轉仍然綠）。
+    lint 收下而沒有印出紀錄的 step 也算紅；`ORACLE_LINT` 換成沒有 `--dump-names` 的 lint 時明說這一次沒有做。
+  - **比不到的**：參數裡有值說不準的（glob、未加引號的變數、`mktemp` 的結果）時，只比它前面的參數；預設模式沒有斷詞器，不在範圍內。
+  - **測試**：`oracle_selfcheck.py` 第 123～128 項，拿改壞的 lint（把 `;` 當普通字元、不擋變數名中間的續行、漏記指派、不印紀錄）確認稽核會紅；`oracle-inverted` 加九個突變靶。
+    下面 #83 那一條的續行缺口，就是這個比對的雛形找到的。
+
+- **神諭：以 root 執行時印一行警告**（#79）。bash 以 root 執行時不從環境匯入 `PS4`，step 裡另外啟動的 shell 開了 xtrace，外流行就沒有神諭的標記，同一個 step 會歸到別的類別、rc 變 1
+  （`known-i79-opaque-shell-and-wrappers`：一般使用者是「xtrace 的輸出」，root 是已知類別 G）。CI 的 runner 不是 root，登記的歸類以一般使用者為準。
 
 - **`lint-ci-log-filter.sh --strict`：step／job／workflow `env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合（#90）**。
   前一版 `env:` 只擋 bash 的啟動鍵、文法信任的 runner 變數與值是運算式的 `PYTHON*`；`PATH`、`LD_PRELOAD`、`NODE_OPTIONS`、
@@ -1129,9 +1153,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   舊式算術 `$[ "1" + 1 ]` 留下的收尾引號、命令替換裡加了引號的 `"case"` 是同一種錯位，一併修正。命令替換的收尾找不準時（`echo esac` 這類參數、子殼層裡的 `case`）改為 fail-closed，
   這是新增的誤擋方向，只限掃描器在同一行收不掉的命令替換（與結尾算錯的 `$[…]`）；`--strict` 不經過這段程式，判定不變。
   同一個字串裡其餘的部分也照原文讀了：寫在跨行命令替換**前面**的單行命令替換（`"$(echo … >&2)$(`⏎`true`⏎`)"`）、字面的重導向目標與 `env` 的鍵（`> "/dev/stderr$(`⏎`true`⏎`)"`）以前都放行。
+  拿隨機組合的雙引號字串（單行與跨行的命令替換、反引號、`${X:-…}`）讓 bash 實跑、再與 lint 比，另外找到一種跟換行無關、更早就在的缺口，也擋下了：
+  `"${X:-"$(…)"}"` 的內層引號被當成外層字串的結尾，沒加引號的 `${X:-"it's $(…)"}` 裡的單引號被當成引號，後面的命令替換都沒有剖析。
+  七個亂數種子、每個約 3,000 段不重複的輸入，PR 文字真的印到 stderr 而 lint 放行的都是 0 段（改之前的樹在前三個種子放行 241 段）；比對腳本沒有放進存放庫。
 - **`test/lint-ci-log-filter.sh` 預設模式：`opaque_cmd` 認得 `${X:-shopt} -so xtrace` 與 `${X:-set} -e${Y:-x}`**（#79）。命令名不是字面時，前一版只認 `set` 的單字母選項與 `-o NAME`；
-  現在也認 `shopt` 的選項字母（`o p q s u`）、`o` 不在最後的 `-eox pipefail`，以及以字面 `-` 開頭、展開之前只有這些字母的選項詞。代價：`"$GIT" -C"$DIR"`、`"$CC" -o"$OUT"` 這類黏著寫的參數會被擋
-  （分開寫就放行，或整段包進 `{ …; } 2>&1 | python3 …neutralise.py`）。**仍不擋**：決定開不開 trace 的那個詞整個來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`）——它與 `"$CMD" "$ARG"`
+  現在也認 `shopt` 的選項字母（`o p q s u`）、`o` 不在最後的 `-eox pipefail`，以字面 `-` 開頭、展開之前只有這些字母的選項詞，以及只有一部分來自展開、或由大括號展開產生的選項名（`-o x${Y:-trace}`、`-so {xtrace,pipefail}`）。代價：`"$GIT" -C"$DIR"`、`"$CC" -o"$OUT"` 這類黏著寫的參數會被擋
+  （分開寫就放行，或整段包進 `{ …; } 2>&1 | python3 …neutralise.py`）。**仍不擋**：決定開不開 trace 的那個詞整個來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`），或選項開頭的 `-` 來自展開（`${Y:--}x`）——它與 `"$CMD" "$ARG"`
   形狀相同，一律擋會誤擋日常寫法；寫進規則層的已知不涵蓋第 4 條，以 `known-i79-opaque-whole-word-expansion` 與神諭的 `KNOWN_DISAGREE` 釘住。`--strict` 擋下全部這些形狀。
   大括號展開產生的選項與命令也擋：`set -{e,x}`、`shopt -{s,o} xtrace`、`${X:-set} -{e,x}`、`{set,-x}`；參數裡的 `src/{a,b}.c`、`"$CC" -W{all,extra}`、`set -- {a,b}` 照收。
   **仍不擋（已知不涵蓋第 5 條）**：命令名不是字面的 shell，`x` 與 `c` 合寫（`${X:-bash} -xc '…'`，形狀同 `"$CC" -xc file`）或接在 `env`、`exec`、`nohup` 這類字面的包裝命令後面。
@@ -1287,6 +1314,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
   本檔現為 67 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 18 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
   本檔現為 63 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 18 個是 #41 加的）。
+  本檔現為 67 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`），含 #41 加的與上面讀不到／損壞那幾項的。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

@@ -1,0 +1,47 @@
+# 執行名稱稽核（#83）的對照：真的 lint 收下的各種形狀，兩邊一致——指派、`$(mktemp …)`、`&&`／`||`、管線、重導向、glob、`${X:-…}`、管線裡與群組裡的 EXIT trap、`[`、帶路徑的命令。
+# LINT-ARGS: --strict
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: NB1 mixed
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          {
+            tmp=$(mktemp -d)
+            trap "rm -rf $tmp" EXIT
+            X=1
+            mkdir -p "$RUNNER_TEMP/a b" && ls *.md > "$RUNNER_TEMP/list" || echo "${PR:-none}"
+            scripts/x "$PR_TITLE" 2>&1 | sort -u | head -n 1
+            [ -n "$X" ] && printf '%s\n' "$PR_TITLE" >&2
+            ./run.sh || exit 1
+            cat x *.md
+            cat *.md
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: NB2 trap in a pipeline segment
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {
+            trap 'echo out || echo no' EXIT
+            trap 'echo in' 0 | cat
+            echo last
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: NB3 plain trap action
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {
+            trap cleanup EXIT
+            echo last;
+          } 2>&1 | python3 scripts/neutralise.py
