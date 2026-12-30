@@ -676,6 +676,25 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
   rmSync(d, { recursive: true, force: true })
 })
 
+test('文件：指紋命令有選填輸入的 skill 都寫明變數要換成字面值——沒設時工具以 0 結束、少算一個檔（#117、#156）', () => {
+  const d = scratch()
+  const [a, b] = ['main', 'ctx'].map((n) => { const p = join(d, n); writeFileSync(p, n + '\n'); return p })
+  let n = 0
+  for (const s of readdirSync(join(ROOT, 'skills'))) {
+    const para = readFileSync(join(ROOT, 'skills', s, 'SKILL.md'), 'utf8').match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)
+    const cmd = para && para[0].match(/`("\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/pai-artifact-fingerprint"[^`]*)`/)[1]
+    if (!cmd || !/:\+|\]\+/.test(cmd)) continue
+    n++
+    // 為什麼要寫：選填的那幾個在另一次呼叫設，這一次就不在，而工具不會報錯
+    const r = spawnSync('bash', ['-c', `FILE='${a}'; FILE_OR_DIR='${a}'; ${s.includes('minutes') ? `SRT_FILE='${b}'; ` : ''}${cmd}`], { env: { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT }, encoding: 'utf8' })
+    assert.equal(r.status, 0, `${s}：${r.stderr}`)
+    assert.equal(r.stdout.trim(), s.includes('minutes') ? fp(a, b) : fp(a))
+    assert.match(para[0], /命令裡的變數都換成路徑的字面值[^。]*每次 Bash 呼叫都是新的 shell/, `${s} 沒有寫變數要換成字面值`)
+  }
+  assert.equal(n, 5)
+  rmSync(d, { recursive: true, force: true })
+})
+
 test('文件：叫人用 contextFile 的 skill，指紋那一段也要把它算進去；協定的「artifact 指紋」一節寫出規則（#117）', () => {
   let n = 0
   for (const s of readdirSync(join(ROOT, 'skills'))) {

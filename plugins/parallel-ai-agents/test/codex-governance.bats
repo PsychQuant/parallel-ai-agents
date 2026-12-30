@@ -14,7 +14,8 @@ setup() {
   [ -s "$FX/resolve.sh" ]
 }
 
-resolve() { (cd "$FX/proj" && env HOME="$FX/home" bash "$FX/resolve.sh"); }
+# $1（可省略）= proj 底下的工作目錄
+resolve() { (cd "$FX/proj/${1:-.}" && env HOME="$FX/home" bash "$FX/resolve.sh"); }
 
 # $1 = defaults.json 的內容；裝在解析命令會找的 cache 位置
 codex_pro() {
@@ -180,4 +181,56 @@ PY
 @test "#49 skill、CLAUDE.md 與 README 不寫模型的世代名稱" {
   run grep -niE 'gpt-[0-9]' "$PLUGIN"/skills/*/SKILL.md "$PLUGIN/CLAUDE.md" "$PLUGIN/../../README.md"
   [ "$status" -eq 1 ]
+}
+
+# ── codex-pro 契約 2.0.0 起自帶的解析器（codex-pro#18、#19） ──────────────────────
+
+# $1 = 程式；裝在 codex-pro 放解析器的位置
+resolver() { printf '%s\n' "$1" > "$FX/home/.claude/plugins/cache/codex-pro/codex-pro/1.2.3/references/resolve_profile.py"; }
+
+@test "#49 codex-pro 附有解析器：照它的答案，不自己讀 profile；它在 session 的工作目錄執行" {
+  codex_pro '{"model":"base-model","effort":"base-effort"}'
+  profile proj 'model: project-model' 'effort: project-effort'
+  resolver 'import json, os, sys
+a = sys.argv[1:]
+assert a[a.index("--format") + 1] == "json" and a[a.index("--relevant") + 1] == "model,effort"
+print(json.dumps({"model": "resolver-model", "effort": os.path.basename(os.getcwd())}))'
+  mkdir "$FX/proj/sub"
+  run --separate-stderr resolve sub
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=resolver-model\nCODEX_EFFORT=sub' ]
+}
+
+@test "#49 codex-pro 的解析器拒絕 profile，或給的值含非法字元：非零、stdout 空、原因照印，不退回自己的解析" {
+  codex_pro '{"model":"base-model","effort":"base-effort"}'
+  profile proj 'model: project-model' 'effort: project-effort'
+  resolver 'import sys
+print("error=profile_invalid layer=project file=.codex-pro/profile.yaml line=2 reason=twice", file=sys.stderr)
+sys.exit(3)'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"line=2 reason=twice"*"codexEnabled=false"* ]]
+  resolver 'print("{\"model\": \"m; id\", \"effort\": \"low\"}")'
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"model 解析不到或含非法字元"* ]]
+}
+
+@test "#49 真的 codex-pro 解析器：從子目錄讀得到 repo 根的 profile，重複的 key 停下並指出行號（沒有安裝就 skip）" {
+  local real d="$FX/home/.claude/plugins/cache/codex-pro/codex-pro/1.2.3/references"
+  real="$(ls -d "$HOME"/.claude/plugins/cache/codex-pro/codex-pro/*/ 2>/dev/null | grep -E '/[0-9]+\.[0-9]+\.[0-9]+/$' | sort -V | tail -1)"
+  [ -n "$real" ] && [ -f "${real}references/resolve_profile.py" ] || skip "沒有安裝契約 2.0.0 以後的 codex-pro"
+  mkdir -p "$d" "$FX/proj/.git" "$FX/proj/sub/deep"
+  cp "${real}references/defaults.json" "${real}references/resolve_profile.py" "$d/"
+  profile proj 'model: root-model' 'effort: low'
+  run --separate-stderr resolve sub/deep
+  [ "$status" -eq 0 ]
+  [ "$output" = $'CODEX_MODEL=root-model\nCODEX_EFFORT=low' ]
+  profile proj 'model: root-model' 'model: other-model'
+  run --separate-stderr resolve sub/deep
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"error=profile_invalid"*"line=2"* ]]
 }

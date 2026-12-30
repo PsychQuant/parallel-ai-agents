@@ -296,6 +296,22 @@ test('#124 重派救回的席次，它的 finding 進最終結果，也進 devil
   }
 })
 
+test('#124 stats.agents 是派出的席次數，席次失敗時不變；minutes 的 SKILL 叫人看 stats.reviewers 與 stats.daOk，不看它', async () => {
+  const args = { profile: 'minutes', file: '/tmp/m.md', srtFile: '/tmp/s.srt', codexEnabled: false, replicas: 2 }
+  const ok = (await runEnsemble(args, allPass)).stats
+  const dead = await runEnsemble(args, async (_p, o) => (/#1$/.test(o.label) ? null : { findings: [] }))
+  assert.equal(ok.agents, 4 * 2 + 1)
+  assert.equal(dead.stats.agents, ok.agents, 'stats.agents 會因為席次失敗而變少了：minutes 的 SKILL 要跟著改')
+  assert.equal(dead.verdict, 'PASS', '前提不成立：每個 lens 還有一席完成，不該擋 verdict')
+  assert.equal(dead.stats.reviewers.filter((r) => !r.ok).length, 4)
+  assert.equal((await runEnsemble(args, skip('devils-advocate'))).stats.daOk, false)
+  const md = readFileSync(join(__dirname, '..', 'skills', 'ensemble-minutes-review', 'SKILL.md'), 'utf8')
+  const phase3 = md.slice(md.indexOf('### Phase 3'), md.indexOf('### Phase 4'))
+  assert.match(phase3, /看 `stats\.reviewers` 每一席的 `ok` 與 `stats\.daOk`/)
+  assert.match(phase3, /`stats\.agents` 是派出的席次數[^。]*席次失敗時不會變少/)
+  assert.ok(!phase3.includes('明顯偏少'), 'SKILL 仍叫人用 stats.agents 判斷有沒有席次沒跑完')
+})
+
 test('#124 lens 連續失敗兩次（reject、null 或各一次）：維持 HIGH integrity（fail-closed），只重派一次，retriedSeats 標 recovered:false', async () => {
   const boom2 = new Error('ECONNRESET')
   for (const errs of [[boom2, boom2], [null, null], [boom2, null], [null, boom2]]) {
@@ -444,6 +460,21 @@ test("沒跑完的席次在 devil's-advocate 的摘要裡不寫成 (passed)", as
   assert.match(line, /ERRORED — did not run/)
   assert.ok(!line.includes('(passed)'), line)
   assert.match(da, /^correctness: \(passed\)$/m)
+})
+
+// runtime 自己讓卡住的席次重來五次；六次都不成時 agent() 才失敗，錯誤的開頭是下面三種（官方文件 workflows 頁）。
+// 再派一次等於再給它六次。
+test('#124、#55 runtime 已經試過六次才放棄的席次（stalled／lost its reply／abandoned）不再重派，仍記為沒完成', async () => {
+  for (const msg of ['agent stalled on all 6 attempts', 'agent lost its reply on all 6 attempts', 'agent abandoned after 6 attempts: stalled, stalled, lost its reply']) {
+    for (const label of ['review:security', 'devils-advocate']) {
+      const m = failTimes(label, 2, new Error(msg))
+      const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
+      assert.equal(m.calls.get(label), 1, `${label}：「${msg}」被重派`)
+      assert.equal(o.verdict, 'FINDINGS')
+      assert.ok(o.findings.some((f) => f.severity === 'HIGH' && /did not complete/.test(f.title)), `${label} 沒完成卻沒有 HIGH`)
+      assert.deepEqual(o.stats.retriedSeats, [])
+    }
+  }
 })
 
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
@@ -1133,8 +1164,39 @@ test('#116 contextBlock 只給 reviewer 與 codex 席次，devil\'s-advocate 收
   const m = await promptsFor({ profile: 'minutes', file: '/tmp/m-116.md', srtFile: srt, codexEnabled: false })
   assert.ok(m.seen.get('review:fidelity').includes(srt), 'fidelity 沒有收到逐字稿路徑')
   assert.ok(m.seen.get('devils-advocate').includes('/tmp/m-116.md'), "devil's-advocate 沒有收到 file 路徑")
+  // 「講義沒寫到就標 HIGH」只屬於講義的 completeness：會議記錄本來就是摘要，自訂 lens 有自己的標準
+  for (const label of ['review:fidelity', 'review:completeness', 'review:attribution']) assert.ok(!/講義|標記為 HIGH/.test(m.seen.get(label)), `${label} 收到了講義的規則`)
+  const mixed = await promptsFor({ profile: 'custom', file: '/tmp/l-116.html', srtFile: srt, includeLenses: ['lecture.completeness'], customLenses: [{ key: 'terms', focus: 'x', needsSrt: true }], codexEnabled: false })
+  assert.match(mixed.seen.get('review:completeness'), /SRT-116[^\n]*逐字稿裡有教學重點但講義沒寫到 → 標記為 HIGH/)
+  assert.ok(mixed.seen.get('review:terms').includes(srt) && !mixed.seen.get('review:terms').includes('標記為 HIGH'))
   assert.ok(!m.seen.get('devils-advocate').includes(srt), "devil's-advocate 收到了逐字稿路徑：參數說明要跟著改")
   assert.match(header, /not srtFile, not contextBlock, not contextFile/, '參數說明沒有寫 devil\'s-advocate 拿不到 srtFile 與 contextFile')
+})
+
+test('#116 devil\'s-advocate 只看得到 finding 的嚴重度與標題，daFocus 取代預設；skill 與 engine-dispatch.md 照這樣寫', async () => {
+  const reply = (label) => (label.startsWith('review:') ? { findings: [{ severity: 'HIGH', title: '標題-116', file: '/檔-116', line: 7, body: '內文-116' }] } : { findings: [] })
+  const da = (await promptsFor(BASE, reply)).seen.get('devils-advocate')
+  assert.ok(da.includes('[HIGH] 標題-116'), "devil's-advocate 沒有看到標題")
+  assert.ok(!da.includes('內文-116') && !da.includes('/檔-116'), "devil's-advocate 看得到內文了：文件寫「沒有內文」，兩邊要一起改")
+  const dflt = '反駁前三個 reviewer'
+  assert.ok(da.includes(dflt), '前提不成立：預設的 daFocus 換了文字')
+  const own = (await promptsFor({ ...BASE, daFocus: '自己的-116' })).seen.get('devils-advocate')
+  assert.ok(own.includes('自己的-116') && !own.includes(dflt), 'daFocus 不再取代預設：文件叫人先照抄預設的文字，要一起改')
+  const root = join(__dirname, '..')
+  const md = (p) => readFileSync(join(root, p), 'utf8')
+  const heading = "devil's-advocate 收得到什麼"
+  const section = md('references/engine-dispatch.md').split('\n## ').find((s) => s.startsWith(heading))
+  assert.ok(section && section.includes('`PROFILES.<profile>.daFocus`') && /`contextBlock`、`contextFile` 的內容與逐字稿都不給它/.test(section), 'engine-dispatch.md 沒有寫 devil\'s-advocate 收得到什麼')
+  for (const [skill, what] of [['code-review', /帶 `--pr` 時[^。]*帶 `--focus` 時[^。]*`daFocus`/], ['academic-review', /帶 `--focus` 時[^。]*`daFocus`/], ['lecture-review', /學生的程度與目標也寫進 `daFocus`/]]) {
+    const text = md(`skills/ensemble-${skill}/SKILL.md`)
+    assert.match(text, /^ *"daFocus": /m, `${skill} 的 args 範本沒有 daFocus`)
+    const line = text.split('\n').find((l) => l.startsWith('   - **`daFocus`**'))
+    assert.ok(line && line.includes('收不到 `contextBlock`（#116）') && line.includes(`「${heading}」`), `${skill} 沒有寫 devil's-advocate 收不到 contextBlock、該怎麼做`)
+    assert.match(line, what, `${skill} 沒有寫什麼時候要寫進 daFocus`)
+  }
+  for (const p of ['CLAUDE.md', ...['code', 'academic', 'lecture', 'minutes'].map((s) => `skills/ensemble-${s}-review/SKILL.md`), 'skills/ensemble-compose/SKILL.md']) {
+    assert.ok(!md(p).includes('完稿'), `${p} 仍寫 devil's-advocate 讀「完稿」，它只拿到標題`)
+  }
 })
 
 test('#116 checkpoint 開啟時 devil\'s-advocate 的 checkpoint 命令含 contextFile 的路徑：提示交代那只用來雜湊、不在 artifact 清單裡的不要打開', async () => {
@@ -4815,6 +4877,8 @@ test('#125 repo 模式的步驟只寫 pai-codex-repo 真的會有的結果：啟
     assert.match(step(3), /After `--detach failed` leave this line out: Codex was not started/)
     assert.ok(!/concurrent poll|cannot claim|lock file/.test(p), 'repo 模式的 prompt 仍寫著 codex-call 才有的情形')
     assert.match(step(2), /run the --abort command of step 4 once \(when it prints nothing and exits 0, poll once more, as step 4 says\), then go to step 3/)
+    // Codex 說它讀不到需要的東西時，席次要把那段話帶進報告（與打包目錄時同一個標題）
+    assert.match(p, /could not read something it needed, return one extra finding \{severity:"INFO", title:"cross-model coverage partial"/)
     // 第 4 步：--abort 沒有輸出、exit 0 是「已經結束」，結果還在，再問一次就拿得到
     assert.match(step(4), /an empty stdout with exit 0 means the run had already ended.*poll command of step 2 once more with the `<n>` of your last poll/)
   }
@@ -4878,6 +4942,14 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   // 反過來，正常結束的審閱裡有一則談這個標題的發現時，附註還在
   for (const real of [{ severity: 'HIGH', title: 'cross-model pass incomplete', file: 'a.js', body: 'b' }, { severity: 'HIGH', title: 'Quota errors are retried', file: null, body: 'FAILED 429 x (exit code 2)' }]) {
     assert.ok(readNote(await runEnsemble(REPO_ARGS, repoSeat({ findings: [real], repoTree: REPO_LINE }))), real.title)
+  }
+  // 有真正的發現時，另一則 INFO 引用了 TIMEOUT、或說有東西沒讀到，都不是這一席失敗
+  const real = { severity: 'HIGH', title: 'real', file: 'a.js', body: 'b' }
+  assert.ok(readNote(await runEnsemble(REPO_ARGS, repoSeat({ findings: [real, { severity: 'INFO', title: 'States of the poll', file: null, body: 'The answers are:\n- TIMEOUT' }], repoTree: REPO_LINE }))))
+  for (const rest of [[], [real]]) {
+    const partial = await runEnsemble(REPO_ARGS, repoSeat({ findings: [...rest, { severity: 'INFO', title: 'cross-model coverage partial', file: null, body: 'I could not read .env.example.' }], repoTree: REPO_LINE }))
+    assert.ok(readNote(partial), JSON.stringify(partial.findings))
+    assert.match(partial.findings.find((f) => f.title === 'cross-model coverage partial').body, /could not read \.env\.example/)
   }
   const gone = await runEnsemble(REPO_ARGS, skip('codex'))
   const g = gone.findings.filter((f) => f.lens === 'codex')
