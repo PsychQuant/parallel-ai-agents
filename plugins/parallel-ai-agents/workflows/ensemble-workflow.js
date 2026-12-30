@@ -2425,6 +2425,10 @@ if (replicas < requested) {
 // With checkpointing on, the second call reads the first call's partial file (same seat key): it
 // continues from what the first call recorded and may report RESUME (stats.checkpoint.resumedSeats),
 // or starts over when the first call had already written `done`.
+// A rejection that says the runtime itself gave up is not retried either: `agent stalled on all 6 attempts`,
+// `agent lost its reply on all 6 attempts`, `agent abandoned after 6 attempts`. The runtime has then already
+// started the seat six times, and a second dispatch would allow six more (#55). Unlike NO_RETRY_MESSAGE below,
+// these beginnings are documented (code.claude.com/docs/en/workflows, "When an agent stalls and restarts").
 // Not retried: the codex seat (non-blocking, and a retry would pay for a second codex-call),
 // checkpoint-init and scratch-cleanup (their failure is only an INFO note).
 const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|(?:hit|reached) your (?:\w+ )?limit|cancell?ed|\babort|interrupt/i
@@ -2447,6 +2451,7 @@ function agentRetryOnce(prompt, opts) {
     (r) => (r == null ? again('returned no result (an API failure, or you skipped it: then skip it again)') : r),
     (e) => {
       const msg = e && typeof e.message === 'string' ? e.message : typeof e === 'string' ? e : ''
+      if (/agent (?:(?:stalled|lost its reply) on all|abandoned after) \d+ attempts/i.test(msg)) throw e // the runtime gave up (see above)
       if (msg && NO_RETRY_MESSAGE.test(msg)) throw e
       return again('failed')
     }

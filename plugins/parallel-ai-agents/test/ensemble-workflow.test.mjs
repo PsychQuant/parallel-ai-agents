@@ -443,6 +443,21 @@ test("沒跑完的席次在 devil's-advocate 的摘要裡不寫成 (passed)", as
   assert.match(da, /^correctness: \(passed\)$/m)
 })
 
+// runtime 自己讓卡住的席次重來五次；六次都不成時 agent() 才失敗，錯誤的開頭是下面三種（官方文件 workflows 頁）。
+// 再派一次等於再給它六次。
+test('#124、#55 runtime 已經試過六次才放棄的席次（stalled／lost its reply／abandoned）不再重派，仍記為沒完成', async () => {
+  for (const msg of ['agent stalled on all 6 attempts', 'agent lost its reply on all 6 attempts', 'agent abandoned after 6 attempts: stalled, stalled, lost its reply']) {
+    for (const label of ['review:security', 'devils-advocate']) {
+      const m = failTimes(label, 2, new Error(msg))
+      const o = await runEnsemble({ profile: 'code', diffFile: '/tmp/d.diff', codexEnabled: false }, m.impl)
+      assert.equal(m.calls.get(label), 1, `${label}：「${msg}」被重派`)
+      assert.equal(o.verdict, 'FINDINGS')
+      assert.ok(o.findings.some((f) => f.severity === 'HIGH' && /did not complete/.test(f.title)), `${label} 沒完成卻沒有 HIGH`)
+      assert.deepEqual(o.stats.retriedSeats, [])
+    }
+  }
+})
+
 test('#124 重派用同一個 prompt 與 opts（存檔開啟時兩次指向同一個部分結果檔）', async () => {
   const seen = []
   let failed = false
