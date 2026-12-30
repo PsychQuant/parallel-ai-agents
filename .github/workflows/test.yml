@@ -181,3 +181,15 @@ jobs:
               || { echo "::error::macOS anchor case did not run and pass: $anchor"; exit 1; }
           done
           exit "$rc"
+
+      # The engine writes the shell commands the agents run (context masking with `sed -E`, scratch cleanup with
+      # `find`), and most users run them on macOS: check them against the BSD tools here, not only on ubuntu.
+      # Same for the repository mode wrapper, which is Python around `codex`.
+      - name: node (engine and the commands it writes) and bats (pai-codex-repo) against the BSD userland
+        if: ${{ !cancelled() && steps.install-bats.outcome == 'success' }}
+        shell: bash
+        run: |
+          rc=0
+          node test/ensemble-workflow.test.mjs || rc=1
+          bats --formatter tap test/pai-codex-repo.bats || rc=1
+          exit "$rc"
