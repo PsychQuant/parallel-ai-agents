@@ -1417,7 +1417,29 @@ test('#137 cleanup 的 INFO 依情形寫對位置與做法：UNAVAILABLE 時席�
   const left = await body('PAI_SCRATCH LEFT /tmp/pai-ensemble-scratch-501/ab')
   assert.match(left, /<uid>\/[0-9a-f]{16}/)
   assert.match(left, /`rm -rf` has just failed on it/, 'LEFT 是 rm -rf 刪不掉，只叫使用者再跑一次沒有用')
+  assert.match(left, /its own from `mktemp -d`[^.]*random name under the system temp directory/, '清不掉自己目錄的席次改用 mktemp -d，INFO 沒提')
   assert.ok(!/has just failed/.test(await body('skipped')), '沒跑過命令時不能說 rm 失敗')
+  // 席次照抄整段輸出、加反引號或加一句話時，判斷不變
+  for (const wrap of [(l) => `rm: cannot remove '/tmp/x/f': Permission denied\n${l}`, (l) => '`' + l + '`', (l) => `The command printed: ${l}`]) {
+    assert.match(await body(wrap('PAI_SCRATCH LEFT /tmp/pai-ensemble-scratch-501/ab')), /`rm -rf` has just failed on it/)
+    assert.match(await body(wrap('PAI_SCRATCH UNAVAILABLE /tmp/pai-ensemble-scratch-501')), /Do not delete anything through/)
+  }
+})
+
+test('#137 結尾的清理命令只印一行：rm 失敗時它的錯誤訊息不混進來，席次照提示回那一行就好', async () => {
+  const tmp = scratchTmp()
+  try {
+    const r = await promptsFor({ ...BASE })
+    const dir = sh(scratchCmds(r.seen.get('review:security')).setup, tmp, { env: { TMPDIR: tmp } }).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+    const bin = join(tmp, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'rm'), '#!/bin/sh\necho "rm: cannot remove: Permission denied" >&2; exit 1\n')
+    chmodSync(join(bin, 'rm'), 0o755)
+    const swept = sh(sweepOf(r.seen.get('scratch-cleanup')), tmp, { env: { TMPDIR: tmp, PATH: bin + ':' + process.env.PATH } })
+    assert.equal(swept.out, `PAI_SCRATCH LEFT ${dirname(dir)}\n`)
+  } finally {
+    rmTree(tmp)
+  }
 })
 
 test('#137 席次的建立與刪除命令實跑：建在 TMPDIR 底下引擎指定的位置、base 是 0700；超長路徑、連結迴圈、唯讀目錄都刪得掉；重跑建立命令會清空上次留下的', async () => {

@@ -1042,7 +1042,7 @@ function scratchFor(dirKey, ckDir, runLabel) {
         'if [ -d "$b" ] && [ -O "$b" ] && [ ! -L "$b" ]; then',
         '  chmod 700 "$b"',
         '  ' + SCRATCH_UNLOCK_SH('r'),
-        '  rm -rf -- "$r"',
+        '  rm -rf -- "$r" 2>/dev/null', // this command prints one line; what rm could not delete shows as LEFT
         '  find "$b" -mindepth 1 -maxdepth 1 -type d -mtime +1 2>/dev/null | while IFS= read -r d; do case "$d" in "$b"/*) ' + SCRATCH_UNLOCK_SH('d') + ' ;; esac; done', // a name with a line break: its second half would be a path in the current directory
         '  find "$b" -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf -- {} + 2>/dev/null',
         '  rmdir "$b" 2>/dev/null',
@@ -2733,12 +2733,13 @@ if (initResult && !initResult.saved) {
 if (!scratchResult.cleaned) {
   const d = scratchResult.detail || ''
   // The command's own answer decides where the files can be: with an unusable base (UNAVAILABLE) every seat's
-  // setup command refused as well, and LEFT means that this user's `rm -rf` has already been tried.
-  const where = /^\s*PAI_SCRATCH UNAVAILABLE/.test(d)
+  // setup command refused as well, and LEFT means that this user's `rm -rf` has already been tried. Anywhere in
+  // the detail: the seat may quote the line or put a sentence in front of it.
+  const where = /PAI_SCRATCH UNAVAILABLE/.test(d)
     ? "The shared scratch directory is not usable: it is a link, or it belongs to someone else. Seats that needed temporary files used directories of their own from `mktemp -d`; what a seat that was cut off left there has a random name (tmp.*) under the system temp directory, and no later run removes it. Do not delete anything through the path above; look at who owns it."
     : `Seats keep their temporary files in ${SCRATCH.display}; ` +
-      (/^\s*PAI_SCRATCH LEFT/.test(d)
-        ? '`rm -rf` has just failed on it, so look at who owns what is left (a container run as root, for example) before deleting it.'
+      (/PAI_SCRATCH LEFT/.test(d)
+        ? '`rm -rf` has just failed on it, so look at who owns what is left (a container run as root, for example) before deleting it. A seat that could not empty its directory there was told to use one of its own from `mktemp -d`; if such a seat was cut off, that one is still there too, under a random name under the system temp directory.'
         : 'if it still exists, delete it with rm -rf (the next ensemble run also removes run directories left untouched for more than a day).')
   processNotes.push({ lens: 'scratch', severity: 'INFO', title: 'scratch: temporary files may remain', file: null, body: neutraliseSentinels(`the scratch-cleanup seat did not confirm that the run's scratch directory was removed (${noteDetail(d)}). ${where}`) })
 }
