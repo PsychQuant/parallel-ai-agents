@@ -654,7 +654,7 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
   const table = {
     'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]], [{ ...none, GROUND_TRUTH: [b], CONTEXT_FILE: c }, [a, b, c]]],
     'code-review': [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, CONTEXT_FILE: b }, [a, b]]],
-    compose: [[{ ...none }, [a]]],
+    compose: [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'lecture-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'minutes-review': [[{ ...none, SRT_FILE: b }, [a, b]], [{ FILE: a, SRT_FILE: b }, [a, b]], [{ ...none, SRT_FILE: b, DOCS: [c] }, [a, b, c]]],
   }
@@ -740,7 +740,17 @@ test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 d
   assert.ok(m, '協定找不到 diff 模式的重算命令')
   assert.match(protocol, /\*\*接回時工具失敗\*\*（[^）]*`pai-build-diff` 以 0 與 3 以外的碼結束也算/)
   const skill = readFileSync(join(ROOT, 'skills', 'ensemble-code-review', 'SKILL.md'), 'utf8')
-  assert.match(skill.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)[0], /0 與 3 以外是工具失敗/)
+  const para = skill.match(/^> - \*\*artifact 指紋\*\*[^\n]*/m)[0]
+  assert.match(para, /0 與 3 以外是工具失敗/)
+  // 開始審閱時的參數從 SKILL.md 抽出來展開，不另抄一份：兩邊不一致時，有 context 檔的審閱永遠接不回來
+  const start = para.match(/diff 模式：hash 是同一個工具對 `([^`]+)` 的輸出/)
+  assert.ok(start, 'SKILL.md 找不到 diff 模式開始審閱時的參數')
+  const startArgs = (diffFile, context) => {
+    const env = { ...process.env, DIFF_FILE: diffFile }
+    delete env.CONTEXT_FILE
+    if (context) env.CONTEXT_FILE = context
+    return execFileSync('bash', ['-c', `printf '%s\\0' ${start[1]}`], { env, encoding: 'utf8' }).split('\0').slice(0, -1)
+  }
   const d = scratch()
   const repo = join(d, 're po'), tmp = join(d, 'tmp'), ctx = join(d, 'con text')
   for (const p of [repo, tmp]) mkdirSync(p)
@@ -762,8 +772,9 @@ test('文件：協定給的 diff 模式重算命令照抄就能跑；建不出 d
   // 與開始審閱時的做法比：mktemp 建的檔（0600）加上選填的 context 檔
   const diff = join(d, 'diff')
   writeFileSync(diff, execFileSync('bash', [join(ROOT, 'bin', 'pai-build-diff'), '-C', repo, '--diff']), { mode: 0o600 })
-  assert.equal(run(['--diff']).stdout.trim(), fp(diff))
-  assert.equal(run(['--diff'], ctx).stdout.trim(), fp(diff, ctx))
+  assert.deepEqual(startArgs(diff, ctx), [diff, ctx])
+  assert.equal(run(['--diff']).stdout.trim(), fp(...startArgs(diff)))
+  assert.equal(run(['--diff'], ctx).stdout.trim(), fp(...startArgs(diff, ctx)))
   const none = run(['--commits', '1'])
   assert.equal(none.status, 3, '現在沒有變更要回 3')
   assert.equal(none.stdout, '')

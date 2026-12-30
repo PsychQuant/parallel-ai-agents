@@ -31,7 +31,7 @@ ensemble（以 code profile 為例）
 │   ├── correctness — 邏輯、bug、edge case
 │   └── security — 攻擊者視角
 ├── devil's-advocate — 讀上面完稿、反駁「通過/LOW」（downstream node，非 live SendMessage）
-└── Codex（model 與 effort 由 codex-pro 治理契約解析，沒有內建預設（references/codex-governance.md，#23、#49）；跨模型盲驗，--codex 開）
+└── Codex（model 與 effort 由 codex-pro 治理契約解析，沒有內建預設（references/codex-governance.md，#23、#49）；跨模型盲驗；code-review 與 academic-review 預設開、--no-codex 關，其他 skill 以 --codex 開）
 ```
 
 skill 以名字 `parallel-ai-agents:pai-ensemble` 呼叫這支 harness，不傳 plugin 目錄裡的路徑（預設權限下 Workflow 會拒絕，#154），啟動後核對載入的 script 是不是這一支。呼叫方式、核對與各種失敗的處置：`references/engine-dispatch.md`。

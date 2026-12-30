@@ -92,15 +92,17 @@ row() { grep -F "| **$1" "$DISPATCH"; }
   [[ "$(row '有 Run ID，席次跑到一半')" == *'不是 backend 不可用'* ]]
 }
 
-# engine 開頭的參數檢查：每一個 `throw new Error` 的訊息，取到第一個 `${` 為止
+# engine 開頭的參數檢查：每一個 `throw new Error` 的訊息（含寫在 `if (…)` 同一行的），取到第一個 `${` 或 ` — ` 為止；
+# 參數名本身是變數的，印成 `invalid <參數名>`
 throw_prefixes() {
   python3 -I - "$ENGINE" <<'PY'
 import re, sys
 src = open(sys.argv[1], encoding="utf-8").read()
-for m in re.finditer(r"^ *throw new Error\(\s*(.)", src, re.M):
+for m in re.finditer(r"^(?! *(?://|\*)).*?\bthrow new Error\(\s*(.)", src, re.M):
     lit = re.match(r"`([^`$]+)", src[m.start(1):])
     if not lit: sys.exit("看不懂的 throw：" + src[m.start():m.start() + 80])
-    print(lit.group(1).strip())
+    p = lit.group(1).split(" — ")[0].strip()
+    print("invalid <參數名>" if p == "invalid" else p)
 PY
 }
 
@@ -110,10 +112,10 @@ PY
   throw_prefixes > "$BATS_TEST_TMPDIR/prefixes"
   while IFS= read -r p; do
     n=$((n + 1))
-    [[ "$line" == *"\`$p"* ]] || { echo "處置表沒有列：$p"; return 1; }
+    [[ "$line" == *"\`$p"[\`\ ]* ]] || { echo "處置表沒有列：$p"; return 1; }
   done < "$BATS_TEST_TMPDIR/prefixes"
   echo "throw 的個數：$n"
-  [ "$n" -ge 7 ]
+  [ "$n" -ge 13 ]
 }
 
 @test "engine-dispatch.md：拿到 Run ID 就核對；停下來時只有開新的 run 才刪暫存檔（#154）" {

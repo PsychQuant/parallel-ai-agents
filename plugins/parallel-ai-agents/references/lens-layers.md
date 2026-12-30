@@ -153,6 +153,10 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出`。來源依上面的配對
 （`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
 
+**標了 `override` 卻沒取代到任何一條，也要列出來。** `customLenses` 那一條標了 `override`、它的處置卻是 `added`：沒有同名的 lens
+可以取代，它變成多跑的一條，原本想取代的那條也照跑，多半是 key 打錯。印
+`⚠️ <來源> 的 lens「<key>」標了 override，但沒有同名的 lens 可以取代；確認 key 有沒有打錯`。來源的寫法同上。
+
 `ensemble-minutes-review` 的 Phase 3 有逐欄的來源表與上述各警告的文案。
 
 **沒裝 lens pack 時這行仍要印**（只會顯示 built-in），這樣「今天的報表跟昨天不同」永遠有據可查 ——
