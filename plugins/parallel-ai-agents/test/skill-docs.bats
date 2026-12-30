@@ -175,6 +175,20 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [[ "$sec" == *"以 \`--lens\` 給的"*"\`--lens-file\`"* ]]
 }
 
+@test "舊路徑（legacy）也把 context 檔交給每個席次：engine-dispatch.md 寫出怎麼給、Codex 收不到（#117）" {
+  # contextFile 是 engine 的參數，Backend B 的模板只有 {context}：沒寫的話，移到檔案裡的背景誰都沒看到
+  local sec
+  sec="$(awk '/^## workflow backend 不可用時/ {f=1; next} f && /^## / {exit} f' "$PLUGIN/references/engine-dispatch.md")"
+  [[ "$sec" == *"context 檔"*"\`{context}\`"*"絕對路徑"*"Read"*"Codex 收不到"* ]]
+}
+
+@test "code-review 的報告範本：--no-codex 時不寫「獨立盲驗」（#49）" {
+  local f="$SKILLS/ensemble-code-review/SKILL.md" who
+  who="$(awk '/^### 審閱者/ {f=1; next} f && /^### / {exit} f' "$f")"
+  [[ "$(grep -F '**Codex**' <<<"$who")" == *"\`--no-codex\`"*"沒有派（--no-codex）"* ]]
+  [[ "$(grep -F '**Codex 看到的範圍**' <<<"$who")" == *"\`--no-codex\`"*"省略這一行"* ]]
+}
+
 @test "叫人把長的 context 寫成檔案的 skill，都寫明放在被審的目錄之外、報告完成後才刪（#117）" {
   local f p n=0
   for f in "$SKILLS"/*/SKILL.md; do
