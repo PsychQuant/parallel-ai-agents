@@ -368,6 +368,19 @@ jobs:
           bash test/assert-tap-complete.sh "$TAP" "pai-codex-bundle.bats (macOS)" 'R1 數 KB 的合法多位元組檔' 'R1 不依賴 iconv' 'R2 git 追蹤 src/x' 'R5 讀不到的子目錄' 'round2 #1 手工造的 git index' 'round2 #4a git 子程序有逾時' 'round3 #1 git 失敗（index 損壞）' 'round3 #7 tracked 模式' 'round3 #8 find 模式逐層走訪'
           exit "$rc"
 
+      # The engine writes the shell commands the agents run (context masking with `sed -E`, scratch cleanup with
+      # `find`), and most users run them on macOS: check them against the BSD tools here, not only on ubuntu.
+      # Same for the repository mode wrapper, which is Python around `codex`.
+      - name: node (engine and the commands it writes) and bats (pai-codex-repo) against the BSD userland
+        if: ${{ !cancelled() && steps.install-bats.outcome == 'success' }}
+        shell: bash
+        run: |
+          # LOG-FILTER: none — runs PR-authored tests; their stdout is the PR's by construction
+          rc=0
+          node test/ensemble-workflow.test.mjs || rc=1
+          bats --formatter tap test/pai-codex-repo.bats || rc=1
+          exit "$rc"
+
   manifests-and-lens-pack:
     # 名稱刻意不叫 `pai-lenses-validate`（#33 verify R6）：這支跑的
     # `check_marketplace_sync` 檢查的是 **repo 內每一個 plugin** 的 manifest —— 包含主
