@@ -16,7 +16,7 @@
 # 它寫一份自己的規則，不是把這一支的守備範圍偷偷放大。
 #
 # 用法：test/lint-ci-log-filter.sh --strict [workflow.yml…]   **檢查真的 workflow 用這個**（CI 與 run.sh 都是）；
-#                                                             預設 ../../.github/workflows/*.yml *.yaml（全部 workflow）
+#                                                             預設 ../../.github/workflows/*.yml *.yaml（全部 workflow，含點開頭的檔名）
 #       test/lint-ci-log-filter.sh [workflow.yml…]            預設模式：fixture 與產生語料用，量的是 lint 與 bash 的詞法對帳，
 #                                                             **假設 shell 是 bash**、不要求 pipefail 與群組形式
 #       test/lint-ci-log-filter.sh --strict --dump-names [workflow.yml…]   規則照跑，另外在 stdout 對每一個正面文法收下的 step 印一行 JSON：斷詞器認定的每個命令
@@ -39,6 +39,7 @@
 # 沒寫 shell 那條 223 檔，聯集 268——多數來自第 5 條沒要求的後者）。預設模式服務的是詞法量測、不是 CI 的寫法規範，
 # 所以 shell 規則只放在 `--strict`；而 CI 與 run.sh 對真 workflow 一律用 `--strict`，第 5 條要的保護在那裡。
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 # shellcheck disable=SC2030,SC2031  # 每張 fixture 在自己的子殼層裡改計數、經 `<序號>.cnt` 檔回傳、由父殼層彙整——子殼層裡的修改本來就不回到父殼層，這正是設計（見下方「提速」註解）
@@ -248,7 +249,7 @@ else
     case "$a" in --require-run-steps|--strict|--dump-names) flags+=("$a") ;; *) args+=("$a") ;; esac
   done
   set -- "${args[@]+"${args[@]}"}"
-  if [ $# -gt 0 ]; then files=("$@"); else files=(../../.github/workflows/*.yml ../../.github/workflows/*.yaml); fi
+  if [ $# -gt 0 ]; then files=("$@"); else shopt -s dotglob; files=(../../.github/workflows/*.yml ../../.github/workflows/*.yaml); shopt -u dotglob; fi   # 點開頭的檔名 GitHub 也執行
   # `*.yaml` 沒有檔案時 glob 會留字面——過濾掉不存在的（R17 logic L-7／security S-1：GitHub 也執行 .yaml）
   # 明確給定的檔案**不得**靜默換掉：傳一個不存在的路徑先前會落回預設的 test.yml，於是
   # 「我驗過那個 fixture 了」其實驗的是別的檔（R19 自查；同 repo 已有數個同形前例）。
@@ -259,11 +260,11 @@ else
       exit 2
     fi
   else
-    existing=(); for f in "${files[@]}"; do [ -f "$f" ] && existing+=("$f"); done; files=("${existing[@]}")
+    existing=(); for f in "${files[@]}"; do [ -f "$f" ] && existing+=("$f"); done; files=("${existing[@]+"${existing[@]}"}")
   fi
   # R16 logic L-2：非 monorepo 佈局（plugin cache 副本）沒有 .github/ —— 先前裸 traceback 並讓 run.sh 整支中止。
-  if [ ! -f "${files[0]}" ]; then
-    echo "lint-ci-log-filter: 找不到 ${files[0]}（非 monorepo 佈局？）—— 這條 lint 本次無法跑" >&2
+  if [ ! -f "${files[0]:-}" ]; then
+    echo "lint-ci-log-filter: 找不到 ../../.github/workflows/*.yml（非 monorepo 佈局？）—— 這條 lint 本次無法跑" >&2
     exit 2
   fi
 fi

@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--selftest` 對 `test/fixtures/actions-pin-*.yml` 逐一比對：11 個正向要通過而且 lint 數到的 `uses` 數與宣告相符，
     44 個負向要**因宣告的那條規則**而紅（違規行的規則標記要恰好等於宣告，多一條少一條都算失敗），
     每條規則至少要有一個 fixture 因它而紅，預設模式「一個 `uses:` 都沒看到」的守衛三面都驗。
+  - 不給檔名時檢查的是 `.github/workflows/` 底下每一個 `.yml`／`.yaml`，**點開頭的檔名也算**（`.x.yml`、`.yml`）：GitHub 照樣執行它們，
+    shell 的 `*` 卻不展開，`lint-ci-log-filter.sh` 的預設清單有同一個洞，一併補上。兩支都在暫存的小 repo 裡用預設清單真的跑一次來驗。
   - CI：`shellcheck-bats` job 原本跑 `lint-ci-log-filter` 的那個 step 接著跑 `lint-actions-pin.sh`（selftest 在前，再檢查真的
     workflow），shellcheck 清單也加上它。
     `test.yml` 第一個 job 開頭那段註解不再寫死「三個 job」，改成指向這條 lint 與 `dependabot.yml`。
@@ -1212,7 +1214,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ensemble-minutes-review`：不是每一席都讀逐字稿（cross-document 對照佐證文件，魔鬼代言人只看會議記錄與其他席次的結論）；不給 `agentModel` 時用的是 `opus`，不是 session 的 model（#20）；合法的 JSON 字串 `args` harness 會自己解析；`stats.agents` 是派出的席次數，席次失敗時不會變少，有沒有席次沒跑完改看 `stats.reviewers` 與 `stats.daOk`（#124）。
   - `ensemble-eval`：每次是 K×7 個 agents（加 `--codex` 是 K×8），不是 K×5；2.26.0 的偵測率也不能與這一版比較（#113、#137）。
   - `CLAUDE.md` 的依賴補上 node，python3 那一項補上 `pai-artifact-fingerprint`。
-- 使用者匯出 `CDPATH` 時，`test/lint-*.sh`、`test/run.sh` 與 `references/regen-builtin-lenses.sh` 開頭的相對路徑 `cd` 會跑到別的目錄：`lint-bats.sh` 在那裡找不到任何 bats 檔，照樣回報通過（#37）。現在先拿掉 `CDPATH`。`regen-builtin-lenses.sh` 另外改成以環境變數把路徑交給 node，repo 路徑含單引號時不再語法錯誤（#29）。新測試檔 `test/repo-scripts.bats`。
+- 使用者匯出 `CDPATH` 時，`test/lint-*.sh`、`test/run.sh` 與 `references/regen-builtin-lenses.sh` 開頭的相對路徑 `cd` 會跑到別的目錄：`lint-bats.sh` 在那裡找不到任何 bats 檔，照樣回報通過（#37）。現在先拿掉 `CDPATH`；`lint-actions-pin.sh`、`lint-ci-log-filter.sh`、`shellcheck-all.sh` 也是，測試改成逐一檢查 `test/` 裡每一支會先 `cd` 的 script。`regen-builtin-lenses.sh` 另外改成以環境變數把路徑交給 node，repo 路徑含單引號時不再語法錯誤（#29）。新測試檔 `test/repo-scripts.bats`。
 - node 測試一支失敗後，其餘照跑（#33）：`test/run.sh` 與 CI 的迴圈原本在第一支失敗時就停，後面幾支的失敗要等修好前一支、再跑一次才看得到。CI 的這一步在 bats 失敗時也照跑。整體仍然以失敗結束。
 - engine 對 `unknown ensemble profile` 與 `no active lenses after composition` 的說明改成「改好參數、開新的 run」，不再叫呼叫端改走 legacy：這兩種都是參數寫錯。
 - `references/checkpoint-protocol.md` 的接回寫法改為 `Workflow({name, resumeFromRunId, args})`；engine 檔頭「plugins cannot register a NAMED workflow」與實際不符，已改寫，並補上別的 plugin 怎麼載入 engine。新增 `test/skill-dispatch.bats`。

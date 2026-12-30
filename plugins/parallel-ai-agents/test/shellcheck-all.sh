@@ -74,6 +74,7 @@
 # rc=127 紅過一次；selftest 的 case 0 對本檔做最小的靜態掃描擋住回歸（CI 是 ubuntu/bash 5，跑不出 3.2）。
 # 子行程一律用 `"$BASH"`（同一支直譯器），不是 PATH 上的 bash——否則在 3.2 下跑 selftest 其實有一半跑在 5。
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 PLUGIN_DIR="$(pwd -P)"
 SELF_NAME="test/shellcheck-all.sh"
