@@ -363,6 +363,7 @@ const PROFILES = {
       {
         key: 'completeness',
         needsSrt: true,
+        srtRule: '逐字稿裡有教學重點但講義沒寫到 → 標記為 HIGH。',
         focus:
           '講義是否完整覆蓋上課內容。檢查：(1) 逐字稿覆蓋率（逐字稿有教但講義漏寫的重點，最重要）；' +
           '(2) 結構完整性（有無「重點整理」「課後作業」section；h2/h3 層級正確、無孤立 h3；h2 之間有 --- 分隔）；' +
@@ -905,8 +906,8 @@ function srtInstruction(lens, A) {
   if (!lens.needsSrt) return ''
   if (!A.srtFile) return '（本次未提供逐字稿 → 只做結構完整性檢查，不做覆蓋率比對。）'
   return (
-    `逐字稿路徑：\`${A.srtFile}\`。用 file-read 工具分段讀取（每次約 200 行），逐段對照講義。` +
-    `逐字稿裡有教學重點但講義沒寫到 → 標記為 HIGH。`
+    `逐字稿路徑：\`${A.srtFile}\`。用 file-read 工具分段讀取（每次約 200 行），逐段對照被審的文件。` +
+    (lens.srtRule || '') // a lens's own severity rule: minutes are a summary, so what they leave out is not HIGH by itself
   )
 }
 
@@ -2342,7 +2343,7 @@ let assembled = []
 for (const [origin, group] of [['builtin', profile.lenses], ['include', included], ['custom', customs]]) {
   for (const l of group) {
     if (disabled.includes(l.key)) continue
-    const lens = { key: l.key, focus: l.focus, ...(l.needsSrt ? { needsSrt: true } : {}) }
+    const lens = { key: l.key, focus: l.focus, ...(l.needsSrt ? { needsSrt: true } : {}), ...(l.srtRule ? { srtRule: l.srtRule } : {}) }
     const slot = slotByKey.get(l.key)
     if (slot === undefined) {
       slotByKey.set(l.key, assembled.length)

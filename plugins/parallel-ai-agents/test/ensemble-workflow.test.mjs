@@ -1145,6 +1145,11 @@ test('#116 contextBlock 只給 reviewer 與 codex 席次，devil\'s-advocate 收
   const m = await promptsFor({ profile: 'minutes', file: '/tmp/m-116.md', srtFile: srt, codexEnabled: false })
   assert.ok(m.seen.get('review:fidelity').includes(srt), 'fidelity 沒有收到逐字稿路徑')
   assert.ok(m.seen.get('devils-advocate').includes('/tmp/m-116.md'), "devil's-advocate 沒有收到 file 路徑")
+  // 「講義沒寫到就標 HIGH」只屬於講義的 completeness：會議記錄本來就是摘要，自訂 lens 有自己的標準
+  for (const label of ['review:fidelity', 'review:completeness', 'review:attribution']) assert.ok(!/講義|標記為 HIGH/.test(m.seen.get(label)), `${label} 收到了講義的規則`)
+  const mixed = await promptsFor({ profile: 'custom', file: '/tmp/l-116.html', srtFile: srt, includeLenses: ['lecture.completeness'], customLenses: [{ key: 'terms', focus: 'x', needsSrt: true }], codexEnabled: false })
+  assert.match(mixed.seen.get('review:completeness'), /SRT-116[^\n]*逐字稿裡有教學重點但講義沒寫到 → 標記為 HIGH/)
+  assert.ok(mixed.seen.get('review:terms').includes(srt) && !mixed.seen.get('review:terms').includes('標記為 HIGH'))
   assert.ok(!m.seen.get('devils-advocate').includes(srt), "devil's-advocate 收到了逐字稿路徑：參數說明要跟著改")
   assert.match(header, /not srtFile, not contextBlock, not contextFile/, '參數說明沒有寫 devil\'s-advocate 拿不到 srtFile 與 contextFile')
 })
