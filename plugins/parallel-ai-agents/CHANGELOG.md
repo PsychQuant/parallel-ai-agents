@@ -355,7 +355,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **撞名而沒派出的 lens，五個 skill 都要列出來（#40）**。原本只有 `/ensemble-minutes-review` 寫了，其他四支照文件做的報表看不出那條 lens
   沒跑。規則搬進 `references/lens-layers.md` §4。同一份文件另外更正：`--lens`／`--lens-file` 原本寫成「優先序最高」，實際上撞名時先到的勝，
   它們排在最後；`overrodeFrom` 是被取代的那一條的來源，不是取代者；走 Backend B 時 provenance 行沒有資料來源，現在給固定寫法。
-- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 922 個。922 個都確認對得到程式碼，新加的
+- **突變測試的全輪還沒有重跑（#33、#42）**。這一版併了多張 issue 的修正，突變靶從 737 增為 951 個。951 個都確認對得到程式碼，新加的
   以相關測試逐一確認被抓到；`mutation-cache.json` 仍是併入之前量的，下一次全輪會重跑鍵對不上的那些。
 - **`ensemble-minutes-review` 的 `--replicas` 與 `--model` 會生效（#20）**。兩個旗標一直寫在參數提示裡，內文卻沒有解析，給了也照跑 1 份、`sonnet`。現在 `--replicas` 預設 1；`--model` 沒給時用 `PAI_AGENT_MODEL`，也沒設時仍是 `sonnet`，值不在 `sonnet|opus|haiku|fable` 就停下來。
 - **同一個檔、同一個標題的兩處問題，合併後不再只剩一處（#27）**。engine 以「檔案＋標題」（沒有檔案時以「lens＋標題」）合併 finding，只留嚴重度最高的一筆。審閱者在 `a.py` 第 10 行與第 90 行各報一筆「缺少輸入驗證」時，報告只有第 10 行，看不出還有另一處。現在留下的那筆在 `body` 結尾列出另一處的行號、lens、嚴重度與內容（`Also reported at line 90 (codex, HIGH):`）；兩筆都沒有行號而內容不同時也一樣，例如兩則標題相同、原因不同的 Codex 失敗回報。同一行，或沒有行號而內容相同，視為同一處，結果與之前逐字相同。finding 的筆數、欄位、順序與 verdict 不變。
