@@ -25,7 +25,28 @@ if [ ! -f "$CP_DEFAULTS" ] || [ "$(printf '%s\n%s\n' "$MIN_CODEX_PRO" "$CP_VER" 
   exit 1
 fi
 
-# 解析（defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層；與 codex-pro 契約 2.0.0 的差別見下方）：
+# codex-pro 契約 2.0.0 起自帶解析器（codex-pro#18、#19；profile-contract.md §3、§4 的 STABLE 介面）。有它就照它的答案：
+# project 層從工作目錄往上找到 repo 根；profile 有任何一行不合格式就停下，指出檔案與行號。契約不准對同一個檔做比這寬鬆的
+# 解析，所以它拒絕時就停，不退回下面那段。
+CP_RESOLVER="${CP_DIR}references/resolve_profile.py"
+if [ -f "$CP_RESOLVER" ]; then
+  RESOLVED=$(python3 -I "$CP_RESOLVER" --format json --relevant model,effort) || {
+    echo "✗ codex governance: codex-pro 的解析器拒絕這份設定，不送出（原因在上面；改好它指出的那一行，或改跑 codexEnabled=false）" >&2
+    exit 1
+  }
+  python3 -I - "$RESOLVED" <<'PY' || exit 1
+import json, re, sys
+values = json.loads(sys.argv[1])
+for key in ("model", "effort"):   # 只准的字元與下面的形狀驗證相同
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", str(values.get(key) or "")):
+        sys.exit("✗ codex governance: %s 解析不到或含非法字元，拒絕送出（在 ~/.codex-pro/profile.yaml 寫一行 %s: <值>，或改跑 codexEnabled=false）" % (key, key))
+print("CODEX_MODEL=%(model)s\nCODEX_EFFORT=%(effort)s" % values)
+PY
+  exit 0
+fi
+
+# 以下只給沒有那支解析器的 codex-pro（契約 1.x）。
+# 解析（defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層）：
 # 路徑用 argv 傳給 python，不內插進程式碼字串（#48 verify finding #11）
 # `-I`：工作目錄是被審的 repo，少了它，那裡的 json.py 會被當成標準庫載入執行。
 CODEX_MODEL=$(python3 -I - "$CP_DEFAULTS" <<'PY'
@@ -65,7 +86,7 @@ printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 
 > **連動點**：`test/codex-governance.bats` 與 `test/codex-profile.bats` 都從本檔抽出上面這段實際執行，沒有另抄一份。改了這一段，再看兩支 bats 的期望值。
 
-> **與 codex-pro 契約 2.0.0 的差別（還沒跟上）**：codex-pro 0.11.0 起，契約的 project 層改成從目前目錄往上到 repo root 之間最近的 `.codex-pro/profile.yaml`（codex-pro#19），`profile.yaml` 改成嚴格解析，重複或不認得的 key 都是錯誤（codex-pro#18）。上面這段仍只看目前目錄，重複的 key 取第一個，不檢查其他行。所以從子目錄跑，或 `profile.yaml` 有契約不收的寫法時，這裡解析出來的值可能與 codex-pro 自己的 skill 不同。照兩邊都收的寫法（只寫認得的 key、每個一行、不加引號與行尾註解）並從 repo root 跑，結果相同。契約另外提供 `references/resolve_profile.py` 可以直接執行，改用它之後這段差別就會消失。
+> **兩種 codex-pro**：0.11.0 起附有契約 2.0.0 的解析器 `references/resolve_profile.py`（codex-pro#18、#19），上面的命令直接用它，所以從子目錄跑也讀得到 repo root 的 `profile.yaml`，key 重複、不認得或值加了引號時會停下並指出行號，與 codex-pro 自己的 skill 解析出同一個值。看的是那個檔在不在，不是版本號。後半段只留給沒有它的 codex-pro（契約 1.x），那裡的 project 層只看目前目錄，重複的 key 取第一個。
 
 成功時 stdout 恰好兩行：`CODEX_MODEL=<值>`、`CODEX_EFFORT=<值>`。每次 Bash 呼叫都是新的 shell，變數不會留到下一次，所以把印出的**字面值**寫進 Workflow args `codexModel` / `codexEffort`（#22 契約），或寫進直呼 `bin/codex-call` 的 `--model` / `--effort`。
 
@@ -85,7 +106,7 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 
 ## 解析失敗時
 
-上面那段非零結束（codex-pro 缺席或太舊、哪一層都沒有給 model 或 effort、值含非法字元）→ **整個審閱停在這裡**：
+上面那段非零結束（codex-pro 缺席或太舊、哪一層都沒有給 model 或 effort、值含非法字元、codex-pro 的解析器不接受 `profile.yaml` 的某一行）→ **整個審閱停在這裡**：
 
 - 把它的 stderr 原樣告訴使用者，不派發任何 agent（Backend B 的 Claude teammates 也不派）。
 - 不自己挑一個模型，也不自己改成 `codexEnabled: false`。使用者要的是含 Codex 的審閱；少了這一席要由使用者決定，不能默默少跑。
@@ -96,4 +117,4 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 engine 與 `bin/codex-call` 都沒有內建的 model / effort。以前兩邊各帶一份 codex-pro 預設值的快照給不傳參的呼叫端用，換代之後會過時，然後默默跑在沒人選的模型上。現在少傳任一個（含空字串）都會停下：
 
 - engine：Codex 那一席開著（`codexEnabled: true`，或沒寫而 profile 是預設就開的 `code`、`academic`）而缺 `codexModel` 或 `codexEffort` → 派發前 throw。
-- `bin/codex-call`：新的呼叫（同步或 `--detach`）缺 `--model` 或 `--effort` → exit 1，不建立 run、不送出任何請求。
+- `bin/codex-call`：新的呼叫（同步或 `--detach`）缺 `--model` 或 `--effort` → 拒收（同步 exit 4，`--detach` exit 1），不建立 run、不送出任何請求。
