@@ -173,7 +173,7 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
   # --include 拉進來的與 --lens 給的都沒有 CSV 列可以標 override，要給做得到的做法
   [[ "$sec" == *"\`origin\` 是 \`include\`"*"拿掉先到的"* ]]
-  [[ "$sec" == *"以 \`--lens\` 給的"*"\`--lens-file\`"* ]]
+  [[ "$sec" == *"以 \`--lens\` 給的"*"改放進 --lens-file 的 CSV"* ]]
 }
 
 @test "舊路徑（legacy）也把 context 檔交給每個席次：engine-dispatch.md 寫出怎麼給、Codex 收不到（#117）" {
