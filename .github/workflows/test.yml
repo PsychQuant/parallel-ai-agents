@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# 同一個 PR 推新版本時，取消舊版本還在排隊或執行的測試，把 macOS 名額讓出來。
+# 推到 main 與手動執行以 run_id 分組，每次都不同，不會互相取消。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   shellcheck-bats:
     runs-on: ubuntu-latest
@@ -360,6 +366,19 @@ jobs:
           bats --formatter tap test/pai-codex-bundle.bats | tee "$TAP" || rc=$?
           # 錨點之外的案例可以 skip；同一份 TAP 守衛，第四個呼叫點。
           bash test/assert-tap-complete.sh "$TAP" "pai-codex-bundle.bats (macOS)" 'R1 數 KB 的合法多位元組檔' 'R1 不依賴 iconv' 'R2 git 追蹤 src/x' 'R5 讀不到的子目錄' 'round2 #1 手工造的 git index' 'round2 #4a git 子程序有逾時' 'round3 #1 git 失敗（index 損壞）' 'round3 #7 tracked 模式' 'round3 #8 find 模式逐層走訪'
+          exit "$rc"
+
+      # The engine writes the shell commands the agents run (context masking with `sed -E`, scratch cleanup with
+      # `find`), and most users run them on macOS: check them against the BSD tools here, not only on ubuntu.
+      # Same for the repository mode wrapper, which is Python around `codex`.
+      - name: node (engine and the commands it writes) and bats (pai-codex-repo) against the BSD userland
+        if: ${{ !cancelled() && steps.install-bats.outcome == 'success' }}
+        shell: bash
+        run: |
+          # LOG-FILTER: none — runs PR-authored tests; their stdout is the PR's by construction
+          rc=0
+          node test/ensemble-workflow.test.mjs || rc=1
+          bats --formatter tap test/pai-codex-repo.bats || rc=1
           exit "$rc"
 
   manifests-and-lens-pack:

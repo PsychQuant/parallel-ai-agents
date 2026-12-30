@@ -414,7 +414,11 @@ skill_block() {
   delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
   mkdir "$tmp"; dirty
   export CLAUDE_PLUGIN_ROOT="${BATS_TEST_DIRNAME}/.." TMPDIR="$tmp"
-  run bash -c "cd '$REPO' && MODE=--diff; $create"
+  # Phase 1 的 MODE、ARG 是要填的字面值：照說明填 --diff、ARG 留空。佔位字串還在就是沒填到
+  create="${create//<--diff｜--base｜--since｜--commits｜--pr 擇一>/--diff}"
+  create="${create//<ref 或 N；--diff 時留空>/}"
+  [[ "$create" == *"MODE='--diff'"* && "$create" == *"ARG=''"* ]]
+  run bash -c "cd '$REPO' && $create"
   [ "$status" -eq 0 ]
   path="$(sed -n 's/^DIFF_FILE=//p' <<<"$output")"
   [ -f "$path" ]

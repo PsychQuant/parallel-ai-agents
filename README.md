@@ -33,6 +33,24 @@ Claude Code marketplace，散發 **平行多 AI agent 審閱** plugin。
 > 固定的一組 prompt —— **裝了 `pai-lenses` 也不會生效，且沒有警告**，只有 provenance 行會寫「層 ②③ 未載入」。
 > `/ensemble-compose` 例外：它在那條路上照樣派組裝後的 lens。
 
+### 用到 Codex 時的前置需求
+
+`/ensemble-code-review` 與 `/ensemble-academic-review` 預設多派一個 Codex 席次做跨模型盲驗，`/ensemble-compose` 與 `/ensemble-eval` 加 `--codex` 才派。派 Codex 需要：
+
+- **codex-pro plugin**（0.7.0 以上）。Codex 用哪個模型、哪個 effort 由它的設定決定，本 plugin 沒有內建預設，找不到就停下來，不會自己少跑：
+
+  ```bash
+  /plugin marketplace add PsychQuant/codex-pro
+  /plugin install codex-pro@codex-pro
+  ```
+
+- **Codex 登入**：裝 [Codex CLI](https://github.com/openai/codex) 並跑過一次 `codex login`，留下 `~/.codex/auth.json`。
+- **macOS 與 Xcode Command Line Tools**：`bin/codex-call` 是 Swift script。
+
+不想裝就在前兩個 skill 加 `--no-codex`，只用 Claude 審，報告會寫明沒有跨模型盲驗。其餘 skill 不加 `--codex` 就不需要這些。
+
+### Skill 一覽
+
 安裝後可用的七個 skill：
 
 | Skill | 用途 |
@@ -62,7 +80,7 @@ reviewer 的 lens 由三層疊出來，順序即優先序：
 
 ## 為什麼
 
-單一 AI 審閱有盲點且會自我說服。讓**兩個模型家族**（Claude + Codex）互相看不到對方結果地獨立審一遍，再交叉比對，共識的部分可信度高、分歧的部分正是該人工複查的地方。Codex 走 `bin/codex-call`（Swift script，直接 HTTP）而非 `codex exec` subprocess，解決 hang 問題並避開 Python 版本飄移。
+單一 AI 審閱有盲點且會自我說服。讓**兩個模型家族**（Claude + Codex）互相看不到對方結果地獨立審一遍，再交叉比對，共識的部分可信度高、分歧的部分正是該人工複查的地方。Codex 預設走 `bin/codex-call`（Swift script，直接 HTTP）而非 `codex exec` subprocess，解決 hang 問題並避開 Python 版本飄移。要 Codex 自己讀整個 repo 時，`ensemble-code-review` 與 `ensemble-compose` 帶 `--codex-repo`，這時才在唯讀 sandbox 裡跑一次有時限的 `codex exec`。
 
 ## Repo 結構
 

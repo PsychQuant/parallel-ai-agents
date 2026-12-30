@@ -6,7 +6,7 @@ usage: loopback-server.py DIR REPLY...
 Writes its port to DIR/port and one JSON line per received request to DIR/requests:
 {"method", "path", "headers" (names in lower case), "body", "raw_len"}.
 The n-th request gets the n-th REPLY; the last one repeats. A REPLY is `drop` (read the whole request, then
-close without answering) or a file holding the raw HTTP response, in which {PORT} is replaced by this server's
+close without answering), `hang` (read it, then never answer) or a file holding the raw HTTP response, in which {PORT} is replaced by this server's
 port and {AUTH} by the value of the received Authorization header without `Bearer `, so a reply can quote the
 credential back.
 """
@@ -58,6 +58,10 @@ def main():
                 reply = replies[min(served, len(replies) - 1)]
                 served += 1
                 if reply == "drop":
+                    continue
+                if reply == "hang":
+                    conn.settimeout(60)
+                    conn.recv(1)
                     continue
                 with open(reply, "rb") as f:
                     raw = f.read()

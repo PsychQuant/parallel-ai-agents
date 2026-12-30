@@ -166,7 +166,7 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
   run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-gc-age 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
-  grep -F "gc: run $old finished but was never reported" <<<"$stderr" \
+  grep -F "gc: run ${old:0:8}… finished but was never reported" <<<"$stderr" \
     | grep -qF 'spent wall_clock=9s model=model-x effort=low usage input=11 cached_input=5 output=13 reasoning=7'
 }
 
@@ -177,7 +177,8 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
   run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-gc-age 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
-  grep -F "gc: run $old never finished" <<<"$stderr" | grep -qF 'spent wall_clock=unknown model=model-x effort=low usage unknown'
+  [[ "$stderr" != *"$old"* ]]     # 整個 id 只有新的那一個：讀這段輸出的人要拿它去 --poll
+  grep -F "gc: run ${old:0:8}… never finished" <<<"$stderr" | grep -qF 'spent wall_clock=unknown model=model-x effort=low usage unknown'
 }
 
 @test "--poll and --abort still name the result when nobody reads stderr" {
@@ -208,7 +209,7 @@ within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec
   within 30 "$BIN" --detach --model m --effort e --_selftest-sleep 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
-  grep -F "gc: run $old finished but was never reported" <<<"$stderr" | grep -qF 'model=unknown effort=unknown usage unknown'
+  grep -F "gc: run ${old:0:8}… finished but was never reported" <<<"$stderr" | grep -qF 'model=unknown effort=unknown usage unknown'
 }
 
 @test "a FIFO as meta.json or status does not hang --poll or --abort" {
@@ -221,6 +222,16 @@ within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec
   [ "$status" -eq 2 ]; [ "$output" = "FAILED status missing" ]
   within 30 "$BIN" --abort "$b"
   [ "$status" -eq 0 ]; [ "$output" = "ABORTED" ]
+  # meta 讀不到等同損毀：worker 還活著時，--poll 終止它，不是停住也不是一直回 RUNNING；契約 §6 要寫得一樣
+  detach --_selftest-sleep 60; a="$id"
+  rm "$BASE/$a/meta.json"; mkfifo "$BASE/$a/meta.json"
+  within 30 "$BIN" --poll "$a"
+  [ "$status" -eq 3 ]; [ "$output" = "TIMEOUT" ]
+  local contract="${BATS_TEST_DIRNAME}/../references/codex-call-contract.md"
+  grep -qF '`meta.json` 讀不到等同損毀，worker 還活著時下一次 `--poll` 終止它、印 `TIMEOUT`' "$contract"
+  grep -qF '`status` 讀不到等同缺失，worker 結束後的 `--poll` 印 `FAILED status missing`' "$contract"
+  run grep -cE 'mkfifo <run>/(meta\.json|status)' "$contract"
+  [ "$output" = 0 ]
 }
 
 @test "--abort of a run whose claim file cannot be trusted does not promise that the GC will remove it" {
@@ -231,6 +242,33 @@ within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec
   [[ "$stderr" == *"the worker was terminated"*"Remove it with \`--force-reap $id\` or by hand"* ]]
   run --separate-stderr "$BIN" --force-reap "$id"
   [ "$status" -eq 0 ]; [ "$output" = "REAPED" ]
+}
+
+@test "--help says what --abort exits with once the run is gone, and that --detach waits for the worker" {
+  run "$BIN" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"once the worker is running (about 1 s, 20 s at most)"* ]]
+  [[ "$output" == *"exit 1 (unknown run id) once the run is gone"* ]]
+  detach --_selftest-sleep 0
+  within 30 "$BIN" --poll "$id" --wait 20
+  [ "$status" -eq 0 ]
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]; [[ "$stderr" == *"unknown run id"* ]]
+}
+
+@test "--abort says what the 24 h GC does with a run whose claim file is gone, and with one whose claim cannot be trusted" {
+  detach --_selftest-sleep 60
+  rm "$BASE/$id/claim"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *"the 24 h GC also reclaims it"* ]]
+  [[ "$stderr" != *"the 24 h GC leaves"* ]]
+  detach --_selftest-sleep 60
+  rm "$BASE/$id/claim"; mkdir "$BASE/$id/claim"
+  run --separate-stderr "$BIN" --abort "$id"
+  [ "$status" -eq 1 ]; [ -z "$output" ]
+  [[ "$stderr" == *"the 24 h GC leaves a run whose claim file it cannot trust"* ]]
+  [[ "$stderr" != *"also reclaims it"* ]]
 }
 
 # ── 串流失敗時已知的用量 ───────────────────────────────────────────────────────
@@ -275,7 +313,7 @@ stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "
 
 @test "usage: a count that cannot be a token count makes the line unknown" {
   local bad
-  for bad in -1 1000000000000 1e30; do
+  for bad in -1 -0.5 1000000000000 1e30 18446744073709551621; do
     sse "$T/a.sse" "$DELTA" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":$bad,\"output_tokens\":2}}}"
     run --separate-stderr stream "$T/a.sse" -- hi
     [ "$status" -eq 0 ]

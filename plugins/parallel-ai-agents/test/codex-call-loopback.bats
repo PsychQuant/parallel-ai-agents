@@ -41,9 +41,9 @@ http() {  # $1=檔名 $2=狀態 $3=額外的 header $4=本體（結尾的 . 會�
   printf 'HTTP/1.1 %s X\r\n%s\r\nConnection: close\r\n\r\n%s' "$2" "$3" "${4%.}" >"$T/$1.http"
 }
 
-serve() {  # 其餘引數 = 依序的回應：drop，或 http() 造的檔名
+serve() {  # 其餘引數 = 依序的回應：drop、hang，或 http() 造的檔名
   local r args=()
-  for r in "$@"; do [ "$r" = drop ] && args+=(drop) || args+=("$T/$r.http"); done
+  for r in "$@"; do case "$r" in drop|hang) args+=("$r") ;; *) args+=("$T/$r.http") ;; esac; done
   python3 "$BATS_TEST_DIRNAME/loopback-server.py" "$T/srv" "${args[@]}" >/dev/null 2>&1 3>&- &
   SRV=$!
   for _ in $(seq 1 100); do [ -s "$T/srv/port" ] && break; sleep 0.05; done
@@ -56,7 +56,7 @@ requests() { [ -f "$T/srv/requests" ] && wc -l <"$T/srv/requests" | tr -d ' ' ||
 
 req() {  # $1=python 運算式，r 是收到的請求（清單），b 是第一個請求的 body
   python3 -c 'import json,sys
-r = [json.loads(l) for l in open(sys.argv[1])]; b = json.loads(r[0]["body"])
+r = [json.loads(l) for l in open(sys.argv[1])]; b = json.loads(r[0]["body"]) if r[0]["body"][:1] == "{" else None
 print(eval(sys.argv[2]))' "$T/srv/requests" "$1"
 }
 
@@ -95,6 +95,8 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   [ "$(req 'b["reasoning"]')" = "{'effort': 'e', 'summary': 'auto'}" ] || [ "$(req 'b["reasoning"]')" = "{'summary': 'auto', 'effort': 'e'}" ]
   [ "$(req 'json.loads(r[1]["body"])["reasoning"]')" = "{'effort': 'e'}" ]
   [ "$(req 'b["reasoning"].pop("summary") and b == json.loads(r[1]["body"])')" = "True" ]
+  [ "$(req 'r[0]["headers"]["chatgpt-account-id"]')" = "selftest-account" ]
+  [ "$(req 'b["instructions"]')" = "You are a careful, rigorous reviewer. Respond in the user's language." ]   # 沒給 --instructions 時
 }
 
 @test "live worker: a run started with --auth api-key is sent to the API with the key, one without it to ChatGPT" {
@@ -227,6 +229,28 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   [ "$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["path"])' "$T/srv/requests")" = "/oauth/token" ]
 }
 
+@test "live call and worker: --max-time is the limit the request runs under" {
+  # 送出後沒有回應的伺服器；其他測 --max-time 的都走 --_selftest-sleep，碰不到真正的請求
+  serve hang
+  run --separate-stderr perl -e 'alarm 40; exec @ARGV' -- "$BIN" --output "$T/out.md" --model m --effort e \
+    --max-time 2 --_selftest-loopback "$URL" "hi"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"NSURLErrorDomain -1001"* ]]
+  local a=LoopbackWorkerMaxTime00000000001
+  unsent_run "$a" --max-time 2
+  run perl -e 'alarm 40; exec @ARGV' -- "$BIN" --_worker "$a" --_selftest-loopback "$URL"
+  run --separate-stderr "$BIN" --poll "$a"
+  [ "$status" -eq 3 ]
+  [ "$output" = "TIMEOUT" ]
+}
+
+@test "live call: a --max-time too large to add to does not crash the call" {
+  serve ok
+  run --separate-stderr call --max-time 9223372036854775807 "hi"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "hello" ]
+}
+
 # ── 後端回印憑證（#101、#112）─────────────────────────────────────────────────
 
 @test "credentials: a token or key the backend quotes back is removed from the message, in a 401 body and in a 200 stream" {
@@ -247,7 +271,7 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"[api key removed]"* ]]
     [[ "$stderr" != *"$FAKE_KEY"* ]]
-    if [ "$i" -eq 1 ]; then [[ "$stderr" == *"error.code=api-key-removed "* ]]; fi
+    if [ "$i" -eq 1 ]; then [[ "$stderr" == *"error.code=api-key-removed "*"check the key in CODEX_API_KEY and "* ]]; fi
   done
 }
 
@@ -272,6 +296,93 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   run --separate-stderr call --_selftest-refresh "hi"
   [ "$status" -eq 4 ]
   [ "$stderr" = "$(printf 'error: token refresh failed: HTTP 400: {"error_description":"[credential removed] was used\n| [codex-call] usage input=1  x"}')" ]
+}
+
+@test "token refresh: any 2xx answer is accepted — refusing a 201 would lose the new tokens and print them" {
+  http odd 201 'Content-Type: application/json' '{"access_token":"NEWACCESSTOKEN","refresh_token":"NEWREFRESHTOKEN"}.'
+  serve odd ok
+  run --separate-stderr call --_selftest-refresh "hi"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "hello" ]
+  [[ "$stderr" != *NEW*TOKEN* ]]
+  [ "$(req 'r[0]["path"], r[1]["path"]')" = "('/oauth/token', '/backend-api/codex/responses')" ]
+}
+
+# ── ChatGPT 登入的整套流程（契約 §1，#35）：對假的 auth.json 跑真正的登入 ─────────────
+
+auth_file() {  # $1=檔 $2=access token 還剩幾秒 $3=refresh token
+  python3 - "$@" <<'PY'
+import base64, json, sys, time
+b64 = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+jwt = lambda left: ".".join([b64({"alg": "none"}), b64({"exp": int(time.time()) + left}), "sig"])
+path, left, refresh = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+json.dump({"auth_mode": "chatgpt", "tokens": {"access_token": jwt(left), "refresh_token": refresh,
+           "id_token": "id-1", "account_id": "acct-1"}}, open(path, "w"))
+json.dump({"access_token": jwt(86400), "refresh_token": "fake-key-for-tests-second", "id_token": "id-2"}, open(path + ".new", "w"))
+PY
+}
+
+@test "sign-in: a token with 5 minutes or less left is refreshed first, and the new tokens are saved to auth.json" {
+  local first='fake-key-for-tests+a/b=c&d e'
+  auth_file "$T/auth.json" 200 "$first"
+  http tokens 200 'Content-Type: application/json' "$(cat "$T/auth.json.new")."
+  serve tokens ok
+  run --separate-stderr call --_selftest-auth-file "$T/auth.json" "hi"
+  [ "$status" -eq 0 ]
+  [ "$(req '[x["path"] for x in r]')" = "['/oauth/token', '/backend-api/codex/responses']" ]
+  # refresh token 的 + / = & 與空格原樣送到
+  [ "$(req '__import__("urllib.parse").parse.parse_qs(r[0]["body"], strict_parsing=True) == {"grant_type": ["refresh_token"], "client_id": ["app_EMoamEEZ73f0CkXaXp7hrann"], "refresh_token": ["'"$first"'"]}')" = "True" ]
+  [ "$(req 'r[1]["headers"]["authorization"] == "Bearer " + json.load(open("'"$T"'/auth.json.new"))["access_token"], r[1]["headers"]["chatgpt-account-id"]')" = "(True, 'acct-1')" ]
+  run python3 - "$T/auth.json" <<'PY'
+import json, os, sys
+a, new = json.load(open(sys.argv[1])), json.load(open(sys.argv[1] + ".new"))
+assert a.pop("last_refresh")
+assert a == {"auth_mode": "chatgpt", "tokens": {**new, "account_id": "acct-1"}}, a
+assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o600
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "sign-in: a token with more than 5 minutes left is used as it is; a file that is not a test sign-in is refused" {
+  auth_file "$T/auth.json" 600 fake-key-for-tests-first
+  cp "$T/auth.json" "$T/before.json"
+  serve ok
+  run --separate-stderr call --_selftest-auth-file "$T/auth.json" "hi"
+  [ "$status" -eq 0 ]
+  [ "$(req '[x["path"] for x in r]')" = "['/backend-api/codex/responses']" ]
+  cmp "$T/auth.json" "$T/before.json"
+  auth_file "$T/auth.json" 600 rt_other
+  run --separate-stderr call --_selftest-auth-file "$T/auth.json" "hi"
+  [ "$status" -eq 4 ]
+  [[ "$stderr" == "error: --_selftest-auth-file: not a test sign-in"* ]]
+  [[ "$stderr" != *rt_other* ]]
+  [ "$(requests)" -eq 1 ]
+  run --separate-stderr "$BIN" --output "$T/o" --model m --effort e --_selftest-auth-file "$T/auth.json" --_selftest-payload "hi"
+  [ "$status" -eq 4 ]
+  [[ "$stderr" == "error: --_selftest-auth-file requires --_selftest-loopback"* ]]
+}
+
+@test "background run: the backend text in a status line stops at 300 bytes and 3 lines" {
+  http long 400 'Content-Type: text/plain' "$(for i in 1 2 3 4 5; do printf 'line %s %s\n' "$i" "$(printf 'x%.0s' $(seq 1 120))"; done; printf .)"
+  serve long
+  local a=LoopbackWorkerLongError000000001
+  unsent_run "$a"
+  worker "$a"
+  [ "$(wc -c <"$BASE/$a/status")" -le 340 ]     # 300 bytes、截斷標記與前面的 `400 `
+  [ "$(grep -c xxx "$BASE/$a/status")" -le 3 ]
+  grep -q 'line 1 xxx' "$BASE/$a/status"
+}
+
+@test "credentials: a key that crosses the end of the --json-schema excerpt is removed before the excerpt is cut" {
+  echo '{"type":"object"}' >"$T/s.json"
+  http cut 200 'Content-Type: text/event-stream' "$(events "{\"type\":\"response.output_text.delta\",\"delta\":\"$(printf 'x%.0s' $(seq 1 180)){AUTH} tail\"}" "$DONE")"
+  serve cut
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --max-time 20 \
+    --_selftest-loopback "$URL" --auth api-key --json-schema "$T/s.json" "hi"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"(it begins: xxx"* ]]
+  [[ "$stderr" == *"x[api key removed]"* ]]
+  [[ "$stderr" != *"xfake-key"* ]]
 }
 
 # ── 鉤子本身 ─────────────────────────────────────────────────────────────────

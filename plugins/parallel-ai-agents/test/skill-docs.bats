@@ -86,6 +86,24 @@ copy_docs() {
   [ "$bad" -eq 0 ]
 }
 
+@test "CHANGELOG：同一條底下沒有兩個開頭 40 字相同的子項（合併時新舊兩版都留下來就會這樣）" {
+  run python3 -I -c 'import re, sys
+stack, seen, bad = [], {}, 0
+for n, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    if line.startswith("#"): stack = [(-1, n)]
+    m = re.match(r"( *)- (.{40})", line)
+    if not m: continue
+    depth = len(m[1])
+    while stack and stack[-1][0] >= depth: stack.pop()
+    key = (stack[-1][1] if stack else 0, m[2])
+    if key in seen: print("第", seen[key], "行與第", n, "行：", m[2]); bad = 1
+    seen[key] = n
+    stack.append((depth, n))
+sys.exit(bad or len(seen) < 100)' "$PLUGIN/CHANGELOG.md"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
 @test "ensemble-compose 的內建 lens 表與 references/builtin-lenses.csv 逐條相同（#85）" {
   python3 -I -c 'import csv, sys
 for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
@@ -93,4 +111,93 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   sed -n 's/^| `\([a-z]*\.[a-z0-9-]*\)` |.*/\1/p' "$SKILLS/ensemble-compose/SKILL.md" | grep -v '^profile\.lens$' | sort > "$BATS_TEST_TMPDIR/table"
   [ "$(wc -l < "$BATS_TEST_TMPDIR/catalog")" -gt 10 ]
   diff "$BATS_TEST_TMPDIR/catalog" "$BATS_TEST_TMPDIR/table"
+}
+
+@test "ensemble-academic-review：全文由 file 給，不放進 contextBlock；.docx 與 .pdf 先轉成文字檔，minutes 也一樣（#117）" {
+  # 超過 8,000 字元的 contextBlock 整塊不送 Codex，連 focus 都收不到；全文放進去幾乎一定超過
+  local f="$SKILLS/ensemble-academic-review/SKILL.md" args phase1
+  args="$(grep -m1 '"contextBlock":' "$f")"
+  [ -n "$args" ]
+  [[ "$args" != *"<全文"* && "$args" == *"不放全文"* ]]
+  grep -q '"contextFile":' "$f"
+  phase1="$(awk '/^### Phase 1/ {f=1; next} f && /^### / {exit} f' "$f")"
+  [[ "$phase1" == *"不放全文"* ]]
+  # 這兩種格式沒有席次讀得到的文字，全文拿掉之後要另有來源
+  [[ "$phase1" == *".docx"*".pdf"*"文字檔"*"\`file\`"* ]]
+  [[ "$phase1" == *"要改稿時改原檔"* ]]
+  # ensemble-minutes-review 也收 .docx：開 Codex 時給原檔，codex-call 讀不了
+  grep -qE '^- `MINUTES_FILE`.*`\.docx` 先取出文字.*args 的 `file` 都用這個檔.*要改的仍是原檔' "$SKILLS/ensemble-minutes-review/SKILL.md"
+}
+
+@test "ensemble-compose：表裡需要逐字稿的內建 lens 有地方給逐字稿，沒給就先問，不空跑（#20）" {
+  local f="$SKILLS/ensemble-compose/SKILL.md" n
+  n="$(grep -cE '^\| `[a-z]+\.[a-z-]+` \|.*`srtFile`' "$f")"
+  [ "$n" -ge 1 ]
+  grep -m1 '^argument-hint:' "$f" | grep -qF '[--srt '
+  grep -qE '^--srt .*' "$f"
+  grep -q '"srtFile":' "$f"
+  grep -q '沒給 `--srt`' "$f"
+}
+
+@test "ensemble-compose：給了 --srt 就要有 lens 用到它；legacy 流程也把逐字稿交給需要的 lens（#20）" {
+  local f="$SKILLS/ensemble-compose/SKILL.md" p0 legacy
+  p0="$(awk '/^### Phase 0/ {f=1; next} f && /^### Phase 1/ {exit} f' "$f")"
+  [[ "$p0" == *"給了 \`--srt\` 卻沒有 lens 會用到"*"先問使用者"*"needsSrt: true"* ]]
+  # 少了這一段，legacy 流程的 lens 只有「對照逐字稿」的 focus，沒有路徑，報告看起來卻像對過
+  legacy="$(awk '/^## Legacy fallback/ {f=1; next} f && /^## / {exit} f' "$f")"
+  [[ "$legacy" == *"\`--srt\`"*"needsSrt"*"逐字稿路徑："*"分段讀取"*"沒給"* ]]
+}
+
+@test "ensemble-minutes-review：加 Codex 那一席時，寫出它不能替哪些 lens 背書（要逐字稿的全部），以及 .docx 先轉成文字檔（#73）" {
+  local f="$SKILLS/ensemble-minutes-review/SKILL.md" p k n=0
+  p="$(grep -F '**要加 Codex 那一席**' "$f")"
+  p="${p#*Codex 拿不到逐字稿}"
+  for k in $(sed -n 's/^| `\([a-z-]*\)` | ✓ |.*/\1/p' "$f"); do
+    n=$((n + 1))
+    [[ "${p%%背書*}" == *"\`$k\`"* ]] || { echo "沒寫到 $k"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+  grep -F '**要加 Codex 那一席**' "$f" | grep -qE '`\.docx` 要照 Phase 0 給轉出的文字檔'
+  grep -E '^- `MINUTES_FILE`' "$f" | grep -qE '原檔.*指紋命令的 `DOCS`'
+}
+
+@test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {
+  local f="$BATS_TEST_DIRNAME/../references/lens-layers.md" a n=0 sec
+  for a in $(grep -oE "action: '[a-z]+'" "$BATS_TEST_DIRNAME/../workflows/ensemble-workflow.js" | sort -u | cut -d"'" -f2); do
+    n=$((n + 1))
+    grep -qF "\`$a\`" "$f" || { echo "沒寫到：$a"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+  sec="$(awk '/^### 4\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
+  [[ "$sec" == *"沒派出的 lens 要列出來"*'`action === "ignored"`'* ]]
+  [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
+  # --include 拉進來的與 --lens 給的都沒有 CSV 列可以標 override，要給做得到的做法
+  [[ "$sec" == *"\`origin\` 是 \`include\`"*"拿掉先到的"* ]]
+  [[ "$sec" == *"以 \`--lens\` 給的"*"改放進 --lens-file 的 CSV"* ]]
+}
+
+@test "舊路徑（legacy）也把 context 檔交給每個席次：engine-dispatch.md 寫出怎麼給、Codex 收不到（#117）" {
+  # contextFile 是 engine 的參數，Backend B 的模板只有 {context}：沒寫的話，移到檔案裡的背景誰都沒看到
+  local sec
+  sec="$(awk '/^## workflow backend 不可用時/ {f=1; next} f && /^## / {exit} f' "$PLUGIN/references/engine-dispatch.md")"
+  [[ "$sec" == *"context 檔"*"\`{context}\`"*"絕對路徑"*"Read"*"Codex 收不到"* ]]
+}
+
+@test "code-review 的報告範本：--no-codex 時不寫「獨立盲驗」（#49）" {
+  local f="$SKILLS/ensemble-code-review/SKILL.md" who
+  who="$(awk '/^### 審閱者/ {f=1; next} f && /^### / {exit} f' "$f")"
+  [[ "$(grep -F '**Codex**' <<<"$who")" == *"\`--no-codex\`"*"沒有派（--no-codex）"* ]]
+  [[ "$(grep -F '**Codex 看到的範圍**' <<<"$who")" == *"\`--no-codex\`"*"省略這一行"* ]]
+}
+
+@test "叫人把長的 context 寫成檔案的 skill，都寫明放在被審的目錄之外、報告完成後才刪（#117）" {
+  local f p n=0
+  for f in "$SKILLS"/*/SKILL.md; do
+    grep -q 'contextFile' "$f" || continue
+    n=$((n + 1))
+    p="$(grep -F '**context 檔放在哪裡、何時刪**' "$f")" || { echo "沒寫：$f"; return 1; }
+    [[ "$p" == *'`mktemp -d`'*'不要放在被審的目錄'*'接回'*'才刪'* ]] || { echo "$f：$p"; return 1; }
+    grep -q '"contextFile":' "$f" || { echo "args 範本沒有 contextFile：$f"; return 1; }
+  done
+  [ "$n" -ge 2 ]
 }
