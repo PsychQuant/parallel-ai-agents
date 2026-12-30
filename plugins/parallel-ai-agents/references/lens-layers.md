@@ -146,6 +146,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 
 **同一條 built-in 被 pack 與 user 都 override** 時會有兩筆 `overridden`（第一筆 `overrodeFrom: "builtin"`、
 第二筆 `overrodeFrom: "custom"`）；實際在跑的是**該 key 最後一筆** `overridden` 的那一層，警告要點名它。
+那一筆帶 `sameAsBuiltin: true` 時，在跑的內容（`focus` 與 `needsSrt`）和這個 profile 的同名 built-in 相同，檢查沒有少，
+不印「built-in 被取代」的警告（#41）。
 
 **沒派出的 lens 要列出來。** `origin === "custom"` 且 `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
 在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出`。來源依上面的配對
@@ -176,9 +178,10 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | 層 ③ 的一條 lens，和內建清單或已安裝的 pack 裡的一條比 | 提示 |
 |---|---|
 | 同 key、內容相同（標不標 `override` 都一樣） | 已收錄，本機可刪 |
-| 同 key、內容不同、沒標 `override` | 沒生效，要取代請標 override |
-| 同 key、內容不同、標了 `override` | 不提示（它正在取代那一條） |
 | key 不同、內容相同（標不標 `override` 都一樣） | 已收錄，本機可刪；寫出公共層那條的名字。兩條都會派，同一份清單審兩次 |
+| 同 key 的那條內容不同，但和**另一個 key** 的公共 lens 內容相同（收錄時改了名字） | 已收錄，本機可刪；寫出那條的名字。沒標 `override`：本機這條沒有跑，刪掉後不變。標了：同一份清單審兩次，被它取代的那條不見了，刪掉後恢復 |
+| 同 key、內容不同，別的 key 也沒有相同的，沒標 `override` | 沒生效，要取代請標 override |
+| 同上，標了 `override` | 不提示（它正在取代那一條） |
 
 - **只提示。** collector 不刪、不改任何檔案，`lenses` 也照舊原樣輸出。
 - **「內容相同」比 `key`、`override` 以外的每一個欄位**，也就是 `focus` 與 `needsSrt`。`needsSrt` 不同就是不同：
@@ -187,13 +190,15 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
   比的是 CSV 解析後的值，所以引號寫法、欄位順序、BOM、換行符號（CRLF／LF）、整段文字頭尾的空白與換行都不算差異；
   其餘逐字比，差一個標點、全形半形或中間某一行的行尾空白就是不同。
 - **比的對象是實際在跑的那一條**：同一個 key 在內建與 pack 都有時，pack 標了 `override` 就和 pack 的比，沒標就和內建的比。
-  所以「已收錄」表示刪掉本機那條之後，跑的 lens 不變（key 不同時是只少掉重複的那一條）；和 pack 相同、但 pack 那條自己
-  也被內建擋下時，說的是「沒生效」。
+  所以「已收錄」表示刪掉本機那條之後，這份內容照樣有人審：同 key 時跑的 lens 不變，換了 key 時少掉重複的那一份，
+  被它取代的公共 lens 會恢復。和 pack 相同、但 pack 那條自己也被內建擋下時，那份內容沒在跑，說的是「沒生效」。
 - **提示裡的 key 是顯示用的**：壓成一行，看不見的控制與格式字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
   同一個個人檔裡這個 key 不只一條時，提示寫出是第幾條（不算標題列與缺 `key`／`focus` 的列），只指那一條。
 - **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面兩種情形上一條不保證成立，由 skill 的報表段處理：
   - `ensemble-compose` 的 `--include`、`--lens`、`--lens-file`。include 的 lens 排在層 ②③ 之前，會佔掉同名的 key；
-    提示提到的 key 與它同名時不印那條提示。
+    `--lens-file` 標了 `override` 的列排在之後，會取代同名的 lens。提示提到的 key 與它們同名時不印那條提示。
+    `--lens` 與沒標 `override` 的列不會動到層 ②③。被 include 擋下的個人 lens 沒有提示，所以 compose 另外逐條列出
+    `lensProvenance` 裡 `ignored` 的條目。
   - `disableLenses`（`ensemble-academic-review` 的 `--no-numeric`／`--no-references`）。被停用的 key 每一層都不跑，標了
     `override` 也一樣，而且不留 provenance；提示提到的 key 被停用時不印那條提示，改印「本輪停用」。
 

@@ -77,19 +77,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   被公共層收錄之後，本機那條會安靜地被忽略，看起來還在生效。`bin/pai-collect-lens-layers` 現在多產生兩種提示，放在原本的
   `warnings`，五個 skill 都逐條照印：
   - 內容相同：「已收錄，本機可刪」（標了 `override` 也一樣）。收錄時改了 key 也算：這時兩條都會派、同一份清單審兩次，
-    提示寫出公共層那條的名字；
-  - 同名、內容不同、沒標 `override`：「沒生效，要取代請標 override」。
+    提示寫出公共層那條的名字。本機那條和**另一條**公共 lens 撞名時也一樣（和內建撞名的投稿多半是改名才收錄）；標了
+    `override` 的，提示另外寫出刪掉後哪一條會恢復；
+  - 同名、內容不同、別的名字也沒有相同的、沒標 `override`：「沒生效，要取代請標 override」。
   - 只提示，不刪、不改任何檔案，`lenses`／`layers` 的輸出不變。「內容相同」比 `focus` 與 `needsSrt`，比的是 CSV 解析後的值
-    （引號、欄位順序、BOM、CRLF、頭尾空白不算差異），其餘逐字比；比的對象是沒有這條個人 lens 時實際在跑的那一條。
+    （引號、欄位順序、BOM、CRLF、頭尾空白不算差異），其餘逐字比；比的對象是實際在跑的公共 lens。
     完整規則見 `references/lens-layers.md` §5。
   - 同一個檔裡有好幾條同名的，提示寫出是第幾條。提示裡的 key 壓成一行、看不見的控制與格式字元換成 `�`、截到 80 字元
     （五個 skill 會把提示原文印進報表）；`lenses` 裡的 key 不動。
-  - collector 不知道 `--include` 與 `disableLenses`：`ensemble-compose` 與 `ensemble-academic-review` 的報表段對這兩種情形
-    不印提示，改寫明原因。`ensemble-minutes-review` 對內容和內建相同的 `override` 不再印「不含原本的檢查」。
+  - collector 不知道 `--include`、`--lens-file` 與 `disableLenses`：`ensemble-compose` 與 `ensemble-academic-review` 的報表段
+    在提示提到的 key 被它們動到時不印提示，改寫明原因。`ensemble-compose` 另外逐條列出沒生效的 lens：個人 lens 被
+    `--include` 的同名 lens 擋下時沒有提示，報表原本什麼都不說。`ensemble-minutes-review` 對內容和內建相同的 `override` 不再印「不含原本的檢查」：harness 在
+    `stats.lensProvenance` 的那一筆標 `sameAsBuiltin: true`，pack 換掉內建、個人檔又換回原文時也涵蓋。
   - `bin/pai-parse-lens-csv` 去掉 `key`／`focus` 頭尾的 U+FEFF，和 harness 的 `trim()` 一致。帶 BOM 的檔接在另一份後面時，
     BOM 會留在中間某一列的 key 前面：harness 判為撞名而忽略，collector 卻當成新的 lens。
   - 個人 lens 維持一個 profile 一個檔，不合併成單檔：與 pack 同格式，可以整檔搬過去。
-  - 測試：`pai-collect-lens-layers.bats` 16 條、`pai-parse-lens-csv.bats` 1 條；node 2 條：逐一放一條個人 lens，拿 collector
+  - 測試：`pai-collect-lens-layers.bats` 18 條、`pai-parse-lens-csv.bats` 1 條；node 2 條：逐一放一條個人 lens，拿 collector
     的提示對 harness 實際的疊加結果，以及報表段的三個例外。
 - **`codexMode: "repo"`：讓 Codex 自己讀 repo（#125）**。`ensemble-code-review` 與 `ensemble-compose` 的旗標是 `--codex-repo[=DIR]`。原本 Codex 只看得到送去的 diff 或 bundle，diff 以外的呼叫端、測試與文件它看不到；開啟後它在唯讀、不能連網的 sandbox 裡自己開檔案，讀 Claude 各席用的同一個工作目錄，或 `codexRepoPath` 指定的目錄。
   - **預設不變**：沒給、`null`、`''` 或 `"prompt"` 時，codex 席次的 prompt、命令與席次鍵都與之前逐字相同。其他值，以及沒開 repo 模式卻給 `codexRepoPath`，在派發前 throw。
@@ -1276,6 +1279,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
   本檔現為 65 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 16 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
+  本檔現為 63 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 18 個是 #41 加的）。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 
