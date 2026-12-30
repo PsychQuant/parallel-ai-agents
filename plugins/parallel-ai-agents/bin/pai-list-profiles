@@ -52,10 +52,11 @@ awk '/^\/\/ ── Orchestration ──/{exit} {print}' "$harness" \
   | sed 's/^export const meta/const meta/' > "$tmp"
 echo 'export { PROFILES }' >> "$tmp"
 
-# NOTE：下面的 heredoc 不加引號（要內插 tmp／mode），所以 JS 裡不能出現反引號與錢字號。
-node --input-type=module <<NODE
-import { PROFILES } from '${tmp}'
-if ('${mode}' === 'keys') {
+# 路徑與模式走環境變數，不內插進 JS 原始碼（與 regen-builtin-lenses.sh 相同）：TMPDIR 可以含單引號、`#`、`%`。
+PAI_TMP="$tmp" PAI_MODE="$mode" node --input-type=module <<'NODE'
+import { pathToFileURL } from 'node:url'
+const { PROFILES } = await import(pathToFileURL(process.env.PAI_TMP).href)
+if (process.env.PAI_MODE === 'keys') {
   for (const k of Object.keys(PROFILES)) console.log(k)
 } else {
   const canon = (v, at) => {

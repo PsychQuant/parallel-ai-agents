@@ -25,6 +25,8 @@
     python3 scripts/mutation_check.py --explain-cache  # 只算鍵（秒級）：印環境指紋、它與快取檔記的差在哪一項、每個守備單位會沿用幾個；不跑前置檢查、不跑靶、不寫快取
 
 **手動跑，不進 CI**（一輪 = 靶數 × 全套測試；比照 `ensemble-eval` 的定位）。
+**量測期間不要動這棵樹**（#91）：快取的鍵在開跑時就算好，靶是之後才逐一量的。期間改了檔、之後又改回來，那段時間量到的結果會記在改回來的那棵樹的鍵下，之後被沿用。
+要一邊改就先複製一份出來量。
 **最近一輪的實測數字只寫在一個地方**：`scripts/test_validate.py` 檔頭。這裡與 `test/run.sh` 先前各抄了一份、
 連同本行原本還有一段重複貼上的半句 —— 同一個會過期的數字散在四處，正是本 PR 反覆在抓的漂移形狀（#33 verify R23）。
 改動 `validate.py` 的閘門、或新增閘門之後跑一次；存活清單就是待補的測試。
@@ -58,6 +60,7 @@ R7 有一個 mutation 一直沒轉紅，差點被判定成「那條測試是套�
 mutation test 本身也需要被驗證有沒有真的打中。
 """
 import argparse
+import ast
 import concurrent.futures
 import hashlib
 import json
@@ -90,7 +93,6 @@ def oracle_env_names(src):
     名字被拼出來的（`"ORACLE_" + "X"`）、格式化出來的（`"ORACLE_%s" % x`、`.format()`；有替換欄位、名字字面不完整的 f-string〔`f"ORACLE_{x}"`〕——AST 裡只有 `"ORACLE_"` 片段，而 `f"ORACLE_X{y}"` 會被記成 `ORACLE_X`，名字記錯、真名漏掉）、字串常數經轉換才成為名字（`.upper()`、切片、`.strip()`、`.split()`）、不完全符合正規式的字串
     （小寫、含 `-`／`.`／空白、只有前綴 `ORACLE_`、bytes 裡有非 ASCII）、不以字串常數出現的讀法（迭代 `os.environ.items()` 再過濾前綴）〔R54 更正：前一版寫成『唯一抓不到的是名字被拼出來的』〕。
     連神諭自己替 step 設的 `ORACLE_PRIV` 也記進去（環境裡沒設，值是空的，無害）。"""
-    import ast
     names = set()
     for n in ast.walk(ast.parse(src)):
         if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
@@ -144,7 +146,7 @@ SUITES = {
 }
 
 # ── 結果快取（R39，使用者提議：沒改變就沿用 JSON 記錄）──────────────────────────────────
-# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這十一組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py` 與它匯入的 `oracle_history.py`；`oracle-cookie` 與 `pack-tests` 同 `validate`，整個 repo）：
+# 每個守備單位的驗證指令讀得到的**輸入檔**（被突變的那個檔另外以正規化內容計入 key）。封閉列舉，只有這十一組（`selfcheck-matcher` 與 R64 的 `history-matcher` 讀 `oracle_selfcheck.py`、它匯入的 `oracle_history.py`，以及 `oracle-probes/*.yml`（#109 的 `requires_problems` 逐張檢查有沒有列在 `REQUIRES`）；`oracle-cookie` 與 `pack-tests` 同 `validate`，整個 repo）：
 #   · `lint`：selftest 只讀 fixture。
 #   · `oracle`／`oracle-inverted`：神諭讀 fixture、反向探針與假 lint，並執行 lint 本身（lint 以原文計入，見 `source_for_key`）。
 #   · `shellcheck-all`（#30）：selftest 除了自建的 fixture，還對**這個 checkout** 做一次列舉（讀每個 tracked 檔的開頭兩行），所以輸入是整個 repo，CHANGELOG 也計入。
@@ -169,7 +171,7 @@ SUITE_INPUTS = {
     "lister": [(REPO_ROOT, [str(_PAI_TEST / "pai-list-profiles.bats"), str(_PAI_TEST.parent / "workflows" / "ensemble-workflow.js")])],
 }
 SUITE_INPUTS["oracle-inverted"] = SUITE_INPUTS["oracle"]
-SUITE_INPUTS["selfcheck-matcher"] = [(REPO_ROOT, [str(_PAI_TEST / "oracle_selfcheck.py"), str(_PAI_TEST / "oracle_history.py")])]
+SUITE_INPUTS["selfcheck-matcher"] = [(REPO_ROOT, [str(_PAI_TEST / "oracle_selfcheck.py"), str(_PAI_TEST / "oracle_history.py"), str(_PAI_TEST / "oracle-probes" / "*.yml")])]
 SUITE_INPUTS["history-matcher"] = SUITE_INPUTS["selfcheck-matcher"]
 SUITE_INPUTS["oracle-cookie"] = SUITE_INPUTS["pack-tests"] = SUITE_INPUTS["validate"]
 
@@ -201,6 +203,55 @@ def inputs_digest(spec, exclude=frozenset()):
         body = f.read_bytes()
         h.update(str(f.relative_to(root)).encode() + b"\0" + hashlib.sha256(body).digest())
     return h.hexdigest()
+
+
+# ── 量法也在鍵裡（#91）──────────────────────────────────────────────────────────────────
+# 結果由四樣東西決定：突變後的檔、驗證指令讀到的輸入、執行環境，還有**怎麼量**——跑哪一條指令、看到什麼才算殺掉。前三樣在鍵裡，最後一樣原本不在：把某一組的指令換成什麼都不驗的，
+# 舊的「殺掉」照樣沿用；#120 換掉「結束碼不是 0 就算殺」的那個 commit，前後兩棵樹有五組的鍵逐一相同，要不是別的 commit 剛好動到輸入，舊規則量的結果就會留下來。
+# 判定的程式不列清單，從 `_JUDGING_ROOTS` 出發，把用得到的函式與常數全部收進來；要排除的才點名，而且要寫得出為什麼不影響「殺掉／存活」。
+# 起點：逐一量靶的 `run_serial`、把靶分給副本的 `run_parallel`（#163：壞掉的副本不重建，別的守備單位會因此紅）、開跑前的基準驗證 `precheck_suites`（哪幾組算「有項目被跳過」由它填）、
+# 決定結果能不能進快取的 `cacheable`（#109）。`main()` 怎麼把它們接起來不在裡面：整支收進來的話，改一行訊息就讓整份快取失效。改了那段接法，下一輪用 `--no-cache`。
+_JUDGING_ROOTS = ("run_serial", "run_parallel", "precheck_suites", "cacheable")
+_NOT_JUDGING = frozenset({
+    "MUTATIONS",             # 靶本身：突變後的原文在鍵裡；說明只影響先跑哪幾項，不改判定（見 `named_items` 上面那段）
+    "SUITES",                # 每一組自己的目標檔、指令與工作目錄由 `suite_digest` 另外計入，改一組不連累別組
+    "_killer_evidence",      # 殺手證據的文字（連同它的遮蔽）只給人看
+})
+
+
+def judging_rules(src=None):
+    """判定規則的雜湊：`src`（預設是本檔）裡從 `_JUDGING_ROOTS` 出發、模組層用得到的函式與常數。比的是語法樹、不含 docstring：只改註解與說明不會讓快取失效。"""
+    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8") if src is None else src)
+    defs = {}
+    for n in tree.body:
+        # 函式與類別取自己的名字；其他敘述取它在模組層設定的每一個名字（`X = …`、`X += …`、拆解指定、`if` 底下的都算）
+        for name in {n.name} if isinstance(n, (ast.FunctionDef, ast.ClassDef)) else {x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store)}:
+            defs.setdefault(name, []).append(n)
+    seen, todo = {}, list(_JUDGING_ROOTS)
+    if not set(todo) <= set(defs):
+        raise ValueError("找不到 %s：判定規則的起點改名了，`_JUDGING_ROOTS` 要一起改" % "、".join(sorted(set(todo) - set(defs))))
+    while todo:
+        name = todo.pop()
+        if name in seen or name in _NOT_JUDGING or name not in defs:
+            continue
+        for n in defs[name]:
+            for x in ast.walk(n):
+                if isinstance(x, (ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(x, clean=False) is not None:
+                    x.body = x.body[1:]
+                elif isinstance(x, ast.Name):
+                    todo.append(x.id)
+        seen[name] = [ast.dump(n) for n in defs[name]]
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def suite_digest(cmd, cwd, spec, exclude=frozenset(), rules=None, target=""):
+    """一個守備單位在鍵裡的那一份：輸入檔、被改寫的是哪一個檔（`target`）、驗證指令與工作目錄、判定規則。指令裡的 python、repo 的位置與家目錄換成固定字樣——同一條指令在另一個 checkout 裡要得到同一個鍵
+    （python 的版本在環境指紋裡）。"""
+    def norm(s):
+        s = str(s)
+        return "<python>" if s == sys.executable else _mask_local_paths(_sub_path(s, str(REPO_ROOT), "<repo>"))
+    how = json.dumps([norm(a) for a in cmd] + [norm(cwd), norm(target)], ensure_ascii=True)
+    return hashlib.sha256("\0".join([inputs_digest(spec, exclude), how, judging_rules() if rules is None else rules]).encode("utf-8")).hexdigest()
 
 
 # 神諭（test/oracle.py 的 `pick_bash`）可能選用的每一支 bash，外加 PATH 上的那一支。指紋把**每一支**都記下（路徑與版本），
@@ -339,9 +390,23 @@ def load_cache(path, with_fingerprint=False):
             if "fingerprint" in d:
                 problem = _fingerprint_problem(d["fingerprint"])
                 fp = None if problem else d["fingerprint"]
-    except (OSError, ValueError, AttributeError):   # AttributeError：最外層不是物件（`[]`、字串），或 `results` 不是物件
+    except (OSError, ValueError, AttributeError, RecursionError):   # AttributeError：最外層不是物件（`[]`、字串），或 `results` 不是物件；RecursionError：巢狀太深
         res, fp, problem = {}, None, None
     return (res, fp, problem) if with_fingerprint else res
+
+
+def cache_unreadable(path):
+    """快取檔在、卻讀不出結果時的原因（#91）；檔不在、或讀得懂就回空字串。`load_cache` 把讀不懂的檔當成空的、不丟例外，這一輪存檔時又會整份換掉它——
+    所以開頭要說。這個檔進了版控、一行一筆，兩條分支各量一次就會有合併衝突的記號。"""
+    if not path.exists():
+        return ""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
+        return _fp_item("%s：%s" % (type(e).__name__, e))
+    if not isinstance(d, dict) or d.get("version") != 1:
+        return "最外層要是 `version` 為 1 的物件"
+    return "" if isinstance(d.get("results"), dict) else "`results` 要是物件"
 
 
 def save_cache(path, results, fingerprint=None):
@@ -459,8 +524,15 @@ MUTATIONS = [
     ("profile 名稱閘門",
      "        if known_profiles is not None and profile not in known_profiles:",
      "        if False:"),
-    ("truthy 無法辨識 warning", "                if raw and raw not in TRUTHY + FALSY:",
-     "                if False:"),
+    ("認不得的真假值要報錯", "                if raw not in TRUTHY + FALSY:", "                if False:"),
+    ("CSV 含 NUL 要報錯", '                if "\\0" in fh.read():', "                if False:"),
+    ("pack 版本不收 build metadata", '    elif m["build"]:', "    elif False:"),
+    ("lenses/ 自己是 symlink（指到 repo 內）", "    if d.is_symlink():", "    if False:"),
+    ("JSON 不收 NaN／Infinity", "json.loads(raw, parse_constant=_not_json)", "json.loads(raw)"),
+    ("marketplace name 不含空白", '    elif re.search(r"\\s", mp_obj["name"]):', "    elif False:"),
+    ("owner 要有 name", '    elif not isinstance(owner.get("name"), str) or not owner["name"]:', "    elif False:"),
+    ("entry 的 author 是物件", '        if "author" in entry and not isinstance(entry["author"], dict):', "        if False:"),
+    ("entry 的 keywords 是字串陣列", "        if not isinstance(words, list) or not all(isinstance(w, str) for w in words):", "        if False:"),
     ("base ref 不存在",
      '    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],',
      '    if False and subprocess.run(["git", "rev-parse", "--verify", "--quiet", '
@@ -532,7 +604,8 @@ MUTATIONS = [
      'any(ln.lstrip().startswith("python3 ") and "bin/pai-collect-lens-layers" in ln for ln in lines)',
      'any("pai-collect-lens-layers" in ln for ln in lines)'),
     ("key 頭尾的 BOM 照解析器去掉", '((r.get(c) or "").strip(_BLANK) for c in ("key", "focus"))', '((r.get(c) or "").strip() for c in ("key", "focus"))'),
-    ("key 不能含看不見的字元", 'if not r["key"].isprintable():', 'if False:'),
+    ("key 不能含看不見的字元", 'if not r["key"].isprintable() or HIDDEN.search(r["key"]):', 'if False:'),
+    ("key 不能含 isprintable() 放行的看不見字元", 'if not r["key"].isprintable() or HIDDEN.search(r["key"]):', 'if not r["key"].isprintable():'),
     ("TRUTHY 與 pai-parse-lens-csv 同一組值", 'TRUTHY = ("1", "true", "yes")', 'TRUTHY = ("1", "true")'),
     ("entry name 登記在所有 continue 之前",
      "            if entry[\"name\"] in entry_names:", "            if False:"),
@@ -2812,6 +2885,11 @@ def precheck_suites(suites, skipped=None):
     return failures
 
 
+def cacheable(suite, skipped):
+    """這個守備單位這一輪新量到的結果能不能寫進快取檔（#109）：基準驗證有項目因為缺平台工具被跳過的不行，理由見 `main()` 寫入的地方。"""
+    return suite not in skipped
+
+
 def skip_notice(skipped, sel_suites=None, withheld=None):
     """#109：基準驗證有項目因為缺平台工具被跳過時要印的告示（空 dict 回空清單）。逐個守備單位點名被跳過的項次與缺的工具，並說明三件事：跳過不算通過；
     這些守備單位的結果不能與有那個工具的平台互相比較；這一輪它們的新結果不寫進共用的快取檔。`sel_suites`（這一輪選到的靶所屬的守備單位）給了的話，
@@ -2902,19 +2980,23 @@ def main():
         print("✗ --jobs 必須 ≥ 1", file=sys.stderr)
         return 2
     try:
-        sel = (list(range(len(MUTATIONS))) if not args.only
+        sel = (list(range(len(MUTATIONS))) if args.only is None
                else sorted({int(x) for x in args.only.split(",") if x.strip()}))
     except ValueError:
         print("✗ --only 要逗號分隔的整數索引", file=sys.stderr)
+        return 2
+    if args.only is not None and not sel:        # `--only "$LIST"` 而 LIST 是空的：不是「全部」，也不是「跑完 0 個、一切正常」
+        print("✗ --only 沒有給任何索引", file=sys.stderr)
         return 2
     if any(not 0 <= i < len(MUTATIONS) for i in sel):
         print("✗ --only 的索引超出範圍（0..%d）" % (len(MUTATIONS) - 1), file=sys.stderr)
         return 2
     t0 = time.monotonic()
-    # **快取**（R39，使用者提議）：key 是「突變後被改寫檔的**原文** ＋ 守備單位讀得到的輸入檔 ＋ 工具版本與環境指紋」。
-    # key 相同 ⇒ 驗證指令看到的東西逐位元組相同 ⇒ 結果相同，直接沿用。（R39 用剝掉註解與 docstring 的 AST，R40 改成原文——
+    # **快取**（R39，使用者提議）：key 是「突變後被改寫檔的**原文** ＋ 守備單位讀得到的輸入檔 ＋ 驗證指令與判定規則（#91）＋ 工具版本與環境指紋」。
+    # key 相同 ⇒ 驗證指令看到的東西逐位元組相同、量法也相同 ⇒ 結果相同，直接沿用。（R39 用剝掉註解與 docstring 的 AST，R40 改成原文——
     # `test_validate.py` 讀 `# READ-SITE` 註解，#33 verify R39 第 4 列；R41 第 17 列指出這裡的說明沒跟著改。）
     # 判斷「有沒有改變」的是雜湊，不是人對「是不是大改版」的判斷——一行 `#` 就可能改變某個靶的生死（R37 S29-6）。
+    # 知道但不在 key 裡的一項：這棵樹有沒有 `.git`。`--jobs` 的副本沒有，selfcheck 的歷史重抽在那裡會跳過；凍結表另有一份獨立紀錄守著同一件事（見 `oracle_history.py`）。
     # key 若漏了某個輸入，快取會安靜地給出舊答案：所以發版前的量測用 `--no-cache`，摘要也分開印「重跑」與「沿用」。
     cache_path = pathlib.Path(args.cache) if args.cache else CACHE
     use_cache = not args.worker
@@ -2925,8 +3007,11 @@ def main():
     keys, results = {}, {}
     fp_now, fp_state, fp_lines = None, "none", []
     if use_cache:
+        bad = cache_unreadable(cache_path)
+        if bad:
+            print("⚠ 快取檔讀不懂（%s）：這一輪當成空的，一筆都不沿用；有寫入時會整份換成新的。要留著舊的，現在先停下來另存一份。快取檔：%s" % (bad, cache_path), flush=True)
         originals = {k: f.read_text(encoding="utf-8") for k, (f, _c, _d) in SUITES.items()}
-        digests, tools = {}, tool_versions()
+        digests, tools, rules = {}, tool_versions(), judging_rules()
         fp_now = fingerprint_record(tools)
         for i in range(len(MUTATIONS)):
             entry = MUTATIONS[i]
@@ -2936,7 +3021,8 @@ def main():
             except (ValueError, IndexError):
                 continue                         # 靶壞：不快取，照常跑到那條路徑去報
             if where not in digests:
-                digests[where] = inputs_digest(SUITE_INPUTS.get(where, []), exclude={cache_path.resolve()})
+                # 兩個快取檔都不算輸入：這一輪用的，和預設位置的那一份——用 `--cache <別的檔>` 量完再放回預設位置時，鍵要相同。
+                digests[where] = suite_digest(SUITES[where][1](), SUITES[where][2], SUITE_INPUTS.get(where, []), {cache_path.resolve(), CACHE.resolve()}, rules, SUITES[where][0])
             keys[i] = target_key(where, SUITES[where][0], mutated, digests[where], tools)
             if i in sel and keys[i] in cache:
                 results[i] = tuple(cache[keys[i]]) + (True,)
@@ -2985,7 +3071,7 @@ def main():
         if use_cache and i in keys and kind != "broken":
             # #109：守備單位的基準驗證有項目因為缺平台工具被跳過時，它這一輪新量到的結果不寫進快取檔——「存活」可能只是因為殺它的那一項沒跑，
             # 而鍵裡沒有記「哪些項目被跳過」（指紋有 `sandbox-exec` 的狀態，沒有 `/bin/dash` 在不在），寫進去之後可能在有那個工具的平台上被當成同一個答案沿用。同一個守備單位一律不寫（殺掉的也不寫：規則只有一條，不必逐筆判斷是哪一項殺的）。
-            if suite_of(MUTATIONS[i]) in skipped:
+            if not cacheable(suite_of(MUTATIONS[i]), skipped):
                 withheld[suite_of(MUTATIONS[i])] = withheld.get(suite_of(MUTATIONS[i]), 0) + 1
                 continue
             merged[keys[i]] = [kind, why]
@@ -3001,7 +3087,7 @@ def main():
     rc = report(killed, survived, broken, time.monotonic() - t0, args.jobs, n_rerun=len(sel) - reused)
     if use_cache:
         why = ("（--no-cache：這一輪不沿用，結果仍寫回快取）" if args.no_cache
-               else "（沿用的條件：key 相同——突變後的程式碼、守備單位的輸入、工具版本都沒變；發版前的量測請加 --no-cache）")
+               else "（沿用的條件：key 相同——突變後的程式碼、守備單位的輸入、驗證指令、判定規則、工具版本都沒變；發版前的量測請加 --no-cache）")
         print(f"\n快取：沿用 {reused} 靶、重跑 {len(sel) - reused} 靶{why}。快取檔：{cache_path}")
         if fp_state not in ("none", "same"):    # 開頭印過一次，隔著整輪的輸出；「沿用 0」的原因要在摘要旁邊看得到（#91、#118）
             for line in fp_lines:
@@ -3067,7 +3153,7 @@ def _sub_path(s, p, repl):
 def _mask_local_paths(s):
     """R66：殺手證據不得帶每個使用者不同的路徑。換掉：這次的暫存目錄（`tempfile.gettempdir()` 與它的 realpath）→ `<TMPDIR>`；
     macOS 每個使用者的 `/var/folders/<兩碼>/<雜湊>`（含其下一層的單字元子目錄 `T`／`C`／`X`／`0`）→ `<TMPDIR>`；家目錄（與它的 realpath）→ `~`。
-    只為了不外流：證據欄不進快取鍵，不影響沿用。遮的是**執行者自己**的家目錄與暫存目錄（各兩個拼法：原樣與 realpath）；別人的家目錄、同一個目錄的其他別名不在這裡遮，
+    為了不外流：證據欄不進快取鍵。`suite_digest` 也用它把驗證指令裡的家目錄換成固定字樣，所以改這裡的規則可能讓整組的鍵都換掉。遮的是**執行者自己**的家目錄與暫存目錄（各兩個拼法：原樣與 realpath）；別人的家目錄、同一個目錄的其他別名不在這裡遮，
     由 `test_validate.py` 的 `test_committed_mutation_cache_has_no_per_user_paths` 在提交前擋（R69 Codex：前一版的說明讀起來像「任何使用者的路徑」）。
     R68（R67 logic／security／requirements／Codex L）：比對要有路徑邊界（`_sub_path`）；沒有尾斜線的家目錄也遮；共用的系統暫存目錄
     （`_SHARED_TMP`）不遮，前一版在 `TMPDIR=/tmp` 時把訊息裡的 `/private/tmp` 換掉；使用者設定的短 TMPDIR（例如 `/a`）照遮，前一版的

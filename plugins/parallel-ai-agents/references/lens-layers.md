@@ -83,6 +83,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" <profile>
 }
 ```
 
+`layers[].path` 是給程式用的完整路徑，含帳號名，**不要印進報表**；`warnings` 裡的家目錄已經寫成 `~`，照原文印。
+
 把 `lenses` **原樣** append 進 `args.customLenses`（`override` 欄必須保留 —— 它就是取代語意的載體；
 `_layer` 留著無妨，harness 只讀 `key`/`focus`/`needsSrt`/`override`）。若 skill 另有自己的
 custom lens（`--lens` / `--lens-file`），那些排在**後面**：撞名時先到的勝，所以與層 ②③ 同 key 的那一條不會派出，
@@ -131,7 +133,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 配對的前提 —— harness 在下列情況**不留** provenance 條目，配對會錯位：
 (a) 該 key 在 `disableLenses` 裡；(b) 該條的 `key` 或 `focus` 不是字串、或 `trim()` 後為空
 （`workflows/ensemble-workflow.js` 的 `customs` 過濾，安靜丟掉、不警告）。
-因此先拿掉 `action === "dropped"` 的條目（見下），再比條數：令 `N` = `customLenses` 條數、`C` = `origin === "custom"` 的條目數。
+因此先拿掉 `action === "dropped"` 的條目（見下），`customLenses` 也先拿掉 key 在本輪 `disableLenses` 裡的那幾條（`ensemble-academic-review` 的停用旗標），
+再比條數：令 `N` = `customLenses` 剩下的條數、`C` = `origin === "custom"` 的條目數。
 
 - `C === N` → 依序配對。
 - `N > 0` 且 `C === 0` → 這**不是**歸屬問題，是層 ②③ 整批沒進 harness（典型成因：`customLenses` 被傳成
@@ -149,16 +152,18 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 那一筆帶 `sameAsBuiltin: true` 時，在跑的內容（`focus` 與 `needsSrt`）和這個 profile 的同名 built-in 相同，檢查沒有少，
 不印「built-in 被取代」的警告（#41）。
 
-**沒派出的 lens 要列出來。** `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
-在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出；<怎麼辦>`。來源依上面的配對
-（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`；`origin` 是 `include` 的寫 `--include`），配不了對就只印 key。怎麼辦看來源：
+**沒派出的 lens 要列出來。** `action === "ignored"` 的條目（和排在前面的 lens 撞名，一個 agent 都沒派）在 `warnings` 之後逐條印，句尾寫做得到的辦法：
 
-- 來自 CSV（pack 層、user 層、`--lens-file`）：`要取代它就在 CSV 那一列標 override`。
-- 以 `--lens` 給的：這個寫法沒有地方標 `override`，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
-- `origin` 是 `include`：沒有 CSV 列可以標，寫 `要跑這一條就拿掉先到的那條同名 lens`。先到的就是同一條內建 lens 時
-  （例如 `--base code --include code.security`）它已經跑了，不用印。
+- `origin === "custom"`：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出；<怎麼辦>`。來源依上面的配對
+  （`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key、不寫怎麼辦。`user` 與 `--lens-file` 的寫
+  `要取代它就在 CSV 那一列標 override`；`pack` 的 CSV 是安裝出來的副本，改了也留不住，寫 `要取代它就把那一列抄進 --lens-file 的 CSV 並標 override`
+  （沒有這個旗標的 skill 寫 `抄進 ~/.claude/pai-lenses/<profile>.csv 並標 override`）；
+  以 `--lens` 給的沒有地方標，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
+- `origin` 是 `include` 的（只有 `ensemble-compose` 有）：`⚠️ --include 的 lens「<key>」與排在前面的 lens 撞名，本次沒有派出；要跑這一條就拿掉先到的那條，或把這一條的 focus 與 needsSrt 抄進 --lens-file 的 CSV（同一個 key 標 override 是取代，換一個 key 是兩條都跑）`。
+  不要叫人改用 `--lens`：它沒有地方標 `needsSrt`，會派出一條不對照逐字稿的 `completeness`。抄過去的那條不帶 `lecture.completeness` 另有的「講義沒寫到就標 HIGH」，要的話一併寫進 focus。
+  先到的就是同一條內建 lens 時（例如 `--base code --include code.security`）它已經跑了，不印。這些條目不參與上面 `customLenses` 的配對，也不算進 `C`。
 
-`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
+報表上**實際印出來**的「提示：」（§5）已經點名的個人 lens 不重複列。照 §5 不印的提示不算，那條照列。
 
 **標了 `override` 卻沒取代到任何一條，也要列出來。** `customLenses` 那一條標了 `override`、它的處置卻是 `added`：沒有同名的 lens
 可以取代，它變成多跑的一條，原本想取代的那條也照跑，多半是 key 打錯。印
@@ -178,12 +183,12 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | `absent` | 沒裝 / 沒這個檔 | ❌ 靜默 |
 | `ok` | 正常 | ❌ |
 | `empty` | 檔案在、卻解析出 0 條（多半 header 打錯） | ✅ |
-| `corrupt` | 檔案在、卻讀不到（權限、懸空的 symlink、不是一般檔），或解析器非零退出（編碼壞、某一列的欄位數多於 header） | ✅ |
+| `corrupt` | 檔案在、卻讀不到（權限、懸空的 symlink、不是一般檔），或解析器非零退出（編碼壞、含 NUL、少一個右引號、某一列的欄位數多於 header，或 `needsSrt`／`override` 是認不得的值） | ✅ |
 | `unversioned` | 裝了 `pai-lenses` 但無可載入的 semver 目錄（`plugin.json` 缺 `version`，或目錄被略過） | ✅ |
 | `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
 **個人 lens 撞名或內容相同的提示（#41）**也走 `warnings`，以「提示：」開頭，五個 skill 都照上面的規則原文逐條印
-（`ensemble-compose` 與 `ensemble-academic-review` 各有一種情形不印，見下方「沒有比的」）。它與層的 `status`
+（有三種情形不印，見下方「沒有比的」）。它與層的 `status`
 無關（`ok` 也會有），不是損壞：
 
 | 層 ③ 的一條 lens，和內建清單或已安裝的 pack 裡的一條比 | 提示 |
@@ -203,15 +208,17 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 - **比的對象是實際在跑的那一條**：同一個 key 在內建與 pack 都有時，pack 標了 `override` 就和 pack 的比，沒標就和內建的比。
   所以「已收錄」表示刪掉本機那條之後，這份內容照樣有人審：同 key 時跑的 lens 不變，換了 key 時少掉重複的那一份，
   被它取代的公共 lens 會恢復。和 pack 相同、但 pack 那條自己也被內建擋下時，那份內容沒在跑，說的是「沒生效」。
-- **提示裡的 key 是顯示用的**：壓成一行，看不見的控制與格式字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
+- **提示裡的 key 是顯示用的**：壓成一行，看不見的字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
   同一個個人檔裡這個 key 不只一條時，提示寫出是第幾條（不算標題列與缺 `key`／`focus` 的列），只指那一條。
-- **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面兩種情形上一條不保證成立，由 skill 的報表段處理：
+- **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面三種情形上一條不保證成立，由 skill 的報表段處理：
   - `ensemble-compose` 的 `--include`、`--lens`、`--lens-file`。include 的 lens 排在層 ②③ 之前，會佔掉同名的 key；
     `--lens-file` 標了 `override` 的列排在之後，會取代同名的 lens。提示提到的 key 與它們同名時不印那條提示。
-    `--lens` 與沒標 `override` 的列不會動到層 ②③。被 include 擋下的個人 lens 沒有提示，所以 compose 另外逐條列出
-    `lensProvenance` 裡 `ignored` 的條目。
+    `--lens` 與沒標 `override` 的列不會動到層 ②③。被 include 擋下的個人 lens 沒有提示，由 §4「沒派出的 lens 要列出來」列出。
   - `disableLenses`（`ensemble-academic-review` 的 `--no-numeric`／`--no-references`）。被停用的 key 每一層都不跑，標了
     `override` 也一樣，而且不留 provenance；提示提到的 key 被停用時不印那條提示，改印「本輪停用」。
+  - `maxAgents`（五個 skill 都可能）。提示寫出「名字不同的 lens」、而那一條在 `stats.lensProvenance` 有 `dropped` 條目時，它沒有跑，
+    「它照跑」「那一條照跑」不成立，照著刪掉個人那條，這份內容就沒有人審。不印那條提示，改印
+    `個人 lens「<key>」這一輪沒有比對：內容相同的「<被切掉的 key>」被 maxAgents 切掉，沒有跑`。
 
   另外也沒有比：同一個個人檔裡自己重複的 key；`ambiguous`／`unversioned` 而沒載入的 pack。內建清單讀的是
   `references/builtin-lenses.csv`，讀不到時多一條警告，只和 pack 比。
@@ -264,6 +271,8 @@ marketplace 目錄本身看不進去時也一樣警告並略過（連裡面有�
 版本目錄以 semver 2.0.0 **整串**比對（`9.9.9.bak`、`01.0.0` 不是版本），排序依 §11（`0.3.0-rc.1` < `0.3.0`、
 `rc.9` < `rc.10`、`1.0.0-A` < `1.0.0-a`），與 `pai-lenses` 的 `scripts/validate.py` 同一套；比較的是**原始目錄名**（不做
 大小寫或空白正規化），`layers[].version` 回報的也是實際目錄名。
+Claude Code 建目錄時把版本裡的 `+` 換成 `-`（2.1.358 實測）：`1.0.0+build.5` 裝成 `1.0.0-build.5`，在這裡就是 prerelease，低於 `1.0.0`。
+所以 pack 的版本不能帶 build metadata（`validate.py` 會擋），上面說的「只差 build metadata」只會出現在手工建的目錄。
 數字只收 ASCII `[0-9]`（`9９.0.0` 不是版本）。注意 `9.9.9-not-a-real-version-just-a-prefix` **是**合法 semver
 （prerelease `not-a-real-version-just-a-prefix`），依規則它就是高於 `1.0.0` —— 這不是缺陷，是 semver 本身。
 
@@ -300,8 +309,10 @@ perf,"檢查每個 hot path 的時間複雜度與不必要的重算",,
 security,"（取代內建的 security lens）……",,true
 ```
 
-- `key` / `focus` 必填，其餘可選；`key` 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（harness 自己的席次名）
-- `needsSrt` / `override` 用同一套 truthy 判準：`1` / `true` / `yes`（不分大小寫）
+- `key` / `focus` 必填，其餘可選；公共 pack 的 `key` 不能是 `checkpoint`、`codex`、`devils-advocate`、`harness`、`scratch`（harness 自己的席次名，
+  報表上會分不出是誰說的）。個人層不擋，但一樣會分不出來
+- `needsSrt` / `override` 用同一套判準（不分大小寫）：`1` / `true` / `yes` 是 true，`0` / `false` / `no` 與空白是 false，其他值整份檔案拒收，
+  訊息點名第幾列。多半是 focus 的逗號沒包好，後半句掉進這兩欄。後半句剛好是這幾個值之一時（`key,看 A, true`）看不出來
 - **一個 profile 一個檔**，profile 由檔名決定（`lenses/code.csv`）。層 ③ 也一樣，不合併成單一檔（#41 的決定）：
   兩層同格式，個人的檔可以整檔搬進 pack；代價是要寫好幾個 profile 時得分開編幾個檔
 - 解析一律走 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats 覆蓋），**不可** naive split ——

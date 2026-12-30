@@ -43,6 +43,7 @@
 #       test/lint-actions-pin.sh --list-rules
 # 退出碼：0 全部符合；1 有違規（每個違規一行 `<檔>:<行>: RULE[<id>]: …` 或 `<檔>:<行>: PARSE: …`）；2 環境或用法問題。
 set -euo pipefail
+unset CDPATH   # 使用者匯出的 CDPATH 會讓下一行的相對路徑 cd 到別的目錄
 cd "$(dirname "$0")/.."
 
 if ! python3 -c 'import yaml' 2>/dev/null; then
@@ -122,6 +123,26 @@ if [ "${1:-}" = "--selftest" ]; then
     1:*": PARSE: "*) : ;;
     *) echo "lint-actions-pin selftest FAILED: --require-uses 對解析失敗的檔應以 PARSE 紅，實測 rc=${rc}：${out}" >&2; fail=1 ;;
   esac
+  # 預設清單：在暫存的小 repo 裡用預設模式跑。清單少列一種檔名、或忘了帶 `--require-uses` 時，上面的檢查全都還是綠的。
+  mini=$(mktemp -d); mkdir -p "${mini}/.github/workflows" "${mini}/plugins/x/test"
+  cp test/lint-actions-pin.sh "${mini}/plugins/x/test/"
+  for f in a.yml b.yaml .c.yml .yml; do
+    printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n' > "${mini}/.github/workflows/${f}"
+  done
+  rc=0; out=$(bash "${mini}/plugins/x/test/lint-actions-pin.sh" 2>&1) || rc=$?
+  for f in a.yml b.yaml .c.yml .yml; do
+    case "${rc}:${out}" in
+      1:*"/workflows/${f}:6: RULE[pin]"*) : ;;
+      *) echo "lint-actions-pin selftest FAILED: 預設模式沒有掃到 .github/workflows/${f}（rc=${rc}）" >&2; fail=1 ;;
+    esac
+    printf 'on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n' > "${mini}/.github/workflows/${f}"
+  done
+  rc=0; out=$(bash "${mini}/plugins/x/test/lint-actions-pin.sh" 2>&1) || rc=$?
+  case "${rc}:${out}" in
+    1:*": VACUOUS: "*) : ;;
+    *) echo "lint-actions-pin selftest FAILED: 預設模式一個 uses 都沒看到時應以 VACUOUS 紅，實測 rc=${rc}：${out}" >&2; fail=1 ;;
+  esac
+  rm -rf "${mini}"
   # 指定的檔不存在 → rc=2，不得落回預設清單（「我驗過那個檔了」其實驗的是別的檔）。
   rc=0; bash test/lint-actions-pin.sh test/fixtures/actions-pin-no-such-file.yml >/dev/null 2>&1 || rc=$?
   if [ "${rc}" -ne 2 ]; then
@@ -157,10 +178,11 @@ if [ $# -gt 0 ]; then
     exit 2
   fi
 else
-  # GitHub 兩種副檔名都執行。預設模式看的是真的 workflow，所以加上 vacuity 守衛。
-  shopt -s nullglob
+  # GitHub 兩種副檔名都執行，點開頭的檔名也執行（有人用它把 reusable workflow 從畫面上藏起來），所以要 dotglob。
+  # 預設模式看的是真的 workflow，所以加上 vacuity 守衛。
+  shopt -s nullglob dotglob
   files=(../../.github/workflows/*.yml ../../.github/workflows/*.yaml)
-  shopt -u nullglob
+  shopt -u nullglob dotglob
   flags+=(--require-uses)
   case " ${flags[*]} " in
     *" --list-rules "*) : ;;

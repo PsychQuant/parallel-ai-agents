@@ -191,3 +191,12 @@ mini() {  # $1 = PROFILES 的 JS 字面值；寫成一份最小 harness（分隔
     [ "$output" = "$ref" ]
   done
 }
+
+@test "TMPDIR 含單引號、#、% 時照常（暫存路徑不內插進 JS 原始碼）" {
+  for d in "it's" 'a#b' 'a%41b' 'a b'; do
+    mkdir -p "$BATS_TEST_TMPDIR/$d"
+    TMPDIR="$BATS_TEST_TMPDIR/$d" run bash "$BIN"
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(bash "$BIN")" ]
+  done
+}

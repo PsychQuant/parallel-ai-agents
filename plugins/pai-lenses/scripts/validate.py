@@ -41,6 +41,9 @@ TRUTHY = ("1", "true", "yes")
 FALSY = ("", "0", "false", "no")
 # `bin/pai-parse-lens-csv` 從 key／focus 頭尾去掉的字元（同名常數）：str.strip() 會去掉的，加上 U+FEFF
 _BLANK = "".join(c for c in map(chr, range(0x3001)) if c.isspace()) + "\ufeff"
+# 畫面上看不見、但 `isprintable()` 說可以印的字元：變體選擇符、Hangul／點字的空白字元等。`bin/pai-collect-lens-layers` 與
+# `bin/pai-contribute-lenses` 各有同一行；test_validate.py 比對三份相同，也比對 engine 遮掉的字元這裡都擋得到。
+HIDDEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 KNOWN_COLS = ("key", "focus", "needsSrt", "override")
 # 封閉列舉，不是判準：只略過這些已知的 OS 產物（#33 verify R9）。
 OS_ARTIFACTS = (".DS_Store", ".gitkeep", ".gitignore", "Thumbs.db")
@@ -138,11 +141,9 @@ REMOTE_SOURCES = ("github", "url", "git-subdir", "npm", "archive", "command")
 
 
 def _truthy(value):
-    """與生產端 `bin/pai-parse-lens-csv` 的 `_truthy` **逐字同義**。
+    """與生產端 `bin/pai-parse-lens-csv` 的 `_flag` 認得同一組值（test_validate.py 逐值對帳，認不得的值兩邊都拒收）。
 
-    守門者與被守的契約用兩套判準，就是「兩份不會一起改的規格」—— 分岔會安靜地發生在邊界上。
-    這裡刻意用同一個運算式（`str(value or "").strip().lower() in TRUTHY`），
-    而不是自己重寫一套看起來等價的判斷。"""
+    守門者與被守的契約用兩套判準，就是「兩份不會一起改的規格」—— 分岔會安靜地發生在邊界上。"""
     return str(value or "").strip().lower() in TRUTHY
 
 
@@ -349,6 +350,10 @@ def wc(value, limit=200):
     return t if len(t) <= limit else t[:limit] + "…（截斷）"
 
 
+def _not_json(name):
+    raise ValueError(f"{name} 不是合法的 JSON 值（Python 收、Claude Code 不收）")
+
+
 def load_obj(path_or_text, label, errs, *, is_text=False):
     """讀 JSON 並確認是 dict。回傳 dict 或 None（已把原因寫進 errs）。
 
@@ -359,8 +364,8 @@ def load_obj(path_or_text, label, errs, *, is_text=False):
     所以抓不到。這是同一個缺陷的第二個站點。"""
     try:
         raw = path_or_text if is_text else pathlib.Path(path_or_text).read_text(encoding="utf-8")   # READ-SITE 1/24
-        obj = json.loads(raw)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        obj = json.loads(raw, parse_constant=_not_json)
+    except (OSError, UnicodeDecodeError, ValueError) as e:      # json.JSONDecodeError 也是 ValueError
         errs.append(f"::error file={prop(label)}::讀取失敗：{e}")
         return None
     if not isinstance(obj, dict):
@@ -461,6 +466,11 @@ def check_version(root, errs):
             f"::error file={prop(manifest)}::需要 semver version（現在是 '{wc(version)}'）—— 缺了或格式不對時 "
             "cache 目錄名會退回 commit SHA 或 unknown，consumer 的 semver glob 定位不到這個 pack"
         )
+    elif m["build"]:
+        # Claude Code 建 cache 目錄時把 `+` 換成 `-`（2.1.358 實測）：`1.0.0+build.5` 裝成 `1.0.0-build.5`，
+        # collector 看目錄名，會把這個正式版當成 prerelease、輸給 `1.0.0` 與 `1.0.0-rc.1`。
+        errs.append(f"::error file={prop(manifest)}::pack 的 version '{wc(version)}' 帶 build metadata（`+` 之後那段）—— "
+                    "Claude Code 會把目錄名裡的 `+` 換成 `-`，使用者端就把它當成 prerelease。拿掉 `+` 之後那段")
 
 
 def _inside(path, repo_abs):
@@ -497,8 +507,13 @@ def check_marketplace_sync(root, errs):
     # 頂層缺 name／owner 時 `claude plugin marketplace add` 直接失敗，兩個 plugin 都裝不到。
     if not isinstance(mp_obj.get("name"), str) or not mp_obj["name"]:
         errs.append(f"::error file={prop(mp)}::頂層沒有 name（非空字串）—— Claude Code 拒絕加入這個 marketplace")
-    if not isinstance(mp_obj.get("owner"), dict):
+    elif re.search(r"\s", mp_obj["name"]):
+        errs.append(f"::error file={prop(mp)}::頂層的 name {wc(repr(mp_obj['name']))} 含空白 —— Claude Code 拒絕加入這個 marketplace")
+    owner = mp_obj.get("owner")
+    if not isinstance(owner, dict):
         errs.append(f"::error file={prop(mp)}::頂層沒有 owner（物件）—— Claude Code 拒絕加入這個 marketplace")
+    elif not isinstance(owner.get("name"), str) or not owner["name"]:
+        errs.append(f"::error file={prop(mp)}::頂層的 owner 沒有 name（非空字串）—— Claude Code 拒絕加入這個 marketplace")
     plugins = mp_obj.get("plugins", [])
     if not isinstance(plugins, list):
         errs.append(f"::error file={prop(mp)}::`plugins` 必須是陣列（現在是 {type(plugins).__name__}）"
@@ -545,6 +560,12 @@ def check_marketplace_sync(root, errs):
                 errs.append(f"::error file={prop(mp)}::entry name '{wc(entry['name'])}' 重複 —— "
                             "後出現的會蓋掉先出現的，你以為裝到的可能是另一個")
             entry_names.add(entry["name"])
+        # 只有 marketplace entry 這一側會被拒；plugin.json 自己的 author／keywords 型別不對仍裝得起來（2.1.358 實測）。
+        if "author" in entry and not isinstance(entry["author"], dict):
+            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 author 不是物件 —— Claude Code 拒絕安裝，要寫成 {{\"name\": …}}")
+        words = entry.get("keywords", [])
+        if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+            errs.append(f"::error file={prop(mp)}::{wc(entry.get('name'))} 的 keywords 不是字串陣列 —— Claude Code 拒絕安裝")
         rel = None
         if isinstance(src, str):
             if src.startswith("./"):
@@ -1324,6 +1345,10 @@ def check_lens_dir_shape(root, errs):
     if not d.is_dir():
         errs.append(f"::error::找不到 {d} —— 空的 pack 不貢獻任何東西")
         return []
+    if d.is_symlink():
+        errs.append(f"::error file={ann_path(d, root)}::lenses/ 自己不能是 symlink —— git 只記它指到哪裡，"
+                    "之後改了裡面的 lens，bump 閘門看不到，已安裝的使用者收不到新版")
+        return []
     good = []
     for p in sorted(d.iterdir()):                                        # READ-SITE 15/24
         rel = ann_path(p, root)
@@ -1484,6 +1509,10 @@ def check_csvs(root, errs, files):
             with path.open(newline="", encoding="utf-8-sig") as fh:        # READ-SITE 18/24
                 # strict：少一個右引號時，非 strict 的 csv 把後面幾列整段當成這一欄的內容、不報錯，
                 # 後面的 lens 就不見了，而合成後的那一列形狀仍然合法。
+                if "\0" in fh.read():       # csv 模組 3.11 起照收，之前拒收；解析器一律拒收
+                    errs.append(f"::error file={rel}::含 NUL 字元，不是文字檔或已經損壞 —— 解析器會拒收整份檔案")
+                    continue
+                fh.seek(0)
                 reader = csv.DictReader(fh, restkey="__extra__", restval=None, strict=True)
                 fieldnames = list(reader.fieldnames or [])
                 rows = list(reader)
@@ -1518,6 +1547,17 @@ def check_csvs(root, errs, files):
                         "多出來的值會被丟棄。最常見原因是 focus 裡的逗號沒有用雙引號包起來，"
                         "那會讓 focus 被截斷、後面的欄位整個錯位")
             continue
+        odd = []
+        for i, r in enumerate(rows, start=2):
+            for col in ("needsSrt", "override"):
+                raw = (r.get(col) or "").strip().lower()
+                if raw not in TRUTHY + FALSY:
+                    odd.append(f"第 {i} 列的 {col} 是 '{r[col]}'")
+        if odd:
+            errs.append(f"::error file={rel}::{wc('、'.join(odd))} 不是可辨識的真假值（1／true／yes 或 0／false／no、空白）—— "
+                        "解析器會拒收整份檔案。最常見原因是 focus 裡有逗號：focus 要整段用雙引號包住，"
+                        "逗號與雙引號之間不留空白，否則後半句會掉進這一欄")
+            continue
         for r in rows:      # 先照解析器去頭尾再檢查：key 前面的 BOM 會讓撞名看不出來，那條 lens 卻一個 agent 都不會派
             r["key"], r["focus"] = ((r.get(c) or "").strip(_BLANK) for c in ("key", "focus"))
         # #33 verify R5：先前這裡對「任一欄是 None」（列比 header 短）一律 error —— 那是
@@ -1538,8 +1578,8 @@ def check_csvs(root, errs, files):
             if (r["key"] or "").lstrip().startswith("#"):
                 errs.append(f"::error file={rel}::key 以 '#' 開頭 —— CSV 沒有註解語法，"
                             "這一列會變成一條真的 lens 送進 reviewer prompt")
-            if not r["key"].isprintable():
-                errs.append(f"::error file={rel}::key {wc(ascii(r['key']))} 含換行、控制字元或看不見的字元（零寬、雙向控制）"
+            if not r["key"].isprintable() or HIDDEN.search(r["key"]):
+                errs.append(f"::error file={rel}::key {wc(ascii(r['key']))} 含換行、控制字元或看不見的字元（零寬、雙向控制、變體選擇符…）"
                             "—— 報表上會看起來像另一條 lens")
 
         profile = path.stem
@@ -1635,12 +1675,6 @@ def check_csvs(root, errs, files):
                   f"它的審閱裡，只會在 /ensemble-compose --base {wc(profile)} 時被載入"
                   f"（那是該 skill 的接線缺口 —— 前例見 #40；主 plugin 的 test/skill-lens-wiring.bats 對 ensemble-*-review 的 SKILL.md 做結構檢查 —— 不是本 pack 的問題）。"
                   f"**本檢查是掃 SKILL.md 文字的啟發式，可能誤判，請人工確認**")
-
-        for r in rows:
-            for col in ("override", "needsSrt"):
-                raw = (r.get(col) or "").strip().lower()
-                if raw and raw not in TRUTHY + FALSY:
-                    emit(f"::warning file={rel}::{col}='{wc(r[col])}' 不是可辨識的真假值 —— 會被當成 false")
 
 
 # 封閉列舉，且是**兩份規格的一份**：另一份是 `.github/workflows/test.yml` 的 `on:` 觸發清單。

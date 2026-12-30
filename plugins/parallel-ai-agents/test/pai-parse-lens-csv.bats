@@ -175,3 +175,43 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   [ "$status" -eq 1 ]
   [[ "$output" != *'"key"'* ]]
 }
+
+@test "認不得的 needsSrt／override 值 → exit 1 並點名第幾列、哪一欄；多半是 focus 的逗號沒包好，欄位數沒超過 header（#41）" {
+  # 只多一個逗號：focus 剩「看熱路徑」，後半句落在 needsSrt。左引號前多一個空白：CSV 不把它當引號，同樣從逗號切開。
+  for row in 'perf,看熱路徑, 特別是迴圈' 'perf, "看熱路徑, 特別是迴圈"' 'perf,"看熱路徑",,maybe'; do
+    printf 'key,focus,needsSrt,override\nok,f1,yes,no\n%s\n' "$row" > "$CSV"
+    run "$BIN" "$CSV"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'第 3 列'* && "$output" == *'不是可辨識的真假值'* && "$output" != *'"key"'* ]]
+  done
+  [[ "$output" == *"override 是 'maybe'"* ]]
+}
+
+@test "認不得的值很長或很多列時，訊息只取開頭與前五處（訊息會整段進報表）（#41）" {
+  python3 - "$CSV" <<'PY'
+import sys
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write("key,focus,needsSrt,override\n")
+    for i in range(9):
+        f.write(f"k{i},看熱路徑,{'後' * 3000}尾,\n")
+PY
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [ "$(printf '%s' "$output" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8")))')" -lt 700 ]
+  [[ "$output" == *'第 2 列的 needsSrt'*'第 6 列的 needsSrt'*'等 9 處'*'focus 要整段用雙引號包住'* ]]
+  [[ "$output" != *'第 7 列'* && "$output" != *尾* ]]
+}
+
+@test "含 NUL → exit 1（各版 Python 的 csv 模組不一致，這裡一律拒收）" {
+  printf 'key,focus\nperf,"查\0效能"\n' > "$CSV"
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *NUL* ]]
+}
+
+@test "輸出固定是 UTF-8，不跟著語系變" {
+  printf 'key,focus\nperf,檢查效能\n' > "$CSV"
+  PYTHONIOENCODING=latin-1 run "$BIN" "$CSV"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *檢查效能* ]]
+}

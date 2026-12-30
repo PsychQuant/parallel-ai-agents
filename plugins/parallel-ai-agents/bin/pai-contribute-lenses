@@ -48,6 +48,10 @@ COLUMNS = ["key", "focus", "needsSrt", "override"]
 PROFILE = re.compile(r"[a-z0-9][a-z0-9-]*")             # 會被接成檔名；與 pai-collect-lens-layers 的 PROFILE_NAME 相同
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")     # 會進分支名，也會逐字進 reviewer prompt
 FLAG = ("", "0", "false", "no", "1", "true", "yes")     # needsSrt／override 欄認得的值（去空白、不分大小寫）
+# 畫面上看不見、類別卻不是 Cc／Cf 的字元。與 pai-lenses 的 validate.py 同一行（test_validate.py 對帳）
+HIDDEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+# 變體選擇符、ZWNJ／ZWJ 接在 emoji 或文字後面各出現一個是正常寫法（U+FE0F 接 ZWJ 也是）；連著好幾個就能把一整句話藏進 diff
+HIDDEN_RUN = re.compile("(?:%s|[\u200c\u200d]){2,}" % HIDDEN.pattern)
 MAX_TITLE = 200                                         # GitHub 的 PR 標題上限是 256 字
 
 
@@ -148,7 +152,9 @@ def pick_local(path, keys, env):
     for key in keys:
         if key not in values:
             raise Stop(f"{label} 的 {key} 沒有 focus")
-        hidden = sorted({f"U+{ord(c):04X}" for c in values[key]["focus"] if unseen(c)})
+        focus = values[key]["focus"]
+        runs = [r for r in HIDDEN_RUN.findall(focus) if r != "\ufe0f\u200d"]
+        hidden = sorted({f"U+{ord(c):04X}" for c in [c for c in focus if unseen(c)] + [c for r in runs for c in r]})
         if hidden:
             raise Stop(f"{label} 的 {key}，focus 裡有看不見的字元：{'、'.join(hidden)}。"
                        "讀 diff 的人看不到它們，審閱者卻會收到；刪掉再重跑")
@@ -371,6 +377,8 @@ def parse_args():
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):              # 語系不是 UTF-8 時，印中文會以 traceback 結束
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     profile, keys, reasons = parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP):          # 轉成一般的結束，下面的 finally 才清得到臨時目錄
         signal.signal(sig, lambda number, _: sys.exit(128 + number))
