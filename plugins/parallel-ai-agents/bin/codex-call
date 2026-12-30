@@ -370,6 +370,8 @@ final class UsageAttempt {
     private let start = DispatchTime.now()
     private let lock = NSLock()
     private var requestID: String?
+    private var responseID: String?
+    private var conflictingIDs = false
     private var terminal: String?
     private var sawError = false
     private var ended = false
@@ -430,6 +432,7 @@ final class UsageAttempt {
                        _ poll: String = UUID().uuidString) {
         var row: [String: Any] = ["kind": source, "at": at, "poll_id": poll, "rate_limits": limits]
         row["request_id"] = requestID
+        row["response_id"] = responseID
         row["account"] = account
         UsageJournal.append(row, attempt: id, phase: source + "-" + UUID().uuidString)
     }
@@ -449,21 +452,36 @@ final class UsageAttempt {
             if limits.count > 1 { meter(limits, "stream", UsageJournal.now()) }
             return
         }
-        guard ["response.completed", "response.incomplete", "response.failed", "response.cancelled", "error"].contains(type)
-        else { return }
+        guard type == "error" || type.hasPrefix("response.") else { return }
         let r = json["response"] as? [String: Any]
-        let status = String(type.dropFirst("response.".count))
+        let isTerminal = ["response.completed", "response.incomplete", "response.failed", "response.cancelled"].contains(type)
+        // Only provider response identifiers can tie a later, ID-less terminal
+        // to a replay. Item IDs and the request ID have different lifetimes.
+        let ids = [r?["id"], json["response_id"]].compactMap(UsageJournal.label)
+        guard isTerminal || type == "error" || !ids.isEmpty else { return }
         // Delegate callbacks are serial. Only the caller's hard timeout can race
         // this state. Never hold its lock across a journal write.
         lock.lock()
         if type == "error" { sawError = true; lock.unlock(); return }
-        guard terminal == nil else { lock.unlock(); return }
+        guard terminal == nil, !conflictingIDs else { lock.unlock(); return }
+        for id in ids {
+            if let previous = responseID, id != previous {
+                conflictingIDs = true
+                responseID = nil
+                lock.unlock()
+                log("usage ledger: conflicting response IDs; leaving usage unknown")
+                return
+            }
+            responseID = id
+        }
+        guard isTerminal else { lock.unlock(); return }
+        let status = String(type.dropFirst("response.".count))
         terminal = status
         lock.unlock()
         var row: [String: Any] = ["kind": "terminal", "at": UsageJournal.now(),
             "status": status, "usage": UsageJournal.counts(r?["usage"])]
         row["request_id"] = requestID
-        row["response_id"] = UsageJournal.label(r?["id"])
+        row["response_id"] = responseID
         row["model"] = UsageJournal.label(r?["model"])
         row["effective_tier"] = UsageJournal.label(r?["service_tier"])
         UsageJournal.append(row, attempt: id, phase: "terminal")
@@ -480,10 +498,11 @@ final class UsageAttempt {
         else if error?.domain == NSURLErrorDomain && error?.code == NSURLErrorCancelled { status = "cancelled" }
         else if http >= 400 { status = "http_error" }
         else if error != nil { status = "transport_error" }
-        else { status = terminal ?? (sawError ? "failed" : "missing_terminal") }
+        else { status = sawError ? "failed" : (terminal ?? "missing_terminal") }
         var row: [String: Any] = ["kind": "end", "at": UsageJournal.now(), "status": status,
             "elapsed_ms": (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000]
         row["request_id"] = requestID
+        row["response_id"] = responseID
         if http > 0 { row["http_status"] = http }
         lock.unlock()
         UsageJournal.append(row, attempt: id, phase: "end")
@@ -538,7 +557,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     private static let eventSeparator = Data([0x0A, 0x0A])   // "\n\n"
 
     // Split the buffered bytes into SSE events on the byte-level separator.
-    func drain() {
+    func drain(accountingOnly: Bool = false) {
         while let range = buffer.range(of: StreamCollector.eventSeparator) {
             let event = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
             buffer.removeSubrange(buffer.startIndex..<range.upperBound)
@@ -547,13 +566,12 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             // cases: a truncated prefix of a WELL-FORMED character (lead byte plus valid continuation bytes, e.g.
             // E4 B8) costs ONE U+FFFD; every other invalid byte costs one each — 80 80 80 and E0 80 80 cost three. Do not read this as
             // "no encoding errors can happen here".
-            processEvent(String(decoding: event, as: UTF8.self))
-            // KNOWN GAP (#100, not fixed by the framing change in #28): this bail aborts the drain within a
-            // single callback, so sibling events already in `buffer` go unprocessed. Left as-is
-            // deliberately — changing it only pays off together with the terminal-event policy, and
-            // that policy still lacks the backend trace it depends on. CRLF-separated events
+            processEvent(String(decoding: event, as: UTF8.self), accountingOnly: accountingOnly)
+            // #100: this callback stops updating the output at an error. Any
+            // siblings still buffered at EOF are inspected only for accounting.
+            // Changing which error wins still needs a backend trace. CRLF-separated events
             // ("\r\n\r\n") are likewise still not recognised; no backend is known to send them.
-            if streamError != nil { return }
+            if streamError != nil && !accountingOnly { return }
         }
     }
 
@@ -580,6 +598,16 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     // End-of-stream handling, shared by the delegate above and the --_selftest-stream replay so the
     // replay exercises the same completion path a live stream takes (#28).
     func complete(transportError error: Error?) {
+        // #100 keeps the existing error and output policy. A provider can still
+        // report usage in a sibling response.failed after an error. Inspect
+        // those bytes for accounting only, independently of TCP packet cuts.
+        if usage != nil && statusCode == 200 && streamError != nil && !buffer.isEmpty {
+            drain(accountingOnly: true)
+            if error == nil && !buffer.isEmpty {
+                processEvent(String(decoding: buffer, as: UTF8.self), accountingOnly: true)
+                buffer.removeAll()
+            }
+        }
         // Flush the last event only for a clean 200 finish. With a transport error the call fails anyway,
         // and processing a residual error event first would replace that error — losing, for example,
         // the NSURLErrorTimedOut classification. `statusCode == 200` is defense in depth: a non-200 body goes
@@ -594,7 +622,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         }
     }
 
-    func processEvent(_ event: String) {
+    func processEvent(_ event: String, accountingOnly: Bool = false) {
         let dataLines = event.split(separator: "\n", omittingEmptySubsequences: false)
             .compactMap { line -> String? in
                 guard line.hasPrefix("data:") else { return nil }
@@ -608,6 +636,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
         else { return }
 
         usage?.observe(type, json)
+        if accountingOnly { return }
         switch type {
         case "response.output_text.delta":
             if let delta = json["delta"] as? String { accumulated += delta }

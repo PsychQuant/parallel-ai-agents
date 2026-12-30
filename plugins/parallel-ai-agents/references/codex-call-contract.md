@@ -181,6 +181,23 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **base 硬化**（每次 `--detach`）：`~/.cache/codex-call` 與 `runs` 兩層各自 `lstat`——必須是真目錄（拒 symlink）、owner 必須是當前 uid、權限修正為 `0700`（`createDirectory` 不會修正預先存在的 0755，實測），**`chmod` 失敗也是失敗**（round 4 S2：原本被吞掉，「強制」曾是 best-effort）。任一不符 → detach 同步失敗。硬化**先驗上層再建 `runs/`**，拒絕前不在不受信目標下建任何東西（S4）。硬化只涵蓋這兩層：`~/.cache` 本身（含它是 symlink 到另一顆磁碟這種合法配置）屬 §6 第二列「caller 環境完整性」，run 樹會落在其目標且不受本工具的權限承諾涵蓋（S3）。
 - 為什麼不收路徑：round 2 verify（PR #47）證明「接受任意目錄 + 檔案存在性檢查」等於任意 PID kill / `rm -rf` 原語。id 只能解析到 HOME 之下的 0700 目錄，跨使用者偽造面消失。
 
+### 本機用量紀錄（PsychQuant/codex-pro#72）
+
+同步和 `--detach` 可另加 `--usage-project`、`--usage-task`、`--usage-issue`、
+`--usage-round`、`--usage-seat`、`--usage-call-id`。每個旗標接受一個短識別碼。
+請使用不含個資的代號，勿傳入提示詞、憑證或 run id。背景工作透過 `meta.json`
+的 `usage_attempt` 與 `usage_tags` 傳遞識別碼。
+
+每次模型 HTTP 請求在啟動前分配獨立的 attempt UUID。執行程式將觀測到的
+`start`、`header`、`stream`、`terminal` 和 `end` 事件寫入
+`~/.codex-call-usage/`。目錄權限為 0700，事件檔為 0600。清除 run 時保留紀錄。
+記帳失敗只產生診斷，不重送模型請求，也不更改結果檔與 stdout。
+
+若終態缺少 response ID，可沿用同一串流先前觀測到的 ID。若終態與先前的 ID 矛盾，
+用量留為未知。傳輸結束狀態與服務端終態分別保存。缺少終態時不得將用量記為零。
+錯誤後同批抵達的失敗收據只供記帳，不改寫對呼叫端回報的錯誤。
+額度快照描述整個帳戶，不能從相同的識別碼或時間推算單次請求扣款。
+
 ## 4. 生存與身分（為什麼 PID 重用不會誤殺）
 
 - worker 對 `<run>/lock` 持有 **`fcntl(F_SETLK)` POSIX record lock**，直到程序結束（含被 kill）。
