@@ -392,12 +392,15 @@ test('#124＋#137 agent() 當場 throw（不是回傳 rejected promise）時結�
   const found = { findings: [{ severity: 'LOW', title: 'kept', file: null, body: 'b' }], saved: true, cleaned: true }
   for (const label of ['checkpoint-init', 'review:security', 'codex', 'devils-advocate', 'scratch-cleanup']) {
     for (const message of ['boom', 'Workflow token budget exceeded (500000)']) {
-      const run = (agent) => rawRun({ agent, parallel: par, pipeline, phase: noop, log: noop, args: { profile: 'code', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' } })
-      const sync = await run((_p, o) => { if (o.label === label) throw new Error(message); return Promise.resolve(found) })
+      const run = (agent, parallel = par) => rawRun({ agent, parallel, pipeline, phase: noop, log: noop, args: { profile: 'code', file: '/x', codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/cc' } })
+      const throwing = (_p, o) => { if (o.label === label) throw new Error(message); return Promise.resolve(found) }
+      const sync = await run(throwing)
       const rejected = await run(async (_p, o) => { if (o.label === label) throw new Error(message); return found })
       assert.ok(sync.findings.some((f) => f.title === 'kept'), `${label}（${message}）：其他席次的 finding 不見了`)
-      const gist = (o) => [o.verdict, o.stats.retriedSeats, o.findings.map((f) => [f.severity, f.lens, f.title])]
+      const gist = (o) => [o.verdict, o.stats.retriedSeats, o.stats.reviewers, o.findings.map((f) => [f.severity, f.lens, f.title, f.body])]
       assert.deepEqual(gist(sync), gist(rejected), `${label}（${message}）：當場 throw 與 reject 的結果不同`)
+      // 不接住 throw 的 parallel 也一樣：引擎自己接，不靠 runtime
+      assert.deepEqual(gist(await run(throwing, async (thunks) => Promise.all(thunks.map((t) => t())))), gist(rejected), `${label}（${message}）：要靠 parallel 接住 throw`)
     }
   }
 })

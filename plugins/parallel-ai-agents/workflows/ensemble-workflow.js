@@ -2432,7 +2432,8 @@ if (replicas < requested) {
 const NO_RETRY_MESSAGE = /token budget|budget exceeded|usage limit|session limit|spend limit|limit reached|out of (?:extra )?usage|usage credits|quota|credit balance|billing|refusal|refused to|usage policy|content policy|content filter|(?:hit|reached) your (?:\w+ )?limit|cancell?ed|\babort|interrupt/i
 const retriedSeats = []
 // async: whether agent() throws or rejects when the budget is spent is not documented. The devil's-advocate and
-// scratch-cleanup are called from the script body, where a throw would discard every finding of the run.
+// scratch-cleanup are called from the script body, where a throw would discard every finding of the run; in a
+// thunk of parallel() it would skip the seat's own .catch, and with it the reason in the report.
 const callAgent = async (prompt, opts) => agent(prompt, opts)
 function agentRetryOnce(prompt, opts) {
   const again = (what) => {
@@ -2587,7 +2588,7 @@ function codexRepoNote(tree) {
 }
 const codexThunk = codexOn
   ? () =>
-      agent(codexPrompt(profile, A, CKPT), { schema: (codexMode(A) === 'repo' ? repoSchema : (x) => x)(CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA), label: 'codex', phase: 'review', model: AGENT_MODEL })
+      callAgent(codexPrompt(profile, A, CKPT), { schema: (codexMode(A) === 'repo' ? repoSchema : (x) => x)(CKPT ? CK_FINDINGS_SCHEMA : FINDINGS_SCHEMA), label: 'codex', phase: 'review', model: AGENT_MODEL })
         .then((r) => (r == null
           ? { lens: 'codex', codexSeat: true, findings: [], ok: false, agentFailure: { kind: 'skipped' } }   // → process gap
           : { lens: 'codex', codexSeat: true, findings: codexFindings(r.findings || []), ok: true, repoTree: parseRepoTree(r.repoTree), label: 'codex', resumed: r.checkpointState === 'RESUME', disabled: r.checkpointState === 'DISABLED' }))
@@ -2608,7 +2609,7 @@ const codexThunk = codexOn
 // plus one per retried seat (stats.retriedSeats).
 const initThunk = CKPT
   ? () =>
-      agent(initPrompt(CKPT, A), { schema: INIT_SCHEMA, label: 'checkpoint-init', phase: 'review', model: AGENT_MODEL, effort: 'low' })
+      callAgent(initPrompt(CKPT, A), { schema: INIT_SCHEMA, label: 'checkpoint-init', phase: 'review', model: AGENT_MODEL, effort: 'low' })
         .then((r) => (r == null ? { saved: false, detail: 'skipped' } : { saved: r.saved === true, detail: r.detail || '' }))
         .catch(() => ({ saved: false, detail: 'errored' }))
   : null
