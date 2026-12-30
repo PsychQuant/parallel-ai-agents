@@ -309,8 +309,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   並點名第幾列。原本照收，reviewer 只收到第一個逗號之前的字，錯位的值還可能被當成 `override`。pack 的 CSV 早就由 `validate.py`
   以同一個判定擋下，個人的 CSV 與 `--lens-file` 沒有這道檢查。多出來的欄全是空的（尾端多逗號）仍照收。
   少一個右引號也 exit 1：原本後面幾列會整段被吞進那一欄，那幾條 lens 就不見了。
+  - 欄位數沒有超過 header 時（focus 只多一個逗號，或左引號前多一個空白），後半句會掉進 `needsSrt`／`override`。這兩欄現在只收
+    `1`／`true`／`yes`、`0`／`false`／`no` 與空白，其他值 exit 1 並點名第幾列、哪一欄；原本當成 false 照收，`validate.py` 只印警告。
+    **原本在這兩欄寫 `on`、`y`、`x` 之類的個人 CSV 會整份載不進來**，照訊息改掉就好。
+    仍然看不出來的：後半句剛好是這幾個值之一，例如 `key,看 A, true`。
+  - 含 NUL 的檔一律 exit 1。`csv` 模組從 Python 3.11 起照收，之前拒收。
+- **報表不再印出帳號名（#41）**。collector 的警告與「本機可刪」提示寫的是個人 CSV 的完整路徑，skill 會原文印進報表，貼到 issue 或 PR 就公開了。
+  現在家目錄一律寫成 `~`。
+- **語系不是 UTF-8 時，三層 lens 照樣載入（#33）**。`LC_ALL=en_US` 這類設定下，collector 印中文會以 traceback 結束，兩層都沒了。
+- **`pai-list-profiles` 在 `TMPDIR` 含單引號、`#` 或 `%` 時不再失敗（#33）**。`/ensemble-contribute-lenses` 因此說「查不到上游的 profile 清單」。
 - **`validate.py` 補上幾種「CI 全綠、使用者卻裝不到或少了 lens」的寫法（#33）**：
-  - CSV 少一個右引號（同上）；`plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name`／`owner`。
+  - CSV 少一個右引號、`needsSrt`／`override` 是認不得的值、含 NUL（同上）；`plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name`／`owner`。
+  - 欄位在、但 Claude Code 不收：頂層 `name` 含空白、`owner` 沒有 `name`、entry 的 `author` 不是物件、`keywords` 不是字串陣列、JSON 裡有 NaN。
+  - pack 的版本帶 build metadata（`1.0.0+x`）。Claude Code 把 cache 目錄名裡的 `+` 換成 `-`，collector 會把這個正式版當成 prerelease。
+  - `lenses/` 自己是指到 repo 內別處的 symlink：git 只記它指到哪裡，之後改 lens 不 bump 也是綠的。
   - 字串 `source` 不以 `./` 開頭（`plugins/foo`、`github:o/r`、URL），以及 `{"source": "local"|"path"}`、缺 `source` 欄的物件：
     Claude Code 的 schema 都不收（以 `claude plugin validate` 2.1.358 實測），原本印「版本一致 ✓」、警告或靜默略過。
     遠端來源要寫成物件。`./`（plugin 就在 repo 根）是合法寫法，原本靜默略過，現在照樣比對。
@@ -319,7 +331,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 含 NUL、過長，或指向 symlink 迴圈的字串 `source` 不再讓整道閘門中途停下；訊息在每一版 Python 上都說「無法解析」與原因
     （3.14 的 `is_file()` 對這些錯誤一律回 False，只靠它會變成「該處沒有 plugin.json」）。
   - key 前面帶 BOM（把帶 BOM 的檔接在另一份後面）時也看得出撞名；解析器會去掉它，那條 lens 原本不會派出，檢查卻打勾。
-  - key 含換行、控制字元或看不見的字元（零寬、雙向控制）就報錯：這樣的 key 在報表上看起來像另一條 lens，撞名檢查也看不出來。
+  - key 含換行、控制字元或看不見的字元（零寬、雙向控制、變體選擇符、Hangul 空白）就報錯：這樣的 key 在報表上看起來像另一條 lens，撞名檢查也看不出來。
+    `/ensemble-contribute-lenses` 另外擋 focus 裡連著好幾個的變體選擇符（一個字後面可以藏一整句話）；emoji 與異體字用的單一個照收。
   - 取代的 built-in lens 標了 `needsSrt`、pack 這條沒標時印警告：它的 reviewer 不會收到「對照逐字稿」的指示，審閱照樣 PASS。
   - 「skill 沒接 collector」的警告改成只認命令那一行。派發模板的佔位符也寫著 `pai-collect-lens-layers`，原本把呼叫刪掉也不會警告。
 - **公共 pack 的 lens 不能叫 `checkpoint`、`codex`、`devils-advocate`、`harness`、`scratch`（#33）**。harness 用這幾個名字標自己的席次與 finding 來源，
@@ -372,7 +385,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **文件不再把 180 秒寫成 Workflow runtime 現在的 stall 門檻（#55）**。官方文件現在寫明：等工具執行的時間不算進 stall 時限，時限預設 10 分鐘（`CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS`，Claude Code 2.1.286 起也管 Workflow 的席次），單一席次可用 `stallMs` 調整；卡住的席次仍從同一份 prompt 重新開始，最多重來 5 次（<https://code.claude.com/docs/en/workflows>、<https://code.claude.com/docs/en/env-vars>）。`references/codex-call-contract.md` §2 改寫這一段，`ensemble-code-review`、`ensemble-academic-review` 與測試註解裡的 180 秒標明是 #37 當時的數字。engine 的行為沒有改：仍以 `--detach`／`--poll` 等 Codex，沒有設 `stallMs`。舊版本條目與 lint 的壞契約 fixture 是當時的紀錄，不改。
 - **審會議記錄時，逐字稿的說明不再套用講義的規則（#85）**。engine 對每個讀逐字稿的 lens 都寫「逐段對照講義」與「講義沒寫到就標 HIGH」，`ensemble-minutes-review` 的三席每次都收到，與「記錄本就該摘要」相反。現在這條規則只給講義的 `completeness`（用 `--include lecture.completeness` 拉進來時也有）；其他 lens 照自己的標準。
 - **runtime 已經試過六次才放棄的席次不再重派（#55、#124）**。Workflow runtime 自己會讓卡住的席次重來五次，六次都不成時 `agent()` 才失敗，錯誤的開頭是 `agent stalled on all 6 attempts`、`agent lost its reply on all 6 attempts` 或 `agent abandoned after 6 attempts`（<https://code.claude.com/docs/en/workflows>）。#124 的重派原本不認得這三種，會再派一次，等於再給六次。現在直接記為沒完成，HIGH integrity 照舊，也不列進 `stats.retriedSeats`。
-- **README 與 plugin 的 CLAUDE.md 列出全部六個 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。
+- **README 與 plugin 的 CLAUDE.md 列出全部 skill（#85）**。plugin 的 CLAUDE.md 漏了 `ensemble-minutes-review`，repo 根目錄的 README 只列 code、academic、lecture 三個，漏了 `ensemble-minutes-review`、`ensemble-compose`、`ensemble-eval`。新增 `test/skill-docs.bats`：`skills/` 底下每個目錄在兩個檔都要各有一列，缺了就紅；檢查本身先在拋棄式副本上證明會紅（多一個沒寫進文件的 skill、各少一列、名字是另一個 skill 的前綴、skills 目錄是空的）。
 - **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會跑 git 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
 - `test/codex-profile.bats` 與 `test/run.sh` 也先拿掉這些變數（#121）。在 linked worktree 的 `rebase --exec` 裡跑時，前者的 `rev-parse --show-toplevel` 印的是目前目錄而不是 repo root，5 案找不到 profile 而紅。`pai-iter-commit.bats` 的檢查改成涵蓋每一支會跑 git 的 bats 檔（原本只找字面 `git init`，漏掉 `git -C <目錄> …`）與 `run.sh`。
 - **解析 Codex 的 model 與 effort 時照 codex-pro 契約 2.0.0（#49）**。`references/codex-governance.md` 那段命令原本只照 1.x：從子目錄跑時讀不到 repo root 的 `.codex-pro/profile.yaml`，默默用別層的模型；重複或拼錯的 key 也照跑。裝的 codex-pro 附有自己的解析器（`references/resolve_profile.py`）時，現在直接用它：專案層往上找到 repo root，格式不合就停下並指出行號，與 codex-pro 自己的 skill 解析出同一個值。沒有那支解析器的 codex-pro 照舊。
@@ -1059,7 +1072,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     一律經 `wc()`；taint 網與 READ_SITES（19 → 24）照舊由 AST 測試機械核對，`ALLOWED_IMPORTS` 未動。
   - `bin/pai-list-profiles`：新增 `--json` 與 `PAI_HARNESS=-`（stdin）；未知參數改為 rc=2（先前任何參數都被忽略——
     CLI 契約變更，見下方 `### Changed`）。
-    `pai-list-profiles.bats` 15 個 case（`grep -c "^@test" test/pai-list-profiles.bats`）：標準形的兩個方向
+    `pai-list-profiles.bats` 16 個 case（`grep -c "^@test" test/pai-list-profiles.bats`）：標準形的兩個方向
     （key 順序／字串串接不影響輸出；focus 一個字、lens 順序都改變輸出）、函式值 fail-loud、stdin 與讀檔逐字相同、用法錯；
     verify R1 再加四條（own key `__proto__`、非有限數值、Map／class instance、undefined／null-prototype）。
   - #42 分支上測試由 144 增為 158 條（其中 3 條是 verify R1 加的）。
@@ -1328,7 +1341,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 67 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 18 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
+  本檔現為 70 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 20 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

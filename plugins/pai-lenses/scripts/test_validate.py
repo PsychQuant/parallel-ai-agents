@@ -780,6 +780,22 @@ class ValidateTest(unittest.TestCase):
                 rc, out = fx.run()
                 self.assertEqual(rc, 1, out); self.assertIn(f"頂層沒有 {key}", out)
 
+    def test_manifest_values_claude_code_rejects_are_errors(self):
+        """欄位在、但型別或內容 Claude Code 不收：先前全綠，使用者加不了 marketplace 或裝不了 pack（2.1.358 實測）。"""
+        def entry(key, value): return lambda d: d["plugins"][1].__setitem__(key, value)
+        for said, fn in (("含空白", lambda d: d.__setitem__("name", "parallel ai")),
+                         ("owner 沒有 name", lambda d: d.__setitem__("owner", {})),
+                         ("owner 沒有 name", lambda d: d.__setitem__("owner", {"name": ""})),
+                         ("author 不是物件", entry("author", "Alice")),
+                         ("keywords 不是字串陣列", entry("keywords", "lens")),
+                         ("keywords 不是字串陣列", entry("keywords", ["lens", 1])),
+                         ("NaN 不是合法的 JSON 值", lambda d: d.__setitem__("x", float("nan")))):
+            with self.subTest(said=said):
+                fx = Fixture(); self.addCleanup(fx.cleanup)
+                fx.edit_json(".claude-plugin/marketplace.json", fn)
+                rc, out = fx.run()
+                self.assertEqual(rc, 1, out); self.assertIn(said, out)
+
     # ---- CSV 形狀 ----
     def test_short_row_is_allowed_but_missing_focus_is_not(self):
         """R5：省略尾端可選欄是 pack README 明文允許、生產端也解析得了的寫法。"""
@@ -811,7 +827,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_key_with_invisible_characters_is_error(self):
         """零寬字元讓 key 看起來就是內建的 security，撞名檢查卻看不出來；換行與 ESC 會弄亂報表。"""
-        for ch in ("\u200b", "\u202e", "\x1b", "\n"):
+        for ch in ("\u200b", "\u202e", "\x1b", "\n", "\u3164", "\u2800", "\ufe0f", "\U000e0121"):
             with self.subTest(ch=ascii(ch)):
                 self.fx.write_lenses(f'key,focus\n"secu{ch}rity","f"\n')
                 self.assertRed(contains="看不見的字元")
@@ -824,16 +840,46 @@ class ValidateTest(unittest.TestCase):
         self.assertIn("取代", out)
 
     def test_truthy_agrees_with_the_parser_the_harness_reads(self):
-        """`TRUTHY` 與 `bin/pai-parse-lens-csv` 各寫一份。少認一個值，validator 就會把 README 允許的寫法當成沒標。"""
+        """`TRUTHY`／`FALSY` 與 `bin/pai-parse-lens-csv` 各寫一份。少認一個值，validator 就會把 README 允許的寫法當成沒標；
+        認不得的值兩邊都要拒收，否則 CI 放行的 pack 在使用者端整份載不進來。"""
         import validate as V
-        values = [f(v) for v in ("1", "true", "yes", "0", "false", "no", "", "on", "y", "t", "2", "是") for f in (str, str.upper, lambda x: f" {x} ")]
-        p = self.fx.dir / "truthy.csv"
-        p.write_text("key,focus,needsSrt,override\n" + "".join(f'k{i},"f",{v},{v}\n' for i, v in enumerate(values)), encoding="utf-8")
-        got = json.loads(subprocess.run([sys.executable, str(REPO / "plugins/parallel-ai-agents/bin/pai-parse-lens-csv"), str(p)],
-                                        capture_output=True, text=True, check=True).stdout)
+        def spell(values): return [f(v) for v in values for f in (str, str.upper, lambda x: f" {x} ")]
+        def parse(rows):
+            p = self.fx.dir / "truthy.csv"
+            p.write_text("key,focus,needsSrt,override\n" + rows, encoding="utf-8")
+            return subprocess.run([sys.executable, str(REPO / "plugins/parallel-ai-agents/bin/pai-parse-lens-csv"), str(p)],
+                                  capture_output=True, encoding="utf-8")
+        values = spell(("1", "true", "yes", "0", "false", "no", ""))
+        r = parse("".join(f'k{i},"f",{v},{v}\n' for i, v in enumerate(values)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
         self.assertEqual(len(got), len(values))
         for col in ("needsSrt", "override"):
             self.assertEqual([bool(l.get(col)) for l in got], [V._truthy(v) for v in values], col)
+        for v in spell(("on", "y", "t", "2", "是")):
+            for row in (f'perf,"f",{v},', f'perf,"f",,{v}'):
+                with self.subTest(row=row):
+                    self.assertEqual(parse(row + "\n").returncode, 1)
+                    self.fx.write_lenses("key,focus,needsSrt,override\n" + row + "\n")
+                    self.assertRed(contains="不是可辨識的真假值")
+
+    def test_hidden_characters_are_the_same_set_everywhere(self):
+        """「看不見、但 `isprintable()` 說可以印」的字元寫在三支工具裡；engine 遮外部文字時去掉的，key 檢查也要全部擋得到。"""
+        import validate as V
+        main = REPO / "plugins/parallel-ai-agents"
+        lines = {p.name: re.findall(r"^HIDDEN = .+$", p.read_text(encoding="utf-8"), re.M)
+                 for p in (PACK / "scripts/validate.py", main / "bin/pai-collect-lens-layers", main / "bin/pai-contribute-lenses")}
+        self.assertEqual({len(v) for v in lines.values()}, {1}, lines)
+        self.assertEqual(len({v[0] for v in lines.values()}), 1, lines)
+        for c in map(chr, range(0x110000)):
+            if V.HIDDEN.match(c):
+                self.assertTrue(c.isprintable(), f"U+{ord(c):04X} 由 isprintable() 擋，不用列")
+        js = (main / "workflows/ensemble-workflow.js").read_text(encoding="utf-8")
+        classes = re.findall(r"\.replace\(/(\[\\u(?:00AD|\{E0000\}).*?\])/gu?, ''\)", js)
+        self.assertGreaterEqual(len(classes), 2, "engine 的字元集換了寫法，這裡要跟著改")
+        stripped = re.compile("|".join(re.sub(r"\\u\{(\w+)\}", lambda m: "\\U" + m[1].zfill(8), c) for c in classes))
+        missed = [f"U+{i:04X}" for i in range(0x110000) if stripped.match(chr(i)) and chr(i).isprintable() and not V.HIDDEN.match(chr(i))]
+        self.assertEqual(missed, [])
 
     def test_replacing_a_transcript_lens_without_needsSrt_warns(self):
         """取代 `fidelity` 而忘了標 needsSrt，核心的忠實性 lens 就收不到「對照逐字稿」的指示，審閱照樣 PASS。"""
@@ -1333,11 +1379,19 @@ class ValidateTest(unittest.TestCase):
         # 「沒有任何合法」——只斷言那四個字分不出這道守衛。守衛的價值是**說對原因**（同 R13/R14 的兩個先例）。
         self.assertRed(contains="lenses/ 下沒有任何合法的 <profile>.csv")
 
-    def test_unrecognised_truthy_value_warns(self):
-        """`override=maybe` 會被當成 false —— 貢獻者以為標了。"""
-        self.fx.write_lenses('key,focus,needsSrt,override\nperf,"x",,maybe\n')
-        out = self.assertGreen(msg="無法辨識的真假值不該擋")
-        self.assertIn("不是可辨識的真假值", out)
+    def test_unrecognised_truthy_value_is_error(self):
+        """不只是 `override=maybe`：focus 的逗號沒包好、欄位數又沒超過 header 時，後半句掉進這兩欄，focus 被截斷而列數看起來都對。"""
+        for row, shown in (('perf,"x",,maybe', "第 2 列的 override 是 'maybe'"),
+                           ('perf,看熱路徑, 特別是迴圈', "第 2 列的 needsSrt 是 ' 特別是迴圈'"),
+                           ('perf, "看熱路徑, 特別是迴圈"', "第 2 列的 needsSrt 是 ' 特別是迴圈\"'")):
+            with self.subTest(row=row):
+                self.fx.write_lenses(f'key,focus,needsSrt,override\n{row}\n')
+                self.assertIn(shown, self.assertRed(contains="不是可辨識的真假值"))
+
+    def test_nul_in_csv_is_error_on_every_python(self):
+        """csv 模組 3.11 起照收 NUL，之前拒收；解析器一律拒收，CI 也要。"""
+        self.fx.write_lenses('key,focus\nperf,"查\0效能"\n')
+        self.assertRed(contains="NUL")
 
     # ---- 真源工具的失敗模式 ----
     def test_lister_succeeding_with_empty_output_is_error(self):
@@ -1556,6 +1610,23 @@ class ValidateTest(unittest.TestCase):
         out = self.assertRed(contains="落在 repo 外")
         self.assertNotIn("SECRET-HEADER-LINE", out, "目標檔內容不可進 CI annotation")
         self.assertNotIn("secret.csv", out, "repo 外的檔名也不可外洩")
+
+    def test_lenses_dir_itself_cannot_be_a_symlink_inside_the_repo(self):
+        """git 記的是 symlink 指到哪裡：指到 repo 內別處時，之後改裡面的 lens，bump 閘門看到的是「無變更」。"""
+        lenses = self.fx.repo / "plugins/pai-lenses/lenses"
+        lenses.rename(self.fx.repo / "shared-lenses")
+        lenses.symlink_to("../../shared-lenses", target_is_directory=True)
+        self.assertRed(contains="lenses/ 自己不能是 symlink")
+
+    def test_pack_version_with_build_metadata_is_error(self):
+        """Claude Code 把 cache 目錄名裡的 `+` 換成 `-`，正式版在 collector 眼裡變成 prerelease。主 plugin 沒有這個問題，不擋。"""
+        def bump(plugin, version):
+            self.fx.edit_json(f"plugins/{plugin}/.claude-plugin/plugin.json", lambda d: d.__setitem__("version", version))
+            self.fx.set_entry(plugin, version=version)
+        bump("parallel-ai-agents", "9.9.9+build.5")
+        self.assertGreen()
+        bump("pai-lenses", "1.0.0+build.5")
+        self.assertRed(contains="build metadata")
 
     def test_prerelease_with_glued_digits_warns(self):
         """`rc9` 這種把數字黏在字母後面的 identifier，semver 規定按 ASCII 比較 ——

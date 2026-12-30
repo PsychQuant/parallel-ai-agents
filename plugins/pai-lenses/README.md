@@ -63,7 +63,8 @@ security,"（取代內建的 security lens）……",,true
 | `needsSrt` | — | truthy 時這條 lens 的 prompt 會叫它逐段對照逐字稿，並附上路徑（`lecture`、`minutes` 用）。要對照逐字稿的 lens 漏標，就沒有人叫它去對照 |
 | `override` | — | truthy 時**取代**同 key 的既有 lens |
 
-truthy 判準：`1` / `true` / `yes`（不分大小寫）。空白或省略 = false。
+truthy 判準：`1` / `true` / `yes`（不分大小寫）。`0` / `false` / `no`、空白或省略 = false。其他任何值都會被拒收：
+多半是 `focus` 的逗號沒有包好，後半句掉進了這一欄。
 
 ### `override` 的語意
 
@@ -109,16 +110,16 @@ CI（`manifests-and-lens-pack`）會檢查（`scripts/validate.py`，貢獻者�
 
 | 閘門 | 擋什麼 |
 |---|---|
-| semver `version` | 缺了或格式不對 → cache 目錄名不是 semver，consumer 定位不到，pack 等同沒裝 |
+| semver `version` | 缺了或格式不對 → cache 目錄名不是 semver，consumer 定位不到，pack 等同沒裝；帶 build metadata（`1.0.0+x`）也不行，Claude Code 會把目錄名裡的 `+` 換成 `-`，看起來就成了 prerelease |
 | marketplace 版本**雙向**同步 | 只改一處 → 使用者收不到更新；有目錄沒 entry → 根本裝不到 |
-| manifest 必填欄 | `plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name` 或 `owner` → Claude Code 拒絕加入或安裝 |
+| manifest 必填欄 | `plugin.json` 缺 `name`、`marketplace.json` 頂層缺 `name`、`owner` 或 `owner.name`、`name` 含空白，entry 的 `author` 不是物件、`keywords` 不是字串陣列 → Claude Code 拒絕加入或安裝。這不是完整的 schema 檢查，改了 manifest 可以在本機跑 `claude plugin validate .` |
 | **改了 `lenses/*.csv` 必須 bump** | 版本沒變 → 使用者端不會收到這些 lens |
 | **改了層 ① `PROFILES` 必須 bump 主 plugin**（#42）| `plugins/parallel-ai-agents/workflows/ensemble-workflow.js` 的 `PROFILES` **求值後**有任何差異（新增／修改／刪除 lens、focus 純錯字、lens 順序、`title`/`daFocus`/`codex*` 等 profile 級欄位）而 `parallel-ai-agents` 的版本沒增加 → 使用者端收不到。原始碼排版與 `PROFILES` 以外的 harness 改動不算 |
-| **撞名** | 與 built-in 同 key 且未標 `override` → harness 判為 `ignored`，那條 lens 一個 agent 都不會派；同檔內重複 key 同理；`codex`、`devils-advocate`、`harness`、`scratch` 是 harness 自己的席次名，不能當 key |
+| **撞名** | 與 built-in 同 key 且未標 `override` → harness 判為 `ignored`，那條 lens 一個 agent 都不會派；同檔內重複 key 同理；`checkpoint`、`codex`、`devils-advocate`、`harness`、`scratch` 是 harness 自己的席次名，不能當 key |
 | `override` 撞名 | 不擋，但印 warning —— 它會讓一條 built-in lens 從所有人的審閱裡消失 |
 | 檔名是既有 profile | 真源查 `bin/pai-list-profiles`（**不是** `builtin-lenses.csv`，那是由 lens 產生的投影）|
-| CSV 形狀 | 少一個右引號（後面的 lens 會被吞進這一欄）、欄位數不符、header 重複欄位、未知欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus`、0 條 lens、`key` 是誤複製進來的註解列、整份複製 catalog 的 header（`profile,key,focus`）|
-| `lenses/` 目錄形狀 | 不能有子目錄、副檔名必須**小寫** `.csv`、不能有 symlink、不能有隱藏的 `.csv`；目錄不存在或沒有任何合法 `.csv` 也是 error |
+| CSV 形狀 | 少一個右引號（後面的 lens 會被吞進這一欄）、欄位數多於 header、`needsSrt`／`override` 是認不得的值、含 NUL、`key` 含看不見的字元、header 重複欄位、未知欄（`overide` 這種 typo 會讓整欄靜默失效）、缺 `key`/`focus`、0 條 lens、`key` 是誤複製進來的註解列、整份複製 catalog 的 header（`profile,key,focus`）|
+| `lenses/` 目錄形狀 | 不能有子目錄、副檔名必須**小寫** `.csv`、不能有 symlink（`lenses/` 自己也不能是）、不能有隱藏的 `.csv`；目錄不存在或沒有任何合法 `.csv` 也是 error |
 | marketplace `source` | 字串只能以 `./` 開頭（Claude Code 不收其他寫法），遠端來源用物件；不含 `..`；解析後必須落在 repo 內（絕對路徑／`..`／symlink 都擋）|
 | manifest 型別 | `plugin.json` / `marketplace.json` 必須是 JSON **物件**、`plugins` 必須是陣列 —— 合法 JSON 但型別錯會讓 validator 整支 crash 而印不出任何 annotation |
 
@@ -182,7 +183,7 @@ plugin 程式碼，信任邊界就在 PR 審查。`key` 與 `focus` 照舊逐字
 | `key` | 它也逐字進 prompt 第一行。應該是一個短名，不是句子 |
 | `needsSrt` | 只決定 prompt 要不要叫這條 lens 逐段對照逐字稿，**不是能不能讀到的界線**：`minutes` 與 `lecture` 的每一條 lens，標不標都看得到逐字稿的路徑（存檔預設開啟，路徑就在 context 的第一行），裡面可能有第三方的原話。所以 `minutes.csv` 與 `lecture.csv` 的每一條都要當成讀得到逐字稿來審 |
 | `override` | 標了就會讓一條既有的 lens 從所有人的審閱裡消失。把被取代的那條找出來對照，理由要寫在 PR 描述 |
-| 看不見的字元（零寬、雙向控制字元）| CI 只擋 `key` 裡的；`focus` 裡的 CI 不檢查，diff 畫面上不一定看得出來。用會顯示它們的編輯器打開檔案 |
+| 看不見的字元（零寬、雙向控制、變體選擇符…）| CI 只擋 `key` 裡的；`focus` 裡的 CI 不檢查（`/ensemble-contribute-lenses` 備分支時會檢查，手動貢獻不會），diff 畫面上不一定看得出來。用會顯示它們的編輯器打開檔案 |
 
 **這個決定擋不住的**：
 

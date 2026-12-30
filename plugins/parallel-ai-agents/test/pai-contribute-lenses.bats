@@ -741,6 +741,20 @@ PY
   [ "$status" -eq 0 ]
 }
 
+@test "focus 裡連著好幾個變體選擇符（能藏一整句話）、Hangul 空白 → exit 1；emoji 與異體字用的單一個照收" {
+  for c in '😀\357\270\200\357\270\201\363\240\204\200' '\343\205\244\343\205\244' '\342\200\215\342\200\215'; do
+    printf 'key,focus\nperf,"查'"$c"'效能"\n' > "$MINE/code.csv"
+    contribute code perf
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"看不見的字元"* ]]
+  done
+  no_clone
+  # ❤️‍🔥 是 U+FE0F 接 ZWJ；葛󠄀 是漢字接一個 U+E0100
+  printf 'key,focus\nperf,"查 \342\235\244\357\270\217\342\200\215\360\237\224\245 葛\363\240\204\200 效能"\n' > "$MINE/code.csv"
+  contribute code perf
+  [ "$status" -eq 0 ]
+}
+
 @test "r1 L7 沒選到的列引號寫錯 → 說出讀到第幾行，讓人知道不是選的那一列" {
   printf 'key,focus\nperf,查效能\nother,"a "b" c"\n' > "$MINE/code.csv"
   contribute code perf

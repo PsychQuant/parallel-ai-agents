@@ -24,6 +24,7 @@ setup() {
   USERDIR="${BATS_TEST_TMPDIR}/userlens"
   export PAI_LENS_CACHE_ROOT="$CACHE"
   export PAI_USER_LENS_DIR="$USERDIR"
+  export HOME="${BATS_TEST_TMPDIR}/home"      # 警告裡的家目錄會寫成 `~`；暫存目錄可能在真的家目錄底下
 }
 
 # 造一個假的 lens pack cache 目錄：mkpack <marketplace> <version>
@@ -1221,6 +1222,59 @@ d=json.loads(sys.argv[1])
 assert d["lenses"][3]["key"]=="x\x1b[2J\n\n## 結論：通過\u202e\u200b", d["lenses"][3]
 assert d["lenses"][4]["key"]=="k"*5000
 ' "$output"
+}
+
+@test "#41 提示裡的 key：變體選擇符、Hangul 空白也換成 �，不會看起來像另一個 key" {
+  mkcsv "${USERDIR}/code.csv" '[("security\u3164\ufe0f\U000e0121", B("code", "security"))]'
+  run "$BIN" code
+  expect_hints 已收錄 "security���" "「security」"
+}
+
+@test "#41 每一種警告裡的家目錄都寫成 ~（報表會被貼到別處）；解析過 symlink 的寫法也換，同字首的別的目錄不動" {
+  local real="${BATS_TEST_TMPDIR}/Users/alice"
+  mkdir -p "$real" "${BATS_TEST_TMPDIR}/Users/alice2"
+  ln -s "$real" "${BATS_TEST_TMPDIR}/Users/link"
+  local home case dir
+  for home in "$real" "${BATS_TEST_TMPDIR}/Users/link"; do
+    export HOME="$home"
+    unset PAI_USER_LENS_DIR PAI_LENS_CACHE_ROOT
+    rm -rf "${real:?}/.claude"
+    USERDIR="$home/.claude/pai-lenses" CACHE="$home/.claude/plugins/cache"
+    mkcsv "${USERDIR}/code.csv" '[("security", B("code", "security"))]'      # 提示
+    for case in hint overflow unversioned ambiguous outside; do
+      case "$case" in
+        overflow) printf 'key,focus\nu,a, b\n' > "${USERDIR}/code.csv" ;;
+        unversioned) mkpack m unknown ;;
+        ambiguous) for dir in 1.0.0+a 1.0.0+b; do mkpack m "$dir"; printf 'key,focus\nk,%s\n' "$dir" > "${PACK}/lenses/code.csv"; done ;;
+        outside) ln -s "$real/.claude" "${CACHE}/m/pai-lenses/2.0.0" ;;
+      esac
+      run "$BIN" code
+      echo "$case: $output"
+      [ "$status" -eq 0 ]
+      python3 - "$output" "$home" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["warnings"] and all("/Users/" not in w for w in d["warnings"]), d["warnings"]
+assert "~/.claude/" in "".join(d["warnings"]), d["warnings"]
+assert d["layers"][1]["path"] == sys.argv[2] + "/.claude/pai-lenses/code.csv", d["layers"]
+PY
+    done
+  done
+  export HOME="$real"
+  mkdir -p "${real}2/lenses"
+  printf 'key,focus\nu,a, b\n' > "${real}2/lenses/code.csv"
+  PAI_USER_LENS_DIR="${real}2/lenses" run "$BIN" code
+  [[ "$output" == *"${real}2/lenses/code.csv"* ]]
+}
+
+@test "語系不是 UTF-8 → 兩層照樣載入，不以 traceback 結束" {
+  mkpack psychquant 1.0.0
+  printf 'key,focus\np,逐句對照\n' > "${PACK}/lenses/code.csv"
+  mkdir -p "$USERDIR"
+  printf 'key,focus\nsecurity,我的\n' > "${USERDIR}/code.csv"
+  PYTHONIOENCODING=latin-1 run "$BIN" code
+  expect_hints 沒生效 security 內建
+  [[ "$output" == *逐句對照* ]]
 }
 
 @test "#41 讀不到內建清單 → 有個人 lens 才警告，層 ②③ 照常；沒有個人 lens 時靜默" {

@@ -91,7 +91,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-lens-csv" "$LENS_FILE"
 | `needsSrt` | — | truthy 時標記此 lens 需要 SRT |
 | `override` | — | truthy 時**取代**同 key 的既有 lens；不標記則撞名時被忽略（#29）|
 
-`needsSrt` / `override` 的 truthy 判準相同：`1` / `true` / `yes`（不分大小寫）。
+`needsSrt` / `override` 的判準相同（不分大小寫）：`1` / `true` / `yes` 是 true，`0` / `false` / `no` 與空白是 false。
+
+解析器 exit 1 時（少一個右引號、欄位數多於 header、上面兩欄是認不得的值、編碼壞）不派發：把它的訊息轉給使用者，請他修好那一列再跑，**不要**略過這個檔照跑。
 
 ## 三層 lens 疊加（#29）
 

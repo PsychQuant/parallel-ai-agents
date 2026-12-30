@@ -83,6 +83,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" <profile>
 }
 ```
 
+`layers[].path` 是給程式用的完整路徑，含帳號名，**不要印進報表**；`warnings` 裡的家目錄已經寫成 `~`，照原文印。
+
 把 `lenses` **原樣** append 進 `args.customLenses`（`override` 欄必須保留 —— 它就是取代語意的載體；
 `_layer` 留著無妨，harness 只讀 `key`/`focus`/`needsSrt`/`override`）。若 skill 另有自己的
 custom lens（`--lens` / `--lens-file`），那些排在**後面**：撞名時先到的勝，所以與層 ②③ 同 key 的那一條不會派出，
@@ -177,7 +179,7 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 | `absent` | 沒裝 / 沒這個檔 | ❌ 靜默 |
 | `ok` | 正常 | ❌ |
 | `empty` | 檔案在、卻解析出 0 條（多半 header 打錯） | ✅ |
-| `corrupt` | 檔案在、卻讀不到（權限、懸空的 symlink、不是一般檔），或解析器非零退出（編碼壞、某一列的欄位數多於 header） | ✅ |
+| `corrupt` | 檔案在、卻讀不到（權限、懸空的 symlink、不是一般檔），或解析器非零退出（編碼壞、含 NUL、少一個右引號、某一列的欄位數多於 header，或 `needsSrt`／`override` 是認不得的值） | ✅ |
 | `unversioned` | 裝了 `pai-lenses` 但無可載入的 semver 目錄（`plugin.json` 缺 `version`，或目錄被略過） | ✅ |
 | `ambiguous` | 最高 semver 有兩個以上**非孤兒**目錄同序（只差 build metadata，或跨 marketplace 同版本），**且它們的 `lenses/` 不是逐檔相同** → 本層略過（#56、#78） | ✅ |
 
@@ -202,7 +204,7 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 - **比的對象是實際在跑的那一條**：同一個 key 在內建與 pack 都有時，pack 標了 `override` 就和 pack 的比，沒標就和內建的比。
   所以「已收錄」表示刪掉本機那條之後，這份內容照樣有人審：同 key 時跑的 lens 不變，換了 key 時少掉重複的那一份，
   被它取代的公共 lens 會恢復。和 pack 相同、但 pack 那條自己也被內建擋下時，那份內容沒在跑，說的是「沒生效」。
-- **提示裡的 key 是顯示用的**：壓成一行，看不見的控制與格式字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
+- **提示裡的 key 是顯示用的**：壓成一行，看不見的字元換成 `�`，超過 80 字元截斷；`lenses` 裡的 key 不動。
   同一個個人檔裡這個 key 不只一條時，提示寫出是第幾條（不算標題列與缺 `key`／`focus` 的列），只指那一條。
 - **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面三種情形上一條不保證成立，由 skill 的報表段處理：
   - `ensemble-compose` 的 `--include`、`--lens`、`--lens-file`。include 的 lens 排在層 ②③ 之前，會佔掉同名的 key；
@@ -265,6 +267,8 @@ marketplace 目錄本身看不進去時也一樣警告並略過（連裡面有�
 版本目錄以 semver 2.0.0 **整串**比對（`9.9.9.bak`、`01.0.0` 不是版本），排序依 §11（`0.3.0-rc.1` < `0.3.0`、
 `rc.9` < `rc.10`、`1.0.0-A` < `1.0.0-a`），與 `pai-lenses` 的 `scripts/validate.py` 同一套；比較的是**原始目錄名**（不做
 大小寫或空白正規化），`layers[].version` 回報的也是實際目錄名。
+Claude Code 建目錄時把版本裡的 `+` 換成 `-`（2.1.358 實測）：`1.0.0+build.5` 裝成 `1.0.0-build.5`，在這裡就是 prerelease，低於 `1.0.0`。
+所以 pack 的版本不能帶 build metadata（`validate.py` 會擋），上面說的「只差 build metadata」只會出現在手工建的目錄。
 數字只收 ASCII `[0-9]`（`9９.0.0` 不是版本）。注意 `9.9.9-not-a-real-version-just-a-prefix` **是**合法 semver
 （prerelease `not-a-real-version-just-a-prefix`），依規則它就是高於 `1.0.0` —— 這不是缺陷，是 semver 本身。
 
@@ -301,8 +305,10 @@ perf,"檢查每個 hot path 的時間複雜度與不必要的重算",,
 security,"（取代內建的 security lens）……",,true
 ```
 
-- `key` / `focus` 必填，其餘可選；`key` 不能是 `codex`、`devils-advocate`、`harness`、`scratch`（harness 自己的席次名）
-- `needsSrt` / `override` 用同一套 truthy 判準：`1` / `true` / `yes`（不分大小寫）
+- `key` / `focus` 必填，其餘可選；公共 pack 的 `key` 不能是 `checkpoint`、`codex`、`devils-advocate`、`harness`、`scratch`（harness 自己的席次名，
+  報表上會分不出是誰說的）。個人層不擋，但一樣會分不出來
+- `needsSrt` / `override` 用同一套判準（不分大小寫）：`1` / `true` / `yes` 是 true，`0` / `false` / `no` 與空白是 false，其他值整份檔案拒收，
+  訊息點名第幾列。多半是 focus 的逗號沒包好，後半句掉進這兩欄。後半句剛好是這幾個值之一時（`key,看 A, true`）看不出來
 - **一個 profile 一個檔**，profile 由檔名決定（`lenses/code.csv`）。層 ③ 也一樣，不合併成單一檔（#41 的決定）：
   兩層同格式，個人的檔可以整檔搬進 pack；代價是要寫好幾個 profile 時得分開編幾個檔
 - 解析一律走 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats 覆蓋），**不可** naive split ——

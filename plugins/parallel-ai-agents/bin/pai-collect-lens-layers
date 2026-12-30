@@ -21,6 +21,7 @@ CSV 解析一律委派 `bin/pai-parse-lens-csv`（BOM-safe、csv 模組、bats �
 
 `warnings` 除了各層損壞的警告，還有個人 lens（層 ③）與公共層（內建清單、已安裝的 pack）撞名或內容相同時的提示
 （#41，見 `public_layer_hints`）：以「提示：」開頭，只供報表照印；`lenses`／`layers` 不因此改變，也不動任何檔案。
+skill 會把 `warnings` 原文印進報表，所以裡面的家目錄一律寫成 `~`（完整路徑含帳號名）；`layers[].path` 是給程式用的完整路徑，不印。
 
 status 語意（對應 spec D5「缺席與損壞分開處理」）：
   absent       沒裝 → 靜默，不產生 warning
@@ -46,7 +47,8 @@ status 語意（對應 spec D5「缺席與損壞分開處理」）：
 標記以 lstat 探測（懸空 symlink 也算標記在）。探不了（目錄不可搜尋等 OSError）、版本目錄是 symlink、
 或解析後落在 cache 之外 → 該目錄略過並警告，不中斷（#56 verify R2）。
 
-version 是被選中的**實際目錄名**（含 prerelease／build 後綴），不是重組字串（#56）。
+version 是被選中的**實際目錄名**（含 prerelease／build 後綴），不是重組字串（#56）。Claude Code 建目錄時把版本裡的 `+` 換成 `-`
+（2.1.358 實測），所以帶 build metadata 的版本在這裡會變成 prerelease；pai-lenses 的 validate.py 因此不收帶 `+` 的 pack 版本。
 版本目錄名以 semver 2.0.0 **整串**比對，排序依 §11 —— 與 pai-lenses 的 validate.py 同一套。
 
 環境變數（測試注入用；預設值即正式路徑）：
@@ -108,6 +110,8 @@ PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 # 64 遠高於任何 PROFILES key，也遠低於任何檔案系統的上限。
 PROFILE_MAX_LEN = 64
 ORPHAN_MARKER = ".orphaned_at"
+# 畫面上看不見、類別卻不是 Cc／Cf 的字元。與 pai-lenses 的 validate.py 同一行（那邊的 test_validate.py 對帳）
+HIDDEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 KEY_SHOWN = 80      # 提示裡顯示的 key 的長度上限（shown_key）
 # `ambiguous` 補救文字的收斂條件補充（#78）：不必真的只剩一份，剩下的幾份內容相同就會直接載入。
 SAME_OK = "（或剩下的幾份 `lenses/` 逐檔相同 —— 那時不必再移除，會直接載入）"
@@ -361,7 +365,7 @@ def parse_csv(path):
         return [], "corrupt", f"lens CSV 不是一般檔（{path}）"
     proc = subprocess.run(
         [sys.executable, str(PARSER), str(path)],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8", errors="replace",
     )
     if proc.returncode != 0:
         return [], "corrupt", f"lens CSV 解析失敗（{path}）：{proc.stderr.strip()}"
@@ -401,9 +405,9 @@ def lens_content(lens):
 
 def shown_key(key):
     """提示裡顯示的 key（#41）。key 是 CSV 裡的任意文字、可能來自別人的 pack，而五個 skill 會把提示原文印進報表：
-    壓成一行，看不見的控制與格式字元（ESC、雙向、零寬）換成 �（換掉而不是去掉，才不會看起來像另一個 key），
+    壓成一行，看不見的字元（ESC、雙向、零寬、變體選擇符…）換成 �（換掉而不是去掉，才不會看起來像另一個 key），
     截到 KEY_SHOWN 字元。只影響提示，`lenses` 裡的 key 不動。"""
-    line = "".join("�" if unicodedata.category(c) in ("Cc", "Cf") and not c.isspace() else c for c in key)
+    line = "".join("�" if HIDDEN.match(c) or (unicodedata.category(c) in ("Cc", "Cf") and not c.isspace()) else c for c in key)
     line = " ".join(line.split())
     return line if len(line) <= KEY_SHOWN else line[:KEY_SHOWN] + "…"
 
@@ -461,7 +465,19 @@ def public_layer_hints(builtin, lenses, pack_version, user_csv):
     return hints
 
 
+def without_home(text):
+    """警告裡的家目錄換成 `~`：報表會被貼到別處，完整路徑帶著帳號名。家目錄自己可能是 symlink，解析前後的兩種寫法都換；
+    後面還接著檔名字元的不算（家目錄是 `/Users/al` 時，不動 `/Users/alice`）。"""
+    home = os.path.normpath(os.path.expanduser("~"))
+    for path in sorted({home, os.path.realpath(home)}, key=len, reverse=True):
+        if os.path.isabs(path) and path != os.sep:
+            text = re.sub(r"(?<![\w./-])" + re.escape(path) + r"(?![\w.-])", "~", text)
+    return text
+
+
 def main():
+    for stream in (sys.stdout, sys.stderr):      # 語系不是 UTF-8 時，印中文會以 traceback 結束，兩層都沒了
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if len(sys.argv) != 2:
         print("用法：pai-collect-lens-layers <profile>", file=sys.stderr)
         return 2
@@ -546,7 +562,7 @@ def main():
                             "載入不受影響。")
         warnings += public_layer_hints(builtin, lenses, pack_version, user_csv)
 
-    json.dump({"lenses": lenses, "layers": layers, "warnings": warnings},
+    json.dump({"lenses": lenses, "layers": layers, "warnings": [without_home(w) for w in warnings]},
               sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
     return 0
