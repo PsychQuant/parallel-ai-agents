@@ -579,10 +579,12 @@ const PEM_RE = /-----BEGIN [A-Z0-9 ]*-----[^\uE000]*?(?:-----END [A-Z0-9 ]*-----
 //   group 2 — double-quoted value ("token": "…", token="…");
 //   group 3 — single-quoted value ('client_secret': '…').
 // The value's END is found by scanQuotedEnd (a scanner, not a regex, so each value is walked once).
-// KV_SEP: the separator may run over a line break, and the next line may start with the `| ` that the
-// poll command puts in front of every continuation line of a FAILED reason (see codexPollCommand), or with
-// the `codex| ` that pai-codex-repo puts in front of every line of codex's log (#125).
-const KV_GAP = String.raw`(?:\s|(?<=\n)(?:codex)?\|)*`
+// KV_SEP: the separator may run over a line break, and the next line may start with prefixes that are not
+// part of the text: codex-call puts `| ` in front of every later line of what it quotes (sanitizeBackendText),
+// the poll command puts one more in front of every later line of a FAILED reason (codexPollCommand), and
+// pai-codex-repo puts `codex| ` in front of every line of the CLI's stderr (log_tail). At most three deep:
+// a bounded lookbehind keeps a long run of `| ` linear.
+const KV_GAP = String.raw`(?:\s|(?<=\n(?:\| ){0,2})(?:codex)?\|)*`
 const KV_SEP = `${KV_GAP}[:=]${KV_GAP}`
 const QUOTED_OPEN_RE = new RegExp(
   String.raw`(?<!\\)\\+"${SECRET_KEY}\\+"${KV_SEP}(\\+)"` +
