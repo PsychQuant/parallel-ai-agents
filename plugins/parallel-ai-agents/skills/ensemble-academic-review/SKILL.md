@@ -135,7 +135,7 @@ Arguments:
   --auto-iterate — v2.3.0+,啟動自治 round → fix → round 收斂迴圈(見下方 § auto-iterate 模式)
   --max-rounds N — `--auto-iterate` 的上限,default 12,clamp [1, 30]
   --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`,
-                           其他可選: `CONVERGED` (寬鬆 — 任一輪 Codex 給就停)
+                           其他可選: `CONVERGED` (寬鬆 — Codex 給 `CONVERGED` 或更強的 `PERMANENT_CONVERGENCE` 就停)
 
 如果沒有 FILE，問使用者。
 如果 --mode hybrid 但沒有 --prior，自動搜尋同目錄下的 review-round-*.md。

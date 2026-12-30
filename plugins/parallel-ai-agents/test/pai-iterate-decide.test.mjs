@@ -45,6 +45,21 @@ test('自訂 --converge-on CONVERGED → CONVERGED 即 halt', () => {
   assert.equal(action.reason, 'converged')
 })
 
+test('自訂 --converge-on CONVERGED → 更強的 PERMANENT_CONVERGENCE 也 halt、不套 fix', () => {
+  const { action } = run({ ...base, round: 3, verdict: 'PERMANENT_CONVERGENCE', convergeOn: 'CONVERGED' })
+  assert.equal(action.halt, true)
+  assert.equal(action.reason, 'converged')
+  assert.equal(action.applyFixes, false)
+})
+
+test('自訂 --converge-on CONVERGED → NEEDS_ITER 與 NONE 仍繼續', () => {
+  for (const verdict of ['NEEDS_ITER_3', 'NONE', '']) {
+    const { action } = run({ ...base, round: 3, verdict, convergeOn: 'CONVERGED' })
+    assert.equal(action.halt, false, verdict)
+    assert.equal(action.applyFixes, true, verdict)
+  }
+})
+
 test('NEEDS_ITER 中段 → continue、applyFixes、前進一輪', () => {
   const { action } = run({ ...base, round: 1, verdict: 'NEEDS_ITER_1' })
   assert.equal(action.halt, false)

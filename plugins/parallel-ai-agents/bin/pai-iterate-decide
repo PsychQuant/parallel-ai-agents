@@ -17,7 +17,8 @@
 //            nextRound:Int, nextMode:'independent'|'hybrid', nextFocus:Str, rotated:Bool }
 //
 // 語意忠實對應 SKILL.md 主迴圈：
-//   - verdict==convergeOn → break（halt，本輪「不」套 fix）。
+//   - 收斂 → break（halt，本輪「不」套 fix）。收斂 = verdict 等於 convergeOn，或 convergeOn 是 CONVERGED 而
+//     verdict 是更強的 PERMANENT_CONVERGENCE（整份都沒有問題，當然也包括這一輪的重點）。
 //   - 否則本輪套 HIGH fix + commit；focus_history 追加 (currentFocus,verdict)；
 //     末 3 筆同 focus 且皆 CONVERGED → focus 輪替到 pool 下一個（繞回）。
 //   - 迴圈 N+=1 後 while N<=max_rounds：故 nextRound>maxRounds → halt(reason max-rounds)，
@@ -43,6 +44,11 @@ function lastNSameFocusConverged(history, n, focus) {
   return history.slice(-n).every((h) => h.verdict === 'CONVERGED' && h.focus === focus)
 }
 
+// 標記達到使用者要的停止條件了嗎？
+function meets(verdict, convergeOn) {
+  return verdict === convergeOn || (convergeOn === 'CONVERGED' && verdict === 'PERMANENT_CONVERGENCE')
+}
+
 function decide(state) {
   const round = Math.floor(Number(state.round))
   const verdict = state.verdict == null ? '' : String(state.verdict)
@@ -58,7 +64,7 @@ function decide(state) {
   }
 
   // 1. 收斂 → break，本輪不套 fix、不前進
-  if (verdict === convergeOn) {
+  if (meets(verdict, convergeOn)) {
     return { halt: true, reason: 'converged', applyFixes: false, nextRound: round, nextMode: modeFor(round), nextFocus: currentFocus, rotated: false }
   }
 
@@ -109,4 +115,4 @@ function main() {
 if (require.main === module) {
   process.exit(main())
 }
-module.exports = { decide, modeFor, nextInPool, lastNSameFocusConverged, DEFAULT_POOL }
+module.exports = { decide, meets, modeFor, nextInPool, lastNSameFocusConverged, DEFAULT_POOL }
