@@ -58,7 +58,7 @@ profile() {
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [[ "$stderr" == *"0.6.0 < 0.7.0"* ]]
-  # claude plugin update 只跟本機的 marketplace 目錄比，不會先抓新的：少了第一步，它會說已經是最新版
+  # 2.1.358 的 claude plugin update 會自己先抓 marketplace 目錄；較舊的版本沒有確認過，所以兩步都寫
   [[ "$stderr" == *"claude plugin marketplace update codex-pro"*"claude plugin update codex-pro@codex-pro"* ]]
 }
 

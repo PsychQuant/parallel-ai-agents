@@ -20,7 +20,7 @@ if [ ! -f "$CP_DEFAULTS" ] || [ "$(printf '%s\n%s\n' "$MIN_CODEX_PRO" "$CP_VER" 
   echo "  安裝要兩步（先加 marketplace，再裝）：" >&2
   echo "    claude plugin marketplace add PsychQuant/codex-pro" >&2
   echo "    claude plugin install codex-pro@codex-pro" >&2
-  echo "  已經裝了但太舊，也是兩步（先更新 marketplace 目錄，否則會說已經是最新版）：" >&2
+  echo "  已經裝了但太舊，也是兩步（先更新 marketplace 目錄，再更新 plugin）：" >&2
   echo "    claude plugin marketplace update codex-pro" >&2
   echo "    claude plugin update codex-pro@codex-pro" >&2
   echo "  或不用 Codex：code-review、academic-review 加 --no-codex，compose、eval 拿掉 --codex，minutes-review 不加 Codex 那一席（codexEnabled=false，不需要 codex-pro）" >&2
