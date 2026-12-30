@@ -1,0 +1,40 @@
+# #79 的審查之後用隨機組合找到：命令名是字面的 `set`、`bash` 時，另外幾種選項的寫法。`set -o` 後面又是選項詞時 bash 不把它當選項名、照樣處理；子 shell 的選項只有一部分是字面時看不出來；
+# `--rcfile`、`--init-file` 會吃掉下一個詞，後面的選項還要看。bash 5.2 實跑：每一步都開了 xtrace、把 PR 文字印到 stderr。預設模式；`--strict` 的正面文法本來就不收。
+# EXPECT: rule-red
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: option word after a bare set -o
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o -x
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: option word after a bare set +o
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set +o -ex
+          : "$PR_TITLE"
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: partly literal option of a child shell
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          bash -e${Z:-x} -c ': "$PR_TITLE"'
+          echo x 2>&1 | python3 scripts/neutralise.py
+      - name: option after rcfile
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          bash --rcfile /dev/null -x -c ': "$PR_TITLE"'
+          echo x 2>&1 | python3 scripts/neutralise.py

@@ -1,0 +1,18 @@
+# `bypass-i84-nested-backticks` 的正向對照：反引號裡的反斜線去掉之後沒有重導向。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: s
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          A=`echo "a b" | awk '{print \$1}'`
+          B="`echo \"$A\" | sed 's/\\\\/x/'`"
+          C=`echo \`echo c\``
+          echo "$A$B$C" >> "$GITHUB_OUTPUT"
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

@@ -1087,10 +1087,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **長時間的突變測試不再撐大 macOS 的 `xcrun_db`，磁碟滿了造成的紅也不再記成殺掉**（#163）。
   - **`xcrun_db`**：macOS 的 `/usr/bin/python3` 是 xcode-select 的轉接程式，每次啟動查一份快取，鍵跟 `HOME` 的字串有關；`test/oracle.py` 每個 step 換一個 `HOME`，所以每次都多一筆、把整個檔重寫一次。
-    現在在 macOS 上，run 文字與 `env:` 的值都沒有提到家目錄（`HOME`、`~`、`cd`）的 step 共用 `/var/empty`；提到的照舊用自己的暫存目錄，仍會各多一筆。別的平台不變。
-    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 130 項，三個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
-  - **磁碟滿了**：`mutation_check.py` 的驗證指令紅的時候，輸出裡有「沒有空間」的錯誤（`Errno 28`、`ENOSPC`、超過配額），或跑完時可用空間低於 1 GiB，就報「靶壞」：rc=1、不寫進快取，快取裡同一個鍵的舊結果也刪掉。適用所有守備單位。
-    `--jobs` 的 worker 沒有回報結果時（當掉、被砍），它的副本下次用之前重新複製：先前留著一個突變過或截斷的檔，下一個拿到這份副本的靶會因為它而紅、記成殺掉。
+    現在在 macOS 上，run 文字與 `env:` 的值都沒有提到家目錄（`HOME`、`~`、後面沒有字面目錄的 `cd`、`git config --global` 的 `--global`）的 step 共用 `/var/empty`；提到的照舊用自己的暫存目錄，仍會各多一筆。別的平台不變。
+    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 130 項，七個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
+  - **磁碟滿了**：`mutation_check.py` 的驗證指令紅的時候，輸出裡有「沒有空間」的錯誤（`Errno 28`、`ENOSPC`、超過配額），或跑完時可用空間低於 1 GiB（總共不到 20 GiB 的檔案系統是總容量的二十分之一），就報「靶壞」：rc=1、不寫進快取，快取裡同一個鍵的舊結果也刪掉。適用所有守備單位。
+    `--jobs` 的 worker 沒有回報結果（當掉、被砍），或回報之後結束碼不是 0（還原檔案時失敗）時，它的副本下次用之前重新複製：先前留著一個突變過或截斷的檔，下一個拿到這份副本的靶會因為它而紅、記成殺掉。
   - **看不出來的**：中途滿過、跑完前又空出來，而錯誤訊息被測試吞掉。
   - **測試**：`test_validate.py` 加兩條，沒有這個改動時都不過。
   - **沒有做**：用 `xcrun_nocache=1`（每次要 1.1 秒）；「一分鐘少 6 GB」的直接原因 issue 裡沒有查出來，這裡也沒有查。
@@ -1110,9 +1110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `test/oracle.py` 讓 bash 跑同一段 run，逐一比對；多一個、少一個、名字或參數值不同都是分岔，rc=1。
   - **怎麼量**：命令不真的執行——外部命令與 builtin 都換成只記錄的替身。重導向仍是 bash 自己開檔，所以目標不在稽核的暫存目錄裡、或值說不準的 step 整個不跑，列成「沒有比」（fixture 裡有 1 個）；其餘的不碰主機與網路。看三樣東西：命令執行前 DEBUG trap 看到的 `BASH_COMMAND`，替身實際收到的參數，與跑完之後多出來的檔案（lint 沒認定的重導向目標）。
     每個 step 跑兩次，一次讓每個命令都成功、一次都失敗，`&&`／`||` 兩邊才都走得到。環境變數填一個帶空白、`;`、`|`、`$(…)` 與引號的值，斷詞錯了參數就對不上。
-  - **範圍**：不給檔案時比全部 fixture 與 repo 自己的 workflow；給檔案時比那些檔案，CI 的產生語料與文法語料因此也比到。三個都是 0 個分岔（fixture 至少要比到 270 個 step，少於就 rc=1，免得稽核空轉仍然綠）。
+  - **範圍**：不給檔案時比全部 fixture 與 repo 自己的 workflow；給檔案時比那些檔案，CI 的產生語料與文法語料因此也比到。只比正面文法收下的 step：fixture 273 個、repo 的 workflow 19 個（33 個 run step 裡）、產生語料 19 個（739 個裡，多數是預設模式的檔）、文法語料 100 個，都是 0 個分岔（fixture 至少要比到 270 個 step，少於就 rc=1，免得稽核空轉仍然綠）。
     lint 收下而沒有印出紀錄的 step 也算紅，repo 的 workflow 一個 step 都沒有比到也是；`ORACLE_LINT` 換成沒有 `--dump-names` 的 lint 時明說這一次沒有做。
-  - **比不到的**：參數裡有值說不準的（glob、未加引號的變數、`mktemp` 的結果）時，只比它前面的參數；`|` 與 `;` 認錯時兩邊執行的命令相同，看不出來；預設模式沒有斷詞器，不在範圍內。
+  - **比不到的**：參數裡有值說不準的（glob、未加引號的變數、`mktemp` 的結果）時，只比它前面的參數；`|` 與 `;` 認錯時兩邊執行的命令相同，看不出來；`trap` 動作裡的指派兩邊都不記；預設模式沒有斷詞器，不在範圍內。
   - **測試**：`oracle_selfcheck.py` 第 123～129 項，拿改壞的 lint（把 `;` 當普通字元、不擋變數名中間的續行、漏記指派、不印紀錄）確認稽核會紅；`oracle-inverted` 加九個突變靶。
     下面 #83 那一條的續行缺口，就是這個比對的雛形找到的。
 
@@ -1149,12 +1149,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   拿隨機組合的雙引號字串（單行與跨行的命令替換、反引號、`${X:-…}`）讓 bash 實跑、再與 lint 比，另外找到一種跟換行無關、更早就在的缺口，也擋下了：
   `"${X:-"$(…)"}"` 的內層引號被當成外層字串的結尾，沒加引號的 `${X:-"it's $(…)"}` 裡的單引號被當成引號，後面的命令替換都沒有剖析。
   七個亂數種子、每個約 3,000 段不重複的輸入，PR 文字真的印到 stderr 而 lint 放行的都是 0 段（改之前的樹在前三個種子放行 241 段）；比對腳本沒有放進存放庫。
+  審查又找到幾種引號，都擋下了：`"${V//'"'/}"`、`"${V#'`'}"` 裡被單引號包住的引號字元（樣式運算裡的單引號是真的引號，`:-` 裡的不是）、沒加引號的 `${X:-$'\''$(…)}` 與 `${X:-"${Y:-"}"}$(…)"}`、
+  `${X:-<(… >&2)}` 的 process substitution，以及巢狀的反引號（bash 先去掉 `` \` ``、`\$`、`\\` 的反斜線再剖析）。第一種也讓後面接 heredoc 或落單反引號的日常寫法被誤擋，一併修正。這幾種引號的隨機比對（10 個種子、每個 1,500 段）也是 0 段。
 - **`test/lint-ci-log-filter.sh` 預設模式：`opaque_cmd` 認得 `${X:-shopt} -so xtrace` 與 `${X:-set} -e${Y:-x}`**（#79）。命令名不是字面時，前一版只認 `set` 的單字母選項與 `-o NAME`；
-  現在也認 `shopt` 的選項字母（`o p q s u`）、`o` 不在最後的 `-eox pipefail`，以字面 `-` 開頭、展開之前只有這些字母的選項詞，以及只有一部分來自展開、或由大括號展開產生的選項名（`-o x${Y:-trace}`、`-so {xtrace,pipefail}`）。代價：`"$GIT" -C"$DIR"`、`"$CC" -o"$OUT"` 這類黏著寫的參數會被擋
-  （分開寫就放行，或整段包進 `{ …; } 2>&1 | python3 …neutralise.py`）。**仍不擋**：決定開不開 trace 的那個詞整個來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`），或選項開頭的 `-` 來自展開（`${Y:--}x`）——它與 `"$CMD" "$ARG"`
+  現在也認 `shopt` 的選項字母（`o p q s u`）、`o` 不在最後的 `-eox pipefail`，以字面 `-` 開頭、展開之前只有這些字母的選項詞，以及只有一部分來自展開、或由大括號展開產生的選項名（`-o x${Y:-trace}`、`-so {xtrace,pipefail}`）。代價：`"$GIT" -C"$DIR"`、`"$CC" -o"$OUT"` 這類黏著寫的參數會被擋（分開寫就放行），
+  `-o` 正後方拼得成 `verbose`／`xtrace` 的檔名也會（`"$CC" -o "v$VERSION"`、`-o "${name}e"`；前面加上目錄就放行，`restrict-i79-opaque-partial-option-name-costs`；別的位置的 `"v$VERSION"` 不擋）；或整段包進 `{ …; } 2>&1 | python3 …neutralise.py`。**仍不擋**：決定開不開 trace 的那個詞整個來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`），或選項開頭的 `-` 來自展開（`${Y:--}x`）——它與 `"$CMD" "$ARG"`
   形狀相同，一律擋會誤擋日常寫法；寫進規則層的已知不涵蓋第 4 條，以 `known-i79-opaque-whole-word-expansion` 與神諭的 `KNOWN_DISAGREE` 釘住。`--strict` 擋下全部這些形狀。
-  大括號展開產生的選項與命令也擋：`set -{e,x}`、`shopt -{s,o} xtrace`、`${X:-set} -{e,x}`、`{set,-x}`；參數裡的 `src/{a,b}.c`、`"$CC" -W{all,extra}`、`set -- {a,b}` 照收。
-  **仍不擋（已知不涵蓋第 5 條）**：命令名不是字面的 shell，`x` 與 `c` 合寫（`${X:-bash} -xc '…'`，形狀同 `"$CC" -xc file`）或接在 `env`、`exec`、`nohup` 這類字面的包裝命令後面。
+  大括號展開產生的選項與命令也擋：`set -{e,x}`、`shopt -{s,o} xtrace`、`${X:-set} -{e,x}`、`{set,-x}`，還有 `xtrac{d..e}`、清單裡夾著引號或 `{}` 的寫法，以及字面命令的 `set -o xtrac{e,}`、`bash {-x,-e}`、`env {SHELLOPTS=xtrace,A=1} bash`；參數裡的 `src/{a,b}.c`、`"$CC" -W{all,extra}`、`set -- {a,b}`、`bash {a,b}.sh`、`export {A,B}=1` 照收。
+  同一次檢查還找到三種更早就在的缺口，一併擋下：`set -o -x`（`-o` 後面又是選項詞時 bash 不把它當選項名）、`bash -e${Z:-x}`、`bash --rcfile FILE -x`。選項與選項名由大括號、部分展開隨機拼出來的 16,000 組，bash 真的開了 trace 而 lint 放行的是 0 組。
+  **仍不擋（已知不涵蓋第 5 條）**：命令名不是字面的 shell，`x` 與 `set` 沒有的啟動字母合寫（`${X:-bash} -xc '…'`、`-lx`，形狀同 `"$CC" -xc file`、`"$CC" a.o -lx`）或接在 `env`、`exec`、`nohup` 這類字面的包裝命令後面。
+  **這一批沒有做**：控制流程的正面文法（#82）會放寬 gate 收下的範圍，留給單獨的一輪；`test/opsweep.py` 全輪也沒有重跑（lint 的內嵌 Python 在 #79、#81、#83、#84、#90 都動過；這一批只更正了讓 `--list` 就停下的一個過期鍵）。
 
 - **`mutation_check.py` 的快取鍵不再隨訊息語系改變（#118）**。環境指紋記每一支 bash 的 `bash --version` 第一行原文；有翻譯檔的 bash（Homebrew 的 5.3）這一行在 `LANG=zh_TW.UTF-8` 下是翻譯過的字樣，同一台機器、同一棵樹、同一組工具只換語系，737 個靶的鍵就全部不同，帶快取的預設路徑變成沒有計畫的整輪重跑，輸出也看不出原因是語系。`tool_versions()` 的每一個探測（各支 bash、PATH 上的 `python3`、`/usr/bin/python3` 的 `--version`，以及 `/bin/sh` 的自報身分）現在都在固定的訊息語系下跑：`LC_ALL=C`，並拿掉 `LANGUAGE`（GNU gettext 最先看它）；其餘環境變數照呼叫者的（`PATH` 決定探測到哪一支）。
   - **取的預設，待維護者裁決**：記的仍是 `--version` 的第一行（含平台三元組），沒有改成只記 `$BASH_VERSION`。issue 的這一題沒有人回答；保留第一行的理由是它多記了平台，而且在 C 語系下是沒有翻譯的原文，量測鏈的 `LANG=en_US.UTF-8` 取到的也是原文，指紋字串預期不變。

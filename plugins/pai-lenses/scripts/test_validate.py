@@ -3500,9 +3500,12 @@ sys.exit(1 if red else 0)
             self.assertEqual(bool(M.disk_trouble(text, [HERE])), want, text)
         usage, real = collections.namedtuple("U", "total used free"), M.shutil.disk_usage
         try:
-            M.shutil.disk_usage = lambda p: usage(1, 1, M.MIN_FREE - (1 if str(p) == "b" else 0))
+            M.shutil.disk_usage = lambda p: usage(1 << 40, 1, M.MIN_FREE - (1 if str(p) == "b" else 0))
             self.assertEqual(M.disk_trouble("", ["a"]), "", "剛好在門檻上不算")
             self.assertIn("可用空間只剩 1023 MB", M.disk_trouble("", ["a", "b"]), "任何一個會寫的地方不夠就算")
+            M.shutil.disk_usage = lambda p: usage(800 << 20, 1, (40 << 20) - (1 if str(p) == "b" else 0))
+            self.assertEqual(M.disk_trouble("", ["a"]), "", "總共不到 1 GiB 的檔案系統永遠到不了 1 GiB，門檻是總容量的二十分之一")
+            self.assertIn("可用空間只剩 39 MB", M.disk_trouble("", ["b"]))
         finally:
             M.shutil.disk_usage = real
         with tempfile.TemporaryDirectory() as td:
@@ -3510,7 +3513,7 @@ sys.exit(1 if red else 0)
             def cached(name):
                 return list(json.loads((td / name).read_text())["results"].values())
             run, _calls = self._item_suite_harness(td, "神諭的靶（R51 → selfcheck 8）")
-            low = lambda p: usage(1, 1, 0)
+            low = lambda p: usage(1 << 40, 1, 0 if str(p) == tempfile.gettempdir() else 1 << 40)      # 只有暫存目錄滿了：會寫的地方不只 repo
             for disk, want, rc_want in ((real, "殺掉 1", 0), (low, "靶壞 1", 1)):
                 try:
                     M.shutil.disk_usage = disk
@@ -3552,9 +3555,9 @@ sys.exit(1 if red else 0)
             state[d] = "乾淨"
         def fake_run(cmd, **kw):
             i, d = cmd[cmd.index("--only") + 1], next(q for q in state if str(q) in cmd[1])
-            if i == "0":
+            if i in ("0", "2"):                                   # 2：回報了結果，之後還原失敗（檔案截斷）——結果照收，副本不能留
                 state[d] = "壞的"
-                return subprocess.CompletedProcess(cmd, 1, "", "OSError: [Errno 28]")
+                return subprocess.CompletedProcess(cmd, 1, "RESULT\t2\tkilled\n" if i == "2" else "", "OSError: [Errno 28]")
             return subprocess.CompletedProcess(cmd, 0, "RESULT\t%s\t%s\n" % (i, "survived" if state[d] == "乾淨" else "killed"), "")
         keep = (M.subprocess, M.shutil)
         try:
@@ -3563,8 +3566,8 @@ sys.exit(1 if red else 0)
                 got = M.run_parallel([0, 1, 2, 3], 1)
         finally:
             M.subprocess, M.shutil = keep
-        self.assertEqual([got[i][0] for i in range(4)], ["broken", "broken", "survived", "survived"], got)
-        self.assertIn("沒有回報結果", got[0][1]); self.assertIn("建不起來", got[1][1]); self.assertEqual(len(copies), 3, "副本只在用過壞的之後重建")
+        self.assertEqual([got[i][0] for i in range(4)], ["broken", "broken", "killed", "survived"], got)
+        self.assertIn("沒有回報結果", got[0][1]); self.assertIn("建不起來", got[1][1]); self.assertEqual(len(copies), 4, "副本只在用過壞的之後重建")
 
     def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
         """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""

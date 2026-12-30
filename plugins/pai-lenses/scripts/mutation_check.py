@@ -47,7 +47,7 @@
 5. **殺掉要是突變造成的，這一點只對 `oracle-inverted` 逐靶確認**（#120）。selfcheck 有項目在高負載下會紅。這個守備單位的靶，紅的項目要在未突變的樹上是綠的、
    在突變體上再跑一次仍然紅才算殺；分不出來時報「靶壞」、不進快取、rc=1。其他守備單位仍然是「驗證指令的結束碼不是 0 就算殺」；其中 `oracle` 守備單位跑的也是神諭，
    同樣有每個步驟的逾時，負載高時的紅不一定是突變造成的。
-6. **磁碟滿了的紅不算殺掉**（#163，所有守備單位）。驗證指令紅的時候，輸出裡有「沒有空間」的錯誤，或跑完時可用空間低於 `MIN_FREE`，就報「靶壞」、不進快取、rc=1。
+6. **磁碟滿了的紅不算殺掉**（#163，所有守備單位）。驗證指令紅的時候，輸出裡有「沒有空間」的錯誤，或跑完時可用空間低於 `MIN_FREE`（小的檔案系統按總容量的二十分之一），就報「靶壞」、不進快取、rc=1。
    可用空間只在跑完那一刻看：中途滿過、結束前又空出來，而錯誤訊息沒有留在輸出裡（被測的程式吞掉了）時看不出來。
 
 ## 一個踩過的坑
@@ -1293,8 +1293,8 @@ MUTATIONS += [
      '                cmd_pos = cmd_pos and line[i:i + 1] in ("", " ", "\\t")',
      '                cmd_pos = True', "lint"),
     ('_hidden_subs 呼叫點失去 case-aware（合併 r37b×r37c → good-r37c-dq-cmdsub-case-sameline）',
-     '            e = (_cmdsub_end_case(S, k) if dq else _cmdsub_end(S, k)) if c == "$" else _backtick_end(S, k)   # 雙引號裡認得 case（合併 r37b×r37c）',
-     '            e = _cmdsub_end(S, k) if c == "$" else _backtick_end(S, k)   # 雙引號裡認得 case（合併 r37b×r37c）', "lint"),
+     '            e = _backtick_end(S, k) if c == "`" else _cmdsub_end_case(S, k) if dq else _cmdsub_end(S, k)   # 雙引號裡認得 case（合併 r37b×r37c）',
+     '            e = _backtick_end(S, k) if c == "`" else _cmdsub_end(S, k)   # 雙引號裡認得 case（合併 r37b×r37c）', "lint"),     # #84 重新對位（process substitution 併進來）
     ('_word：掃描器把雙引號切成 code 時的識別分支關掉（R37 合併 r37b×r37c → good-r37c-dq-cmdsub-multiline-case）',
      '            if c == \'"\' and C[p + 1:e].strip():',
      '            if False:', "lint"),
@@ -1422,8 +1422,8 @@ MUTATIONS += [
      '            if s == "\\\\":\n                ch = S[p + 1] if p + 1 < n else ""',
      '            if False:\n                ch = S[p + 1] if p + 1 < n else ""', "lint"),
     ('`_word` 不剖析未引號反引號的內容（R37 → bypass-r37t8-backtick-word-stderr）',
-     '            sub, p = _lex(C, S, p + 1, "`")\n            subs.append(sub)',
-     '            sub, p = _lex(C, S, p + 1, "`")', "lint"),
+     '            else:\n                subs.append(sub)\n            literal = False',
+     '            literal = False', "lint"),     # #84 重新對位（反引號裡的反斜線先去掉）
     ('`_lex` 不認 process substitution `<(`／`>(`（R37 → bypass-r37t8-procsub-stderr-not-a-group）',
      '        if C.startswith("<(", p) or C.startswith(">(", p):   # process substitution：一個詞',
      '        if False:   # process substitution：一個詞', "lint"),
@@ -1649,7 +1649,7 @@ MUTATIONS += [
      '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)',
      '        if (any("\\0" in t for t in bundles)', "lint"),     # R40、#79 重新對位（單字母與合寫形式併成 bundles）
     ("lint: 非字面命令名的 `-o xtrace` 不 fail-closed（R39 → bypass-r39-xtrace-prefix-nonliteral-name-o-xtrace）",
-     '                or (any("o" in t for t in bundles) and any(_may_be_trace(t) for t in texts))):',
+     '                or (any("o" in t for t in bundles) and (set(texts) & _TRACE_OPTS or any(_may_be_trace(t) for t in names)))):',
      '                or False):', "lint"),     # R40、#79 重新對位（`-o` 併進合寫形式的判斷）
     ("lint: 非字面命令名的選項字母不限 `set` 的（R39 → good-r39-nonliteral-name-option-not-set-letters）",
      're.match(r"-(?:[%so]*|[opqsu]*)(?:\\0|\\Z)" % _SET_LETTERS, t)', 're.match(r"-[A-Za-z]*(?:\\0|\\Z)", t)', "lint"),     # R40、#79 重新對位（合寫 -…o）
@@ -2104,8 +2104,12 @@ MUTATIONS += [
      'echo "N 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'echo "X 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'oracle-inverted'),
     ('oracle: macOS 上每個 step 仍各換一個 `HOME`（#163 → selfcheck 130 的 SH1）',
      '"HOME": _step_home(d, [run, *(yaml_env or {}).values()])', '"HOME": d', 'oracle-inverted'),
-    ('oracle: 提到家目錄的 step 也用共用的 `HOME`（#163 → selfcheck 130 的 SH2～SH4）',
+    ('oracle: 提到家目錄的 step 也用共用的 `HOME`（#163 → selfcheck 130 的 SH2～SH6）',
      ' or any(HOME_MENTION_RE.search(str(t)) for t in texts):', ':', 'oracle-inverted'),
+    ('oracle: `~` 不算提到家目錄（#163 → selfcheck 130 的 SH2）', 'HOME_MENTION_RE = re.compile(r"HOME|~|', 'HOME_MENTION_RE = re.compile(r"HOME|', 'oracle-inverted'),
+    ('oracle: `cd` 不算提到家目錄（#163 → selfcheck 130 的 SH4）', '|--global\\b|\\bcd\\b(?![ \\t]+[^\\s;&|)#$-])")', '|--global\\b")', 'oracle-inverted'),
+    ('oracle: `--global` 不算提到家目錄（#163 → selfcheck 130 的 SH6）', '|~|--global\\b|', '|~|', 'oracle-inverted'),
+    ('oracle: `cd /` 也算提到家目錄（#163 → selfcheck 130 的 SH7）', '\\bcd\\b(?![ \\t]+[^\\s;&|)#$-])")', '\\bcd\\b")', 'oracle-inverted'),
     ('oracle: 判斷有沒有提到家目錄時不看 `env:` 的值（#163 → selfcheck 130 的 SH5）',
      '_step_home(d, [run, *(yaml_env or {}).values()])', '_step_home(d, [run])', 'oracle-inverted'),
     ('oracle: 注入探針不以 python3 真的結束碼再跑一輪（#97 → selfcheck 120 的 RM12）',
@@ -2677,33 +2681,53 @@ MUTATIONS += [
     ('_word：被切開的雙引號字串，變數名當成字面（誤擋；#84 → good-i84-dq-literal-parts-look-alikes 的 variable named like a trace option）',
      '                        m = _PARAM_RE.match(S, p)\n                        skel', '                        m = None\n                        skel', 'lint'),
     ("lint: 命令名的大括號展開不看（#79 → bypass-i79-brace-expansion 的 the whole command）", '        if _brace_expands(words[k]):', '        if False:', 'lint'),
-    ("lint: 命令名不是字面時，選項的大括號展開不看（#79 → bypass-i79-brace-expansion 的 option of a non-literal command）",
-     '_SET_LETTERS, a["code"]) and _brace_expands(a) for a in args):', '_SET_LETTERS, a["code"]) and False for a in args):', 'lint'),
     ("lint: set 的參數的大括號展開不看（#79 → bypass-i79-brace-expansion 的 option of a literal set）",
      '            if a is None or _brace_expands(args[i]):\n                self.hit("`set` 的參數', '            if a is None:\n                self.hit("`set` 的參數', 'lint'),
     ("lint: shopt 的參數的大括號展開不看（#79 → bypass-i79-brace-expansion 的 option of a literal shopt）",
      '            if a is None or _brace_expands(args[i]):\n                self.hit("`shopt` 的參數', '            if a is None:\n                self.hit("`shopt` 的參數', 'lint'),
     ("lint: 沒有逗號或 `..` 的大括號也當成展開（誤擋；#79 → good-i79-brace-expansion-look-alikes 的 arguments of ordinary commands）",
-     r'return re.search(r"\{[^{}]*(?:,|\.\.)", w["code"]) is not None', r'return re.search(r"\{", w["code"]) is not None', 'lint'),
+     r'return re.search(r"\{[^{}]*(?:,|\.\.)", t) is not None', r'return re.search(r"\{", w["code"]) is not None', 'lint'),
     ("lint: `-o` 的選項名只比整個詞（#79 → bypass-i79-opaque-partial-option-name 的 set -o with a partial name）",
-     'return t.strip("\\0") != "" and any(re.fullmatch(".*".join(map(re.escape, t.split("\\0"))), o) for o in _TRACE_OPTS)', 'return t in _TRACE_OPTS', "lint"),
+     'return t.strip("\\0") != "" and any(re.fullmatch(".*".join(map(re.escape, re.split("\\0+", t))), o) for o in _TRACE_OPTS)', 'return t in _TRACE_OPTS', "lint"),
     ("lint: 整個來自展開的 `-o` 選項名也當成 trace（誤擋；#79 → good-i79-opaque-option-look-alikes 的 `-o \"$OUT\"`）",
      'return t.strip("\\0") != "" and any(', 'return any(', "lint"),
     ("lint: `-o` 的選項名不看大括號展開（#79 → bypass-i79-opaque-partial-option-name 的 shopt -so with a brace list）",
-     '(_brace_alts(a["skel"] or "") if _brace_expands(a) else [a["skel"] or ""])', '[a["skel"] or ""]', "lint"),
+     '(_brace_alts(a["skel"] or a["code"]) if _brace_expands(a) else [a["skel"] or ""])', '[a["skel"] or ""]', "lint"),
     ("lint: 大括號太多組時當成什麼都不是（#79 → bypass-i79-opaque-partial-option-name 的 shopt -so with more brace groups than the lint expands）",
-     '        return ["xtrace"]\n', '        return []\n', "lint"),
-    ('_hidden_subs：`${…}` 裡的雙引號當成外層字串的結尾（#84 → bypass-i84-quotes-inside-param）', '            if open_[-1] == "{":\n                open_.append(c)', '            if False:\n                open_.append(c)', "lint"),
-    ('_hidden_subs：`${…}` 的 `}` 不收那一層（誤擋；#84 → good-i84-quotes-inside-param）', '        if c == "}" and open_[-1] == "{" and len(open_) > 1:', '        if False:', "lint"),
+     '            return [None]\n', '            return []\n', "lint"),
+    ('_hidden_subs：`${…}` 裡的雙引號當成外層字串的結尾（#84 → bypass-i84-quotes-inside-param）', '            if open_[-1] in "{p":\n                open_.append(c)', '            if False:\n                open_.append(c)', "lint"),
+    ('_hidden_subs：`${…}` 的 `}` 不收那一層（誤擋；#84 → good-i84-quotes-inside-param）', '        if c == "}" and open_[-1] in "{p" and len(open_) > 1:', '        if False:', "lint"),
     ('_hidden_subs：內層雙引號裡的 `}` 也收 `${…}` 那一層（#84 → bypass-i84-quotes-inside-param 的 literal brace inside the inner quotes）',
-     '        if c == "}" and open_[-1] == "{" and len(open_) > 1:\n            open_.pop()', '        if c == "}" and "{" in open_[1:]:\n            open_ = open_[:len(open_) - open_[::-1].index("{") - 1]', "lint"),
-    ("_hidden_subs：`${…}` 的雙引號裡，單引號也當成引號（#84 → bypass-i84-quotes-inside-param 的 apostrophe in a quoted default）", '        if c == "\'" and \'"\' not in open_:', '        if c == "\'" and not dq:', "lint"),
+     '        if c == "}" and open_[-1] in "{p" and len(open_) > 1:\n            open_.pop()', '        if c == "}" and "{" in open_[1:]:\n            open_ = open_[:len(open_) - open_[::-1].index("{") - 1]', "lint"),
+    ("_hidden_subs：`${…}` 的雙引號裡，單引號也當成引號（#84 → bypass-i84-quotes-inside-param 的 apostrophe in a quoted default）", '        if (not quoted or open_[-1] == "p") and S', '        if (not dq or open_[-1] == "p") and S', "lint"),
     ("lint: opaque_cmd 不認 shopt 的選項字母（#79 → bypass-i79-opaque-shopt-so）",
      're.match(r"-(?:[%so]*|[opqsu]*)(?:', 're.match(r"-(?:[%so]*)(?:', "lint"),
     ("lint: opaque_cmd 不看選項詞裡的展開（#79 → bypass-i79-opaque-nonliteral-option）",
      '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)', '        if (any(set(t) & set("xv") for t in bundles)', "lint"),
     ("lint: opaque_cmd 把展開之前的任何字都當成選項詞（#79 → good-i79-opaque-option-look-alikes 的 `-j$(nproc)`、`--out=`）",
-     '(?:\\0|\\Z)" % _SET_LETTERS, t)]', '" % _SET_LETTERS, t)]', "lint"),
+     '(?:\\0|\\Z)" % _SET_LETTERS, t):', '" % _SET_LETTERS, t):', "lint"),
+    # 審查找到的（同兩張 issue）
+    ("_hidden_subs：`\"${V//'\"'/}\"` 的單引號不當成引號（#84 → bypass-i84-single-quoted-dquote-in-param 前三步）", '        if (not quoted or open_[-1] == "p") and S', '        if not quoted and S', "lint"),
+    ("_hidden_subs：`\"${X:-'…'}\"` 的單引號整段跳過（#84 → bypass-i84-single-quoted-dquote-in-param 的 single quotes in a default）", '        if (not quoted or open_[-1] == "p") and S', '        if (not quoted or open_[-1] in "{p") and S', "lint"),
+    ("_hidden_subs：沒加引號的 `$'\\\\''` 當成普通單引號（#84 → bypass-i84-unquoted-param-default-quotes 的 ansi-c quoted single quote）", '                k += 2 if ansi and S[k] == "\\\\" else 1', '                k += 1', "lint"),
+    ("_hidden_subs：`${X:-<(…)}` 不剖析（#84 → bypass-i84-unquoted-param-default-quotes 的 process substitution）", '        psub = not quoted and S.startswith(("<(", ">("), k)', '        psub = False', "lint"),
+    ("_brace_end：不用掃描器的配對（#84 → bypass-i84-unquoted-param-default-quotes 的 brace inside nested double quotes）", '    e = _param_end(S, k - 2)\n    if e is not None:\n        return e\n', '', "lint"),
+    ("_bt_tokens：反引號裡的反斜線不去掉（#84 → bypass-i84-nested-backticks 的 nested backticks in a double-quoted string）", 'return _sub_tokens(re.sub(r\'\\\\([$`\\\\%s])\' % (\'"\' if dq else ""), r"\\1", text))', 'return _sub_tokens(text)', "lint"),
+    ("_word：反引號的內容有反斜線時照掃描器看到的剖析（#84 → bypass-i84-nested-backticks 的 plain nested backticks）", '                sub = None if "\\0" in S[q:p - 1] else _bt_tokens(S[q:p - 1], False)', '                pass', "lint"),
+    ("_word：被切開的雙引號字串裡，反引號的反斜線不去掉（#84 → bypass-i84-nested-backticks 的 multi-line backticks inside a string）", '                            sub = None if "\\0" in S[q:p - 1] else _bt_tokens(S[q:p - 1], True)', '                            pass', "lint"),
+    ("lint: 沒有逗號的一對大括號不先拿掉（#79 → bypass-i79-brace-expansion-unusual 的 literal pair of braces）", '    while t != prev:\n', '    while False:\n', "lint"),
+    ("lint: `{d..e}` 原樣留著（#79 → bypass-i79-brace-expansion-unusual 前兩步）", r't = re.sub(r"\{[^{}]*\.\.[^{}]*\}", "\0", t)', r't = t.replace("{", "<").replace("}", ">") if ".." in t else t', "lint"),
+    ("lint: 展開完還留著大括號的詞照字面比（#79 → bypass-i79-brace-expansion-unusual 的 quoted closing brace）", 'out.append(None if "{" in t or "}" in t else t)', 'out.append(t)', "lint"),
+    ("lint: 只有一部分來自展開的詞在任何位置都算（誤擋；#79 → good-i79-opaque-option-elsewhere）", 'any(_may_be_trace(t) for t in names)))):', 'any(_may_be_trace(t) for t in texts)))):', "lint"),
+    ("lint: `set -o` 的選項名不看大括號展開（#79 → bypass-i79-brace-expansion-literal-commands 前兩步）", 'nm, i = None if _brace_expands(args[i]) else args[i]["lit"], i + 1', 'nm, i = args[i]["lit"], i + 1', "lint"),
+    ("lint: `shopt -o` 的選項名不看大括號展開（#79 → bypass-i79-brace-expansion-literal-commands 的 second option name of shopt）", 'for nm in [None if _brace_expands(w) else w["lit"] for w in args[i:]]:', 'for nm in [w["lit"] for w in args[i:]]:', "lint"),
+    ("lint: 子 shell 的選項不看大括號展開（#79 → bypass-i79-brace-expansion-literal-commands 的 options of a child shell）", 'if _brace_expands(args[i]) and any(t is None', 'if False and any(t is None', "lint"),
+    ("lint: 子 shell 的 `-o` 選項名不看大括號展開（#79 → bypass-i79-brace-expansion-literal-commands 的 option name of a child shell）", 'nm = args[i]["lit"] if i < len(args) and not _brace_expands(args[i]) else None', 'nm = args[i]["lit"] if i < len(args) else None', "lint"),
+    ("lint: 子 shell 的腳本名由大括號展開也擋（誤擋；#79 → good-i79-brace-expansion-literal-commands）", 'any(t is None or t[:1] in ("-", "+", "\\0") for t in _brace_alts(', 'any(True for t in _brace_alts(', "lint"),
+    ("lint: `env` 的參數不看大括號展開（#79 → bypass-i79-brace-expansion-literal-commands 的 variables of env）", '        if bare and _brace_expands(w): ', '        if False: ', "lint"),
+    ("lint: `set -o` 後面的選項詞當成選項名（#79 → bypass-i79-literal-commands-option-words 前兩步）", 'if (args[i]["skel"] or "")[:1] in ("-", "+"):', 'if False:', "lint"),
+    ("lint: 子 shell 的選項只有一部分是字面也不管（#79 → bypass-i79-literal-commands-option-words 的 partly literal option）", 'if a is None and (args[i]["skel"] or "").startswith("-"):', 'if False:', "lint"),
+    ("lint: `--rcfile` 不吃掉下一個詞（#79 → bypass-i79-literal-commands-option-words 的 option after rcfile）", 'i += 2 if a in ("--rcfile", "--init-file") else 1', 'i += 1', "lint"),
 ]
 
 EXPECTED_SURVIVE = {
@@ -3112,8 +3136,11 @@ def disk_trouble(output, paths):
     m = DISK_FULL_RE.search(output)
     if m:
         return "驗證輸出裡有「%s」" % m.group(0)
-    free = min(shutil.disk_usage(p).free for p in paths)
-    return "跑完時可用空間只剩 %d MB（低於 %d MB）" % (free >> 20, MIN_FREE >> 20) if free < MIN_FREE else ""
+    for u in map(shutil.disk_usage, paths):
+        need = min(MIN_FREE, u.total // 20)      # 總共不到 20 GiB 的檔案系統按比例：800 MB 的 tmpfs 清得再空也到不了 1 GiB
+        if u.free < need:
+            return "跑完時可用空間只剩 %d MB（低於 %d MB）" % (u.free >> 20, need >> 20)
+    return ""
 
 
 def attribute_red(item, run_mutant, run_original):
@@ -3251,7 +3278,7 @@ def run_parallel(sel, jobs, named_first=True):
     """`--jobs N`（R39）：串行一輪 433 靶在高負載下要 6 小時以上，每改一版就等半天。每個 worker 拿一份 repo 副本
     （不含 `.git`——與 `git archive` 的量測副本同一個條件），在副本裡以 `--only i --worker` 跑單一個靶；副本同一時間只給
     一個靶用（`queue` 借還），本樹從頭到尾不被改寫。結果依 MUTATIONS 原順序彙整，摘要與串行相同。
-    worker 沒回報結果（當掉、被砍）一律算「靶壞」——fail-loud，不當成殺掉或存活。它的副本下次用之前重新複製（#163）：worker 可能停在還原之前（磁碟滿了時還原會失敗、檔案被截斷），
+    worker 沒回報結果（當掉、被砍）一律算「靶壞」——fail-loud，不當成殺掉或存活。結束碼不是 0 的 worker，副本下次用之前重新複製（#163）：worker 可能停在還原之前（磁碟滿了時還原會失敗、檔案被截斷），
     留著的話，之後拿到這份副本的別的守備單位會因為那個壞檔而紅、記成殺掉。"""
     root = PACK.parent.parent
     script = pathlib.Path(__file__).resolve().relative_to(root)
@@ -3275,6 +3302,8 @@ def run_parallel(sel, jobs, named_first=True):
                     dirty.discard(d)
                 r = subprocess.run([sys.executable, str(d / script), "--only", str(i), "--worker"] + ([] if named_first else ["--no-cache"]),
                                    capture_output=True, text=True)
+                if r.returncode:                 # 結果印出來之後還會把每個檔重寫一次，那時磁碟滿了檔案會被截斷：結果照收，副本不留
+                    dirty.add(d)
                 m = RESULT_RE.search(r.stdout)
                 if not m or int(m.group(1)) != i:
                     dirty.add(d)

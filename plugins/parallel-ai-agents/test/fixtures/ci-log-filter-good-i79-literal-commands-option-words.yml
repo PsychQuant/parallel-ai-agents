@@ -1,0 +1,20 @@
+# `bypass-i79-literal-commands-option-words` 的正向對照：`set -o` 後面沒有開 trace 的選項、子 shell 的腳本名來自展開。預設模式。
+# EXPECT: pass
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: s
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -o -e
+          set +o -u
+          SCRIPT=/dev/null
+          bash "$SCRIPT" -x
+          bash --rcfile /dev/null "$SCRIPT"
+          bash -e "$SCRIPT"
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

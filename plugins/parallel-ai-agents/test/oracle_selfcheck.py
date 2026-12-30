@@ -440,11 +440,11 @@ CHECKS = [
      ["比了 0 個 step，分岔 3 個", ("`--dump-names` 卻沒有這個 step 的紀錄", 3)],
      {"lint": ("    if DUMP_NAMES:                       # ", "    if False:                            # ")}),
     ("**執行名稱稽核：lint 沒有 `--dump-names` 時明說沒有做**（#83；本檔其他項目的替身 lint 都是這樣）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "names-benign.yml"], 0,
-     ["沒有 `--dump-names`：這一次沒有做執行名稱稽核", ("執行名稱稽核（`--strict`", 0)]),
+     ["沒有 `--dump-names`：這一次沒有做執行名稱稽核", ("執行名稱稽核（正面文法", 0)]),
     ("**執行名稱稽核：重導向的目標不能在稽核裡開的 step 不跑，列成「沒有比」**（#83）：目標在暫存目錄之外（NT1）、在 `mktemp` 的結果底下（NT2）、是空字串（NT3）、同一個名字先當檔案後當目錄（NT4）；對照 NT5 照比", {},
      [PROBES / "names-not-compared.yml"], 0, ["比了 1 個 step，分岔 0 個，沒有比 4 個", ("NT5 inside the scratch directory（", 0)]),
-    ("**macOS 上沒提到家目錄的 step 共用同一個 `HOME`**（#163；平台與共用的目錄由突變版模擬）：SH1 看得到共用的那個；`~`（SH2）、`$HOME`（SH3）、`cd`（SH4）、`env:` 的值（SH5）提到它的照舊用自己的暫存目錄", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
-     [PROBES / "shared-home-on-macos.yml"], 1, ["不一致 1（已知 0）", re.compile(r"\bSH1\b[^\n]*不一致：繞過", re.M)],
+    ("**macOS 上沒提到家目錄的 step 共用同一個 `HOME`**（#163；平台與共用的目錄由突變版模擬）：SH1 與只有 `cd /` 的 SH7 看得到共用的那個；`~`（SH2）、`$HOME`（SH3）、`cd`（SH4）、`env:` 的值（SH5）、`git config --global`（SH6）提到它的照舊用自己的暫存目錄", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
+     [PROBES / "shared-home-on-macos.yml"], 1, ["不一致 2（已知 0）", re.compile(r"\bSH1\b[^\n]*不一致：繞過", re.M), re.compile(r"\bSH7\b[^\n]*不一致：繞過", re.M)],
      {"oracle": ("def _step_home(own, texts, platform=sys.platform, shared=HOME_SHARED):", 'def _step_home(own, texts, platform="darwin", shared="/"):')}),
 ]
 

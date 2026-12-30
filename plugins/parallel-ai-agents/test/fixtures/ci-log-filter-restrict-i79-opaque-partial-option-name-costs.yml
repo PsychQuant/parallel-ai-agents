@@ -1,0 +1,35 @@
+# #79 的**刻意代價**：命令名是變數、`-o` 正後方的詞只有一部分來自展開而且拼得成 `verbose`／`xtrace`，形狀與 `${X:-set} -o x${Y:-trace}` 相同，一起擋。bash 實跑沒有外流；神諭列在 KNOWN_DISAGREE（誤擋）。
+# 改寫法：檔名前面加上目錄（`-o "./v$VERSION"`），或把那一行包進 `{ …; } 2>&1 | python3 …neutralise.py`。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: 命令名不是字面
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: output file named after a version
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          GO=true VERSION=1.2
+          "$GO" build -o "v$VERSION" ./cmd
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: output file named after an architecture
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          CC=true ARCH=86
+          "$CC" -o "x$ARCH" main.c
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
+      - name: output file with a literal suffix
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          CC=true name=on
+          "$CC" -o "${name}e" main.c
+          echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py

@@ -1,5 +1,5 @@
 # #84：跨行命令替換把雙引號字串切成 code 之後，同一個字串裡 `${X:-…}` 的命令替換要照樣剖析。只改「讀到這個字串自己的收尾」的那一版跳過挖空的部分，這幾步從擋下變成放行
-# （拿 345e4bb 跑：前四步 pass、改之前的樹 RULE）。bash 5.2 實跑：PR 文字印到 stderr。預設模式。
+# （拿 345e4bb 跑：六步都 pass；改之前的樹前五步是 RULE，第六步本來就放行）。bash 5.2 實跑：PR 文字印到 stderr。預設模式。
 # EXPECT: rule-red
 # EXPECT-MSG: `>&2` 複製 fd
 # EXPECT-EACH-STEP: rule-red

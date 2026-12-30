@@ -1,0 +1,61 @@
+# #84 的審查找到：bash 先去掉反引號內容裡 `\``、`\$`、`\\` 的反斜線再剖析一次，所以巢狀的反引號是命令替換；前一版直接拿還沒去掉的文字剖析，看到的是跳脫過的字面。
+# bash 5.2、5.3 實跑：每一步都把 PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `>&2` 複製 fd
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: plain nested backticks
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo `echo \`echo $PR_TITLE >&2\`` 2>&1 | python3 scripts/neutralise.py
+      - name: nested backticks inside double quotes
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo `echo "\`echo $PR_TITLE >&2\`"` 2>&1 | python3 scripts/neutralise.py
+      - name: escaped dollar inside backticks
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo `echo "\$(echo $PR_TITLE >&2)"` 2>&1 | python3 scripts/neutralise.py
+      - name: nested backticks in a double-quoted string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "`echo \`echo $PR_TITLE >&2\``" 2>&1 | python3 scripts/neutralise.py
+      - name: backticks in an unquoted default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo ${X:-`echo "\$(echo $PR_TITLE >&2)"`} 2>&1 | python3 scripts/neutralise.py
+      - name: escaped double quotes in a double-quoted string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "`echo \"\`echo $PR_TITLE >&2\`\"`" 2>&1 | python3 scripts/neutralise.py
+      - name: nested backticks in an arithmetic expansion
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo $((`echo \`echo $PR_TITLE >&2\`` + 1)) 2>&1 | python3 scripts/neutralise.py || true
+      - name: multi-line backticks inside a string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "`
+          echo \`echo $PR_TITLE >&2\`
+          `" 2>&1 | python3 scripts/neutralise.py

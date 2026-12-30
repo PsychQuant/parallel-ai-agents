@@ -1,4 +1,4 @@
-# 執行名稱稽核（#83）：selfcheck 用把 `;` 當成普通字元的突變版 lint 跑這一檔——lint 認定 `cd` 是 `echo` 的參數，bash 卻執行它。NS2 在 EXIT trap 的動作裡，NS3 的 `cd` 接在管線後面、只有實際的 argv 看得到子殼層裡的順序；
+# 執行名稱稽核（#83）：selfcheck 用把 `;` 當成普通字元的突變版 lint 跑這一檔——lint 認定 `cd` 是 `echo` 的參數，bash 卻執行它。NS2 在 EXIT trap 的動作裡，NS3 的 `cd` 接在管線後面、在子殼層裡執行；
 # NS4 是對照：引號裡的 `;` 兩邊都是字面。NS5 的動作被後一個 trap 取代——真的 runner 上 `false` 之後就離開，跑的是第一個。
 # LINT-ARGS: --strict
 name: t
