@@ -810,7 +810,7 @@ loop:
     # 6. 追加歷史（供下一輪 rotation 判定）
     focus_history += [ {focus: current_focus, verdict: verdict} ]
 
-    # 7. halt？（converged、max-rounds 或 no-verdict，由 decider 判）
+    # 7. halt？（converged、max-rounds 或 no-verdict，由 decider 判；Codex 因 429 或 401 失敗時也在這裡停）
     if action.halt:
         log("Halted: " + action.reason)   # 'converged' | 'max-rounds' | 'no-verdict'
         break
@@ -864,7 +864,7 @@ verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" |
 ```
 For each finding with severity=HIGH:
     parse 「file:line — issue description — suggested fix」
-    Apply via Edit tool;若 fix 模糊或 suggestion 帶推測,skip + 記進 skipped_fixes.log
+    Apply via Edit tool;若 fix 模糊、suggestion 帶推測,或查證後發現問題不成立,skip + 記進 skipped_fixes.log
 ```
 
 `skipped_fixes.log` 與 `review-round-{N}.md` 放在同一個目錄，一則一行：`<審閱識別碼>｜round {N}｜<席次>｜<file:line>｜<問題>｜<略過的原因>`。審閱識別碼是這次審閱開始時決定的那一個（`checkpointRun` 的 `-round-{N}` 之前那一段；Backend B 也決定一個）；數 HIGH 時只看這次審閱的行，上一次審閱留下的不算。
