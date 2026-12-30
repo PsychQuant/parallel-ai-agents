@@ -148,6 +148,18 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [[ "$legacy" == *"\`--srt\`"*"needsSrt"*"逐字稿路徑："*"分段讀取"*"沒給"* ]]
 }
 
+@test "ensemble-minutes-review：加 Codex 那一席時，寫出它不能替哪些 lens 背書（要逐字稿的全部），以及 .docx 先轉成文字檔（#73）" {
+  local f="$SKILLS/ensemble-minutes-review/SKILL.md" p k n=0
+  p="$(grep -F '**要加 Codex 那一席**' "$f")"
+  p="${p#*Codex 拿不到逐字稿}"
+  for k in $(sed -n 's/^| `\([a-z-]*\)` | ✓ |.*/\1/p' "$f"); do
+    n=$((n + 1))
+    [[ "${p%%背書*}" == *"\`$k\`"* ]] || { echo "沒寫到 $k"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+  grep -F '**要加 Codex 那一席**' "$f" | grep -qE '\.docx.*文字檔.*`file`.*原檔'
+}
+
 @test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {
   local f="$BATS_TEST_DIRNAME/../references/lens-layers.md" a n=0 sec
   for a in $(grep -oE "action: '[a-z]+'" "$BATS_TEST_DIRNAME/../workflows/ensemble-workflow.js" | sort -u | cut -d"'" -f2); do
