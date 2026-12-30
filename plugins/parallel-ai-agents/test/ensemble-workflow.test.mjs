@@ -1563,6 +1563,19 @@ test('#137 PATH 含空元素或相對項目時照樣解得了鎖：GNU find 會�
     writeFileSync(join(old, 'find'), '#!/bin/sh\nfor a in "$@"; do [ "$a" = -execdir ] && { echo "find: unrecognized: -execdir" >&2; exit 1; }; done\nPATH=${PATH#*:} exec find "$@"\n')
     chmodSync(join(old, 'find'), 0o755)
     const shallow = (d) => { mkdirSync(join(d, 'locked')); writeFileSync(join(d, 'locked', 'f'), 'x'); chmodSync(join(d, 'locked'), 0) }
+    // 解鎖的第一遍用固定的 PATH，遇不到上面那支替身；把固定的 PATH 也換掉，才測得到只剩第二遍（-exec）的系統
+    const only = (cmd) => {
+      assert.ok(cmd.includes('PATH=/usr/bin:/bin find'), '解鎖命令的寫法變了，這裡要跟著改')
+      return cmd.replaceAll('PATH=/usr/bin:/bin find', `PATH=${old}:/usr/bin:/bin find`)
+    }
+    const bare = { env: { TMPDIR: tmp, PATH: old + ':' + process.env.PATH } }
+    const bareDir = () => sh(only(setup), tmp, bare).out.match(/^PAI_SCRATCH (\/.+)$/m)?.[1]
+    shallow(bareDir())
+    assert.deepEqual(readdirSync(bareDir()), [], '沒有 -execdir 的 find：重跑建立命令沒有清空')
+    shallow(bareDir())
+    assert.match(sh(only(remove), tmp, bare).out, /^PAI_SCRATCH REMOVED$/m, '沒有 -execdir 的 find：席次的刪除命令刪不掉')
+    shallow(bareDir())
+    assert.match(sh(only(sweep), tmp, bare).out, /^PAI_SCRATCH CLEAN$/m, '沒有 -execdir 的 find：結尾的清理刪不掉')
     for (const [name, PATH] of [['結尾是空元素', process.env.PATH + ':'], ['含 .', process.env.PATH + ':.'], ['含 node_modules/.bin', 'node_modules/.bin:' + process.env.PATH], ['find 沒有 -execdir', old + ':' + process.env.PATH]]) {
       const env = { env: { TMPDIR: tmp, PATH } }
       const seatDir = () => sh(setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
@@ -1590,6 +1603,16 @@ test('#137 base 不是自己的真目錄（symlink）時：建立命令回 UNAVA
     const sweep = sweepOf(r.seen.get('scratch-cleanup'))
     const run = sweep.match(/r="\$b\/([^"]+)"/)[1]
     const seat = setup.match(/s="\$b\/[^/]+\/([^"]+)"/)[1]
+    // base 或 run 目錄自己沒有權限時看不到裡面：不能因此說已經刪掉
+    for (const d of [join(tmp, `pai-ensemble-scratch-${UID}`), join(tmp, `pai-ensemble-scratch-${UID}`, run)]) {
+      const own = sh(setup, tmp, env).out.match(/^PAI_SCRATCH (\/.+)$/m)[1]
+      chmodSync(d, 0)
+      assert.match(sh(remove, tmp, env).out, /^PAI_SCRATCH REMOVED$/m)
+      chmodSync(join(tmp, `pai-ensemble-scratch-${UID}`), 0o700)
+      chmodSync(join(tmp, `pai-ensemble-scratch-${UID}`, run), 0o700)
+      assert.ok(!existsSync(own), '印了 REMOVED，目錄卻還在')
+    }
+    rmTree(join(tmp, `pai-ensemble-scratch-${UID}`))
     const elsewhere = join(tmp, 'elsewhere')
     mkdirSync(join(elsewhere, run, seat), { recursive: true })
     writeFileSync(join(elsewhere, run, seat, 'keep'), 'x')
@@ -1702,13 +1725,15 @@ test('#137 呼叫端指定的暫存目錄與 mktemp 退路有同樣的三道保�
   for (const label of ['review:logic#1', 'review:logic#2', 'devils-advocate']) {
     const p = r.seen.get(label)
     const scratch = p.slice(p.indexOf('SCRATCH —'))
-    const caller = scratch.slice(0, scratch.indexOf('Otherwise:'))
+    const cut = scratch.indexOf('If your task names no such directory:')
+    assert.ok(cut > 0, `${label}：引擎目錄那一支沒有寫明適用的情形`)
+    const caller = scratch.slice(0, cut)
     const seat = scratchCmds(p).setup.match(/s="\$b\/[^/]+\/([^"]+)"/)[1]
     assert.ok(caller.includes('named `' + seat + '`'), `${label}：呼叫端目錄底下的子目錄沒有指定名稱，兩個 replica 可能取同名、互刪`)
     names.add(seat)
     assert.match(caller, /delete it[^.]*already there/, `${label}：接回或重派的席次沒有先清空上次留下的`)
     assert.match(caller, /begin every later shell call with `cd <[^>]+> \|\| exit 1`/, `${label}：呼叫端的目錄不在時，後面的命令會落在 session 的 repo`)
-    assert.match(caller, /cannot be created[^.]*`mktemp -d`/, `${label}：呼叫端的目錄不能用時沒有退路`)
+    assert.match(caller, /cannot be deleted, or the new one cannot be created[^.]*`mktemp -d`/, `${label}：舊目錄刪不掉或呼叫端的目錄不能用時沒有退路`)
     // 引擎的目錄不能用、改用 mktemp -d 的那一支也一樣
     const fallback = scratch.slice(scratch.indexOf('If it prints `PAI_SCRATCH UNAVAILABLE`')).split('.')[0]
     assert.match(fallback, /`mktemp -d`[^.]*\|\| exit 1/, `${label}：改用 mktemp -d 時沒有要求 cd 失敗就停`)

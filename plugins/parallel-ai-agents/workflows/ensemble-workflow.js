@@ -1028,6 +1028,7 @@ function scratchFor(dirKey, ckDir, runLabel) {
       [
         SCRATCH_BASE_SH + `; s="$b/${run}/${seat}"`,
         'if [ -O "$b" ] && [ ! -L "$b" ]; then',
+        '  chmod 700 "$b"; [ -L "${s%/*}" ] || chmod 700 "${s%/*}" 2>/dev/null', // without it the test below cannot see $s
         '  ' + SCRATCH_UNLOCK_SH('s'),
         '  rm -rf -- "$s"',
         'fi',
@@ -1060,7 +1061,7 @@ function scratchFor(dirKey, ckDir, runLabel) {
 // below it"); two places that both claim to be the only one cannot both be obeyed. Only the task text
 // counts, not the context, which is DATA. The seats share such a directory, hence a sub-directory per seat,
 // with the engine's name for it: CLEANUP tells a seat to delete its whole throwaway directory. The
-// `|| exit 1` and the fallback are the ones of the engine's own directory; SAFETY says neither.
+// fallback is the one of the engine's own directory; SAFETY names none.
 // scratch-cleanup does not reach a caller's directory; the caller removes it.
 function scratchSection(sc, label) {
   const seat = fileTag(label)
@@ -1071,8 +1072,9 @@ function scratchSection(sc, label) {
       'directory for temporary files or probes, that one wins: run neither command below, and take as the ' +
       'throwaway directory SAFETY and CLEANUP speak of a sub-directory of your own inside it, named `' + seat + '`: ' +
       'delete it by its absolute path if it is already there (an earlier, interrupted attempt of this seat), create ' +
-      'it, and begin every later shell call with `cd <its absolute path> || exit 1`. If it cannot be created there, ' +
-      'use `mktemp -d` instead, in the same way. Otherwise: do not choose a name or a location ' +
+      'it, and begin every later shell call with `cd <its absolute path> || exit 1`. If the old one cannot be deleted, ' +
+      'or the new one cannot be created, use `mktemp -d` instead, in the same way. If your task names no such directory: ' +
+      'do not choose a name or a location ' +
       'of your own and do not call `mktemp`. A seat that only reads files needs no such directory: then run ' +
       'neither command below. When you first need to run or reproduce something, create the directory with ' +
       'exactly this command (it also empties what an earlier, interrupted attempt of this seat left there):',
@@ -1083,7 +1085,7 @@ function scratchSection(sc, label) {
       "so that nothing runs in the session's directory when the scratch directory is missing. If it prints " +
       '`PAI_SCRATCH UNAVAILABLE`, fails, or prints no `PAI_SCRATCH` line, use `mktemp -d` instead, with the same ' +
       '`cd <that path> || exit 1`, and apply the CLEANUP rule to that directory. If you created the scratch ' +
-      'directory, run exactly this command before you return your findings — every path in it ends in a name fixed by the engine and cannot be empty or ' +
+      'directory, run exactly this command, without the `cd`, before you return your findings — every path in it ends in a name fixed by the engine and cannot be empty or ' +
       'relative, so it is within the SAFETY rule. It prints `PAI_SCRATCH REMOVED` or `PAI_SCRATCH LEFT <path>`:',
     '```bash',
     sc.remove(seat),
