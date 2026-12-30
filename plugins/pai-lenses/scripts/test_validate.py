@@ -27,7 +27,7 @@ mutation」，CHANGELOG 寫「十個 mutation 逐一確認轉紅」。**那三�
 重新錨定成所有 payload 一起拿掉，並補 `oracle_selfcheck.py` 的 `payload-after-failing-command` 項目）。**所以最終量測不能用改動之前的樹。**
 R40 最終（`git archive 8f2d21a`）：464 個靶 → 461 殺 / 0 存活 / 3 預期存活 / 0 靶壞，75.9 分鐘 / 464 靶 = 每靶 9.8 s；
 當時同一棵樹立刻重跑：464 靶全部沿用快取、203 秒。耗時不是效能指標，只是這一輪真的跑了多久。
-快取的 key 是「守備單位名稱＋突變後被改寫檔的**原文**＋守備單位讀得到的輸入的雜湊＋執行環境指紋（跑本工具的 python 版本、每一支候選 bash 與 PATH 上 bash 的路徑與版本、PATH 上的 `python3`、PyYAML、platform、`/proc`、`/bin/sh` 的雜湊與自報身分、`ORACLE_LINT`）」，R40 起改 docstring 或註解也會讓它失效（`test_validate.py` 讀 `# READ-SITE` 註解）；不計入的只有 `.git`、`__pycache__`、`.pytest_cache`、`_NOT_READ` 點名的檔（CHANGELOG）與快取檔本身。發版前的量測用 `--no-cache`。
+快取的 key 是「守備單位名稱＋突變後被改寫檔的**原文**＋守備單位讀得到的輸入的雜湊＋驗證指令與判定規則（#91，見 `mutation_check.py` 的 `suite_digest`）＋執行環境指紋（跑本工具的 python 版本、每一支候選 bash 與 PATH 上 bash 的路徑與版本、PATH 上的 `python3`、PyYAML、platform、`/proc`、`/bin/sh` 的雜湊與自報身分、`ORACLE_LINT`）」，R40 起改 docstring 或註解也會讓它失效（`test_validate.py` 讀 `# READ-SITE` 註解）；不計入的只有 `.git`、`__pycache__`、`.pytest_cache`、`_NOT_READ` 點名的檔（CHANGELOG）與快取檔本身。發版前的量測用 `--no-cache`。
 R40 第一次量測（`7ced8fe`，`--no-cache`）：459 靶 → 456 殺 / 0 存活 / 3 預期存活，68.0 分鐘、每靶 8.9 s。
 R39 最終（`c99e4c5`）：435 靶 → 432 殺 / 0 存活 / 3 預期存活，60.6 分鐘、每靶 8.4 s；當時快取 key 還是剝掉 docstring 的 AST。
 R39 之前那一輪（`bf961d1`）：殺 431 / 存活 1 / 預期存活 3——存活的是神諭續行判定的 bash 那一支，我原本想列成等價，
@@ -2851,15 +2851,17 @@ class ValidateTest(unittest.TestCase):
 
     def test_mutation_cache_key_tracks_how_the_result_is_measured(self):
         """#91（席次複查）：鍵裡原本沒有「怎麼量」。把一組的驗證指令換成什麼都不驗的，舊的「殺掉」照樣沿用；#120 換掉判定規則的那個 commit 前後，五組的鍵逐一相同。
-        三面都要：指令或工作目錄改了要換；判定的程式改了要換（不列清單，從 `run_serial` 出發逐一驗每一個用得到的函式與常數）；只改註解、說明、證據文字或靶清單時不換。"""
+        三面都要：指令或工作目錄改了要換；判定的程式改了要換（不列清單，從 `_JUDGING_ROOTS` 出發，用得到的函式與常數都算）；只改註解、說明、證據文字或靶清單時不換。"""
         import ast, contextlib, io
+        from unittest import mock
         sys.path.insert(0, str(HERE)); import mutation_check as M
         spec, py = [(HERE, ["neutralise.py"])], sys.executable
         d = lambda cmd, cwd=M.PAI, **kw: M.suite_digest(cmd, cwd, spec, **kw)
         base = d([py, "test/x.py", "--selftest"])
         self.assertEqual(base, d([py, "test/x.py", "--selftest"]), "同樣的量法，雜湊要穩定")
         for what, other in (("換旗標", d([py, "test/x.py", "--list"])), ("少一個參數", d([py, "test/x.py"])), ("參數黏在一起", d([py, "test/x.py --selftest"])),
-                            ("換工作目錄", d([py, "test/x.py", "--selftest"], M.PACK)), ("換判定規則", d([py, "test/x.py", "--selftest"], rules="別的"))):
+                            ("換工作目錄", d([py, "test/x.py", "--selftest"], M.PACK)), ("換判定規則", d([py, "test/x.py", "--selftest"], rules="別的")),
+                            ("換被改寫的檔", d([py, "test/x.py", "--selftest"], target=M.LINT))):
             self.assertNotEqual(base, other, what)
         # 同一條指令在另一個 checkout、另一支同版本的 python 上，鍵要相同（版本在環境指紋裡）
         keep = M.REPO_ROOT, sys.executable
@@ -2870,6 +2872,11 @@ class ValidateTest(unittest.TestCase):
         finally:
             M.REPO_ROOT, sys.executable = keep
         self.assertEqual(here, there, "checkout 的位置與 python 的路徑不得進鍵")
+        homes = []
+        for h in ("/home/someone-a", "/Users/someone-b"):
+            with mock.patch.dict(os.environ, {"HOME": h}):
+                homes.append(d([py, h + "/bin/tool"]))
+        self.assertEqual(homes[0], homes[1], "家目錄的位置不得進鍵")
 
         src = (HERE / "mutation_check.py").read_text(encoding="utf-8"); r0 = M.judging_rules()
         self.assertEqual(r0, M.judging_rules(src))
@@ -2878,6 +2885,10 @@ class ValidateTest(unittest.TestCase):
                                ("不看磁碟滿了", "    if m:\n        return \"驗證輸出裡有「%s」\" % m.group(0)\n", ""),
                                ("改可用空間的門檻", "MIN_FREE = 1 << 30", "MIN_FREE = 1 << 20"),
                                ("改認「跳過」的樣式", 'SKIP_RE = re.compile(r"^↷ 第', 'SKIP_RE = re.compile(r"^第'),
+                               ("worker 當掉的副本不重建（#163 之前）", "                if d in dirty:\n", "                if False:\n"),
+                               ("worker 沒回報當成殺掉", 'return i, "broken", "worker 沒有回報', 'return i, "killed", "worker 沒有回報'),
+                               ("基準驗證紅了不算", "        if rc != 0:\n            failures.append((name, rc, tail))\n", ""),
+                               ("跳過的守備單位照樣進快取（#109 之前）", "    return suite not in skipped\n", "    return True\n"),
                                ("對照不是綠的也算突變", '        return "environment", None\n    again = run_mutant([item])', '        return "mutation", None\n    again = run_mutant([item])')):
             self.assertEqual(src.count(old), 1, what)
             self.assertNotEqual(r0, M.judging_rules(src.replace(old, new)), "%s：判定規則改了，雜湊要換" % what)
@@ -2887,9 +2898,11 @@ class ValidateTest(unittest.TestCase):
                                ("靶的說明", "MUTATIONS = [\n", "MUTATIONS = [\n    # 新的一段\n")):
             self.assertEqual(src.count(old), 1, what)
             self.assertEqual(r0, M.judging_rules(src.replace(old, new)), "%s：不影響「殺掉／存活」，不該讓整份快取失效" % what)
-        with self.assertRaises(ValueError):
-            M.judging_rules(src.replace("def run_serial(", "def run_in_place("))      # 起點不見了要叫，不能回一個空的雜湊
-        self.assertLessEqual(M._NOT_JUDGING, {n.name for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)} | {"MUTATIONS", "SUITES"}, "排除清單裡有已經不存在的名字")
+        for root in M._JUDGING_ROOTS:
+            with self.assertRaises(ValueError, msg=root):
+                M.judging_rules(src.replace("def %s(" % root, "def renamed_away("))      # 起點不見了要叫，不能安靜少算一塊
+        self.assertEqual(M._NOT_JUDGING, {"MUTATIONS", "SUITES", "_killer_evidence"}, "多排除一個名字，就多一塊改了也不換鍵的規則：先在程式的註解寫出為什麼不影響判定，再改這一行")
+        self.assertIn("_killer_evidence", {n.name for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)}, "排除清單裡有已經不存在的名字")
 
         # 端到端：指令換成什麼都不驗的，舊的「殺掉」不得沿用
         with tempfile.TemporaryDirectory() as td:
@@ -2910,7 +2923,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_mutation_cache_inputs_cover_what_the_matcher_selftest_opens(self):
         """#109 讓 `oracle_selfcheck.py --selftest-matcher` 逐張讀 `oracle-probes/*.yml`，兩組的輸入清單沒有跟著加：改了探針，指令從綠變紅，鍵卻不變。
-        不靠人記得：把那條指令真的跑一次，記下它開過的每一個 repo 裡的檔，每一個都要在輸入清單裡（`.pyc` 不算）。另外每一組各驗一個代表檔。"""
+        不靠人記得：把那條指令真的跑一次，記下它開過的每一個 repo 裡的檔，每一個都要在輸入清單裡（`.pyc` 不算）。另外各驗幾個代表檔。"""
         sys.path.insert(0, str(HERE)); import mutation_check as M
         files = lambda where: {f.resolve() for root, pats, *_ in M.SUITE_INPUTS[where] for p in pats for f in root.glob(p)}
         root = str(M.REPO_ROOT.resolve()) + os.sep
@@ -2929,12 +2942,12 @@ class ValidateTest(unittest.TestCase):
         T = M.PAI / "test"
         for where, rep in (("lint", T / "fixtures" / "ci-log-filter-bad.yml"), ("oracle", T / "lint-ci-log-filter.sh"), ("oracle", T / "oracle-probes" / "mustfail-wrong-reason.yml"),
                            ("oracle-inverted", T / "oracle_history.py"), ("lister", M.PAI / "workflows" / "ensemble-workflow.js"), ("lister", M.LISTER_BATS),
-                           ("validate", HERE.parent / "lenses" / "code.csv"), ("shellcheck-all", M.PAI / "CHANGELOG.md")):
+                           ("validate", HERE.parent / "lenses" / "code.csv"), ("shellcheck-all", M.PAI / "CHANGELOG.md"), ("neutralise", HERE / "neutralise.py")):
             self.assertTrue(rep.is_file(), "%s 改名了，這張表要一起改" % rep.name); self.assertIn(rep.resolve(), files(where), "`%s` 的輸入少了 %s" % (where, rep.name))
         self.assertEqual(set(M.SUITE_INPUTS), set(M.SUITES), "每一組都要有輸入清單：沒有的那一組，改了什麼鍵都不變")
 
     def test_mutation_cache_says_when_the_file_is_unreadable_and_only_needs_an_index(self):
-        """快取檔讀不懂（合併衝突的記號、巢狀太深）時先前一句話都不說，當成空的，存檔時整份換掉。`--only ""` 先前等於沒給旗標、跑整輪；`--only ,` 跑 0 個、回 0。
+        """快取檔讀不懂時要說出來：合併衝突的記號先前一句話都不說，當成空的，存檔時整份換掉；巢狀太深先前以 RecursionError 當掉。`--only ""` 先前等於沒給旗標、跑整輪；`--only ,` 跑 0 個、回 0。
         另外一件：用 `--cache <別的檔>` 量的結果放回預設位置要對得上——預設位置那一份不是任何一組的輸入。"""
         import contextlib, io
         with tempfile.TemporaryDirectory() as td:
@@ -3175,7 +3188,7 @@ class ValidateTest(unittest.TestCase):
             doc = json.loads(cache.read_text(encoding="utf-8"))
             self.assertEqual(sorted(doc), ["fingerprint", "results", "version"]); self.assertEqual(doc["version"], 1)
             tools = M.tool_versions()
-            key = M.target_key("validate", td / "t.py", "x = 'MUT'\n", M.suite_digest([str(td / "chk.sh")], td, [(td, ["chk.sh"])], {cache.resolve()}), tools)
+            key = M.target_key("validate", td / "t.py", "x = 'MUT'\n", M.suite_digest([str(td / "chk.sh")], td, [(td, ["chk.sh"])], {cache.resolve()}, target=td / "t.py"), tools)
             self.assertEqual(list(doc["results"]), [key], "結果的鍵仍然只由 target_key 決定，與指紋欄位無關")
             fp = doc["fingerprint"]
             self.assertEqual(fp["sha256"], hashlib.sha256(tools.encode("utf-8", "surrogatepass")).hexdigest())
