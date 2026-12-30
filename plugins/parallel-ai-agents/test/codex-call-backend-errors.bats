@@ -263,6 +263,15 @@ every() {
   refused 4 "cannot write --output $T/none/o.md: its directory: No such file" --output "$T/none/o.md" --model m --effort e hi
   refused 4 "cannot write --output $T: it is a directory" --output "$T" --model m --effort e hi
   refused 1 "cannot write --output $T/none/o.md" --detach --output "$T/none/o.md" --model m --effort e hi
+  refused 4 "cannot write --output '': the value is empty" --output "" --model m --effort e hi
+  refused 1 "cannot write --output '': the value is empty" --detach --output "" --model m --effort e hi
+  refused 4 "cannot write --output $T/none/: it ends with a slash" --output "$T/none/" --model m --effort e hi
+  refused 4 "cannot write --output $T/dir.txt/o.md: Not a directory" --output "$T/dir.txt/o.md" --model m --effort e hi
+  local long; long=$(printf 'a%.0s' $(seq 1 300))
+  refused 4 "File name too long" --output "$T/$long" --model m --effort e hi
+  mkfifo "$T/pipe"
+  refused 4 "cannot write --output $T/pipe: it is not a regular file" --output "$T/pipe" --model m --effort e hi
+  [ -p "$T/pipe" ]
   mkdir -m 500 "$T/ro"
   if [ ! -w "$T/ro" ]; then refused 4 "cannot write --output $T/ro/o.md: its directory: Permission denied" --output "$T/ro/o.md" --model m --effort e hi; fi
   run --separate-stderr "$BIN" "${call[@]}" <"$T"          # stdin 是目錄：以前是當掉，不是 `error:` 與 4

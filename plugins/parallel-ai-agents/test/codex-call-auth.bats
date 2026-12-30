@@ -627,6 +627,7 @@ QUOTA_TAIL='--auth api-key uses an OpenAI API key instead (billed separately; co
     [ "$stderr" = "error: $want" ] || { echo "$stderr"; return 1; }
   done <<'CASES'
 {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"No."}}}|(error.code=rate_limit_exceeded error.type=none): No.
+{"type":"error","code":null,"error":{"code":"rate_limit_exceeded","message":"No."}}|(error.code=rate_limit_exceeded error.type=none): No.
 {"type":"error","code":"insufficient_quota","message":"No."}|(error.code=insufficient_quota error.type=none): No.
 {"type":"error","error":{"type":"billing","message":null}}|(error.code=none error.type=billing): Codex error
 {"type":"error","error":{"message":"No."}}|No.

@@ -227,6 +227,13 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   [ "$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["path"])' "$T/srv/requests")" = "/oauth/token" ]
 }
 
+@test "live call: a --max-time too large to add to does not crash the call" {
+  serve ok
+  run --separate-stderr call --max-time 9223372036854775807 "hi"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "hello" ]
+}
+
 # ── 後端回印憑證（#101、#112）─────────────────────────────────────────────────
 
 @test "credentials: a token or key the backend quotes back is removed from the message, in a 401 body and in a 200 stream" {
@@ -247,7 +254,7 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"[api key removed]"* ]]
     [[ "$stderr" != *"$FAKE_KEY"* ]]
-    if [ "$i" -eq 1 ]; then [[ "$stderr" == *"error.code=api-key-removed "* ]]; fi
+    if [ "$i" -eq 1 ]; then [[ "$stderr" == *"error.code=api-key-removed "*"check the key in CODEX_API_KEY and "* ]]; fi
   done
 }
 

@@ -398,13 +398,13 @@ func responseBodyText(_ data: Data?) -> String {
 //   - 401 says the key was rejected and does not point the reader at the ChatGPT sign-in;
 // On both routes the body is shown through sanitizeBackendText (#98): the backend writes it, and a 4xx
 // quotes back parts of the request. The credential that was sent is removed from it, and from the two fields.
-func httpErrorMessage(status: Int, body: String, auth: String) -> String {
+func httpErrorMessage(status: Int, body: String, auth: String, keySource: String? = nil) -> String {
     let shown = sanitizeBackendText(body)
     let e = (body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["error"] as? [String: Any]
     guard auth == AUTH_API_KEY else { return "HTTP \(status): \(usageLimitNote(e))\(shown)" }
     let fields = "error.code=\(errorFieldToken(e?["code"])) error.type=\(errorFieldToken(e?["type"]))"
     let head = status == 401
-        ? "HTTP 401: the API key was rejected (\(fields)) — check the key in CODEX_API_KEY / OPENAI_API_KEY and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
+        ? "HTTP 401: the API key was rejected (\(fields)) — check the key in \(keySource ?? "CODEX_API_KEY / OPENAI_API_KEY") and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
         : "HTTP \(status) (\(fields))"
     return "\(head): \(shown)"
 }
@@ -655,6 +655,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     var servedTier: Any?
     // #112: which route this stream belongs to; it decides how a non-200 answer is reported.
     var auth = AUTH_CHATGPT
+    var keySource: String?   // --auth api-key: the environment variable the key came from
     // #89: the size of the request body and how much of it was sent.
     var bodySize: Int64 = 0
     var bodyBytesSent: Int64 = 0
@@ -760,7 +761,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             streamError = noResponseError(error)
         } else if statusCode != 200 {
             streamError = NSError(domain: "codex-call", code: statusCode, userInfo: [NSLocalizedDescriptionKey:
-                httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth)])
+                httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth, keySource: keySource)])
         } else if let err = error as NSError?, streamError == nil {
             streamError = NSError(domain: err.domain, code: err.code, userInfo: [NSLocalizedDescriptionKey:
                 "stream interrupted (\(err.domain) \(err.code)): \(err.localizedDescription)"])
@@ -826,7 +827,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             if let u = r?["usage"] as? [String: Any] { usage = u }
             if let tier = r?["service_tier"] { servedTier = tier }
             let e = json["error"] as? [String: Any] ?? r?["error"] as? [String: Any]
-            let note = auth == AUTH_CHATGPT ? usageLimitNote(e) : inBandErrorFields(code: json["code"] ?? e?["code"], type: e?["type"])
+            let note = auth == AUTH_CHATGPT ? usageLimitNote(e) : inBandErrorFields(code: (json["code"] as? String) ?? e?["code"], type: e?["type"])
             streamError = NSError(domain: "codex-call", code: -1,
                                    userInfo: [NSLocalizedDescriptionKey: note + extractErrorMessage(json)])
         default:
@@ -1126,20 +1127,22 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
             "--_selftest-loopback: \(keySource) does not hold a test key (it must start with \(SELFTEST_KEY_PREFIX)); nothing was sent"])
     }
 
-    var req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId, body: body, maxTime: maxTime)
+    let limit = max(-1_000_000_000, min(maxTime, 1_000_000_000))   // about 31 years; adding to a larger value can overflow
+    var req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId, body: body, maxTime: limit)
     req.url = req.url.map(routed)
 
     let collector = StreamCollector()
     collector.auth = authMode
+    if authMode == AUTH_API_KEY { collector.keySource = keySource }
     collector.bodySize = Int64(req.httpBody?.count ?? 0)
     let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = TimeInterval(maxTime)
-    config.timeoutIntervalForResource = TimeInterval(maxTime)
+    config.timeoutIntervalForRequest = TimeInterval(limit)
+    config.timeoutIntervalForResource = TimeInterval(limit)
     let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
 
     requestBodyMayBeSent = true
     session.dataTask(with: req).resume()
-    let waitResult = collector.done.wait(timeout: .now() + .seconds(max(-1_000_000_000, min(maxTime, 1_000_000_000)) + 5))
+    let waitResult = collector.done.wait(timeout: .now() + .seconds(limit + 5))
     session.invalidateAndCancel()
 
     if waitResult == .timedOut {
@@ -2104,17 +2107,20 @@ func gcStaleRuns(olderThan: TimeInterval = GC_AGE_SECONDS) {
     }
 }
 
-// The file is written beside its final name and renamed, so its directory has to be writable. A target that
-// exists and is neither a directory nor a regular file (`/dev/…`) is left to the write itself.
+// The file is written beside its final name and renamed. So the name has to be one a regular file can have, and
+// its directory has to be writable. A pipe or a device (`>(cmd)`, `/dev/stdout`) would be replaced, not written to.
 func refuseUnwritableOutput(_ path: String) {
+    func refuse(_ why: String) -> Never { die("cannot write --output \(path.isEmpty ? "''" : path): \(why)") }
+    if path.isEmpty { refuse("the value is empty") }
     var st = stat()
     if stat(path, &st) == 0 {
-        if (st.st_mode & S_IFMT) == S_IFDIR { die("cannot write --output \(path): it is a directory") }
-        if (st.st_mode & S_IFMT) != S_IFREG { return }
-    }
-    let dir = (path as NSString).deletingLastPathComponent
-    if access((dir.isEmpty ? "." : dir) + "/.", W_OK | X_OK) != 0 {
-        die("cannot write --output \(path): its directory: \(String(cString: strerror(errno)))")
+        if (st.st_mode & S_IFMT) == S_IFDIR { refuse("it is a directory") }
+        if (st.st_mode & S_IFMT) != S_IFREG { refuse("it is not a regular file") }
+    } else if errno != ENOENT { refuse(String(cString: strerror(errno))) }
+    if path.hasSuffix("/") { refuse("it ends with a slash, so it names a directory") }
+    let dir = path.lastIndex(of: "/").map { String(path[...$0]) } ?? ""   // up to and including the slash
+    if access(dir + ".", W_OK | X_OK) != 0 {
+        refuse("its directory: \(String(cString: strerror(errno)))")
     }
 }
 
