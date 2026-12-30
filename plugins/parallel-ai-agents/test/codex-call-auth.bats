@@ -221,6 +221,10 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
   [ -z "$output" ]
   [[ "$stderr" == *"CODEX_API_KEY"* ]]
   [[ "$stderr" != *"value-98765"* ]]
+  # 頭尾的空白與換行不算：從檔案讀出來的 key 常帶一個換行
+  run env CODEX_API_KEY=" $FAKE_KEY"$'\n' "$BIN" --output "$T/out.md" --model m --effort e --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Bearer [${#FAKE_KEY} characters]"* ]]
 }
 
 # ── 旗標本身 ───────────────────────────────────────────────────────────────────
@@ -581,6 +585,11 @@ QUOTA_TAIL='--auth api-key uses an OpenAI API key instead (billed separately; co
   [ "$status" -eq 0 ]
   [[ "$output" != *"$FAKE_KEY"* ]]
   [[ "$output" == *"[api key removed]"* ]]
+  # key 後面黏一個組合記號：照字（grapheme cluster）比對的搜尋會漏掉它
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 401 "bad key $FAKE_KEY"$'\xcc\x81'" end" --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  [[ "$output" == *"bad key [api key removed]"* ]]
 }
 
 @test "http error, api-key: error.code cannot carry control characters or spaces into the summary" {
@@ -614,6 +623,24 @@ QUOTA_TAIL='--auth api-key uses an OpenAI API key instead (billed separately; co
     [[ "$stderr" == *"bad key [api key removed]"* ]]
     [[ "$stderr" != *"$FAKE_KEY"* ]]
   done
+}
+
+@test "stream error, api-key: error.code and error.type are named as in a non-200 answer; without them nothing is added" {
+  # 速率限制與計費停用也可能在 200 之後才到；只有訊息時呼叫端分不出「等一下再試」與「停手」
+  export CODEX_API_KEY="$FAKE_KEY"
+  local event want
+  while IFS='|' read -r event want; do
+    sse "$T/e.sse" "$event"
+    run --separate-stderr stream "$T/e.sse" --auth api-key "hi"
+    [ "$status" -eq 1 ]
+    [ "$stderr" = "error: $want" ] || { echo "$stderr"; return 1; }
+  done <<'CASES'
+{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"No."}}}|(error.code=rate_limit_exceeded error.type=none): No.
+{"type":"error","code":null,"error":{"code":"rate_limit_exceeded","message":"No."}}|(error.code=rate_limit_exceeded error.type=none): No.
+{"type":"error","code":"insufficient_quota","message":"No."}|(error.code=insufficient_quota error.type=none): No.
+{"type":"error","error":{"type":"billing","message":null}}|(error.code=none error.type=billing): Codex error
+{"type":"error","error":{"message":"No."}}|No.
+CASES
 }
 
 @test "stream error, chatgpt route: the message is unchanged" {

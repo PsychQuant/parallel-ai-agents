@@ -149,9 +149,16 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 那一筆帶 `sameAsBuiltin: true` 時，在跑的內容（`focus` 與 `needsSrt`）和這個 profile 的同名 built-in 相同，檢查沒有少，
 不印「built-in 被取代」的警告（#41）。
 
-**沒派出的 lens 要列出來。** `origin === "custom"` 且 `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
-在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出`。來源依上面的配對
-（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key。`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
+**沒派出的 lens 要列出來。** `action === "ignored"` 的條目（撞名卻沒標 `override`，一個 agent 都沒派）
+在 `warnings` 之後逐條印：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出；<怎麼辦>`。來源依上面的配對
+（`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`；`origin` 是 `include` 的寫 `--include`），配不了對就只印 key。怎麼辦看來源：
+
+- 來自 CSV（pack 層、user 層、`--lens-file`）：`要取代它就在 CSV 那一列標 override`。
+- 以 `--lens` 給的：這個寫法沒有地方標 `override`，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
+- `origin` 是 `include`：沒有 CSV 列可以標，寫 `要跑這一條就拿掉先到的那條同名 lens`。先到的就是同一條內建 lens 時
+  （例如 `--base code --include code.security`）它已經跑了，不用印。
+
+`warnings` 的「提示：」（§5）已經點名的個人 lens 不重複列。
 
 **標了 `override` 卻沒取代到任何一條，也要列出來。** `customLenses` 那一條標了 `override`、它的處置卻是 `added`：沒有同名的 lens
 可以取代，它變成多跑的一條，原本想取代的那條也照跑，多半是 key 打錯。印

@@ -139,6 +139,28 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   grep -q '沒給 `--srt`' "$f"
 }
 
+@test "ensemble-compose：給了 --srt 就要有 lens 用到它；legacy 流程也把逐字稿交給需要的 lens（#20）" {
+  local f="$SKILLS/ensemble-compose/SKILL.md" p0 legacy
+  p0="$(awk '/^### Phase 0/ {f=1; next} f && /^### Phase 1/ {exit} f' "$f")"
+  [[ "$p0" == *"給了 \`--srt\` 卻沒有 lens 會用到"*"先問使用者"*"needsSrt: true"* ]]
+  # 少了這一段，legacy 流程的 lens 只有「對照逐字稿」的 focus，沒有路徑，報告看起來卻像對過
+  legacy="$(awk '/^## Legacy fallback/ {f=1; next} f && /^## / {exit} f' "$f")"
+  [[ "$legacy" == *"\`--srt\`"*"needsSrt"*"逐字稿路徑："*"分段讀取"*"沒給"* ]]
+}
+
+@test "ensemble-minutes-review：加 Codex 那一席時，寫出它不能替哪些 lens 背書（要逐字稿的全部），以及 .docx 先轉成文字檔（#73）" {
+  local f="$SKILLS/ensemble-minutes-review/SKILL.md" p k n=0
+  p="$(grep -F '**要加 Codex 那一席**' "$f")"
+  p="${p#*Codex 拿不到逐字稿}"
+  for k in $(sed -n 's/^| `\([a-z-]*\)` | ✓ |.*/\1/p' "$f"); do
+    n=$((n + 1))
+    [[ "${p%%背書*}" == *"\`$k\`"* ]] || { echo "沒寫到 $k"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+  grep -F '**要加 Codex 那一席**' "$f" | grep -qE '`\.docx` 要照 Phase 0 給轉出的文字檔'
+  grep -E '^- `MINUTES_FILE`' "$f" | grep -qE '原檔.*指紋命令的 `DOCS`'
+}
+
 @test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {
   local f="$BATS_TEST_DIRNAME/../references/lens-layers.md" a n=0 sec
   for a in $(grep -oE "action: '[a-z]+'" "$BATS_TEST_DIRNAME/../workflows/ensemble-workflow.js" | sort -u | cut -d"'" -f2); do
@@ -149,6 +171,23 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   sec="$(awk '/^### 4\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
   [[ "$sec" == *"沒派出的 lens 要列出來"*'`action === "ignored"`'* ]]
   [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
+  # --include 拉進來的與 --lens 給的都沒有 CSV 列可以標 override，要給做得到的做法
+  [[ "$sec" == *"\`origin\` 是 \`include\`"*"拿掉先到的"* ]]
+  [[ "$sec" == *"以 \`--lens\` 給的"*"改放進 --lens-file 的 CSV"* ]]
+}
+
+@test "舊路徑（legacy）也把 context 檔交給每個席次：engine-dispatch.md 寫出怎麼給、Codex 收不到（#117）" {
+  # contextFile 是 engine 的參數，Backend B 的模板只有 {context}：沒寫的話，移到檔案裡的背景誰都沒看到
+  local sec
+  sec="$(awk '/^## workflow backend 不可用時/ {f=1; next} f && /^## / {exit} f' "$PLUGIN/references/engine-dispatch.md")"
+  [[ "$sec" == *"context 檔"*"\`{context}\`"*"絕對路徑"*"Read"*"Codex 收不到"* ]]
+}
+
+@test "code-review 的報告範本：--no-codex 時不寫「獨立盲驗」（#49）" {
+  local f="$SKILLS/ensemble-code-review/SKILL.md" who
+  who="$(awk '/^### 審閱者/ {f=1; next} f && /^### / {exit} f' "$f")"
+  [[ "$(grep -F '**Codex**' <<<"$who")" == *"\`--no-codex\`"*"沒有派（--no-codex）"* ]]
+  [[ "$(grep -F '**Codex 看到的範圍**' <<<"$who")" == *"\`--no-codex\`"*"省略這一行"* ]]
 }
 
 @test "叫人把長的 context 寫成檔案的 skill，都寫明放在被審的目錄之外、報告完成後才刪（#117）" {

@@ -108,7 +108,8 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   # worker sleep 30：若 detach 被阻塞到 worker 結束，elapsed ≥ 30；正常只有 swift cold
   # start（~1.5 s，機器忙時數秒）。門檻 15 與 30 之間留足夠空隙，不跟 CPU 競爭賭 timing。
   S=$(date +%s)
-  run "$BIN" --detach --model m --effort e --_selftest-sleep 30 --instructions i "prompt"
+  # --max-time 是 Int 的最大值：以前期限的加法溢位，每一次 --poll 都當掉
+  run "$BIN" --detach --model m --effort e --max-time 9223372036854775807 --_selftest-sleep 30 --instructions i "prompt"
   E=$(date +%s)
   [ "$status" -eq 0 ]
   [[ "$output" =~ ^[A-Za-z0-9]{32}$ ]]
@@ -141,6 +142,17 @@ wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_RC
   wait_terminal "$id"
   [ "$POLL_OUT" = "DONE $TMP/mine.md" ]
   grep -q SELFTEST "$TMP/mine.md"
+  # 相對路徑以 --detach 當時的目錄為準；以前 --poll 用自己的目錄找，會說 FAILED，或把那裡的同名舊檔當成結果
+  mkdir "$TMP/a" "$TMP/b"; echo stale >"$TMP/b/rel.md"
+  cd "$TMP/a"
+  run "$BIN" --detach --model m --effort e --output rel.md --_selftest-sleep 1 "prompt"
+  id="$output"
+  cd "$TMP/b"
+  wait_terminal "$id"
+  cd "$BATS_TEST_DIRNAME"       # teardown 會刪掉 $TMP
+  [ "$POLL_RC" -eq 0 ]
+  [[ "$POLL_OUT" == "DONE /"*"/a/rel.md" ]]
+  grep -q SELFTEST "${POLL_OUT#DONE }"
 }
 
 @test "abort 殺掉持鎖的 worker，run 目錄已清，程序不存在" {
