@@ -171,12 +171,23 @@ every() {
   run sinks "'測' * 3000"
   [ "$(grep -c '測…(truncated)' <<<"$output")" -eq 6 ]
   [ "$(grep -o '(truncated)' <<<"$output" | wc -l)" -eq 6 ]
+  run sinks "'x' * 3000"     # 一字一 byte：先截字元數再進 sanitizer 的出口在這裡會少一個標記
+  [ "$(grep -c 'x…(truncated)' <<<"$output")" -eq 6 ]
 }
 
 @test "every sink: ordinary text, tab included, is printed as it is; a line after the first starts with \"| \"" {
   run sinks "'第一行 café 🎉\n\tsecond line'"
   [ "$output" = "$(every "第一行 café 🎉
 | 	second line")" ]
+}
+
+@test "every sink: the line break a text ends with is dropped — no empty \"| \" line, and it does not count as a line" {
+  # HTTP 錯誤本體常以換行結尾；背景模式的 `FAILED <reason>` 會因此多出一行
+  run sinks "'one line\n\n'"
+  [ "$output" = "$(every "one line")" ]
+  put "$T/b" "'\n'.join('l%d' % i for i in range(1, 21)) + '\n'"
+  run --separate-stderr httpbody 500 "$T/b"
+  [[ "$stderr" == *$'\n| l20' ]]
 }
 
 # ── 收到回應標頭之前的失敗（#89）─────────────────────────────────────────────
@@ -248,6 +259,18 @@ every() {
   refused 4 "cannot read schema" "${call[@]}" --json-schema "$T/nope.json" hi
   refused 4 "--auth must be chatgpt or api-key" "${call[@]}" --auth other hi
   refused 4 "CODEX_API_KEY" "${call[@]}" --auth api-key hi
+  # 寫不進去的輸出路徑以前在付過錢之後才發現，回覆就此丟掉
+  refused 4 "cannot write --output $T/none/o.md: its directory: No such file" --output "$T/none/o.md" --model m --effort e hi
+  refused 4 "cannot write --output $T: it is a directory" --output "$T" --model m --effort e hi
+  refused 1 "cannot write --output $T/none/o.md" --detach --output "$T/none/o.md" --model m --effort e hi
+  mkdir -m 500 "$T/ro"
+  if [ ! -w "$T/ro" ]; then refused 4 "cannot write --output $T/ro/o.md: its directory: Permission denied" --output "$T/ro/o.md" --model m --effort e hi; fi
+  run --separate-stderr "$BIN" "${call[@]}" <"$T"          # stdin 是目錄：以前是當掉，不是 `error:` 與 4
+  [ "$status" -eq 4 ]
+  [[ "$stderr" == "error: cannot read the prompt from stdin: "* ]]
+  run --separate-stderr "$BIN" "${call[@]}" < <(printf 'caf\351')
+  [ "$status" -eq 4 ]
+  [ "$stderr" = "error: cannot read the prompt from stdin: it is not valid UTF-8" ]
   refused 1 "unknown option: --no-such-flag" --detach --no-such-flag
   refused 1 "cannot read prompt file" --detach --model m --effort e --prompt-file "$T/nope"
   refused 1 "CODEX_API_KEY" --detach --model m --effort e --auth api-key hi

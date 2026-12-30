@@ -91,4 +91,4 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 engine 與 `bin/codex-call` 都沒有內建的 model / effort。以前兩邊各帶一份 codex-pro 預設值的快照給不傳參的呼叫端用，換代之後會過時，然後默默跑在沒人選的模型上。現在少傳任一個（含空字串）都會停下：
 
 - engine：Codex 那一席開著（`codexEnabled: true`，或沒寫而 profile 是預設就開的 `code`、`academic`）而缺 `codexModel` 或 `codexEffort` → 派發前 throw。
-- `bin/codex-call`：新的呼叫（同步或 `--detach`）缺 `--model` 或 `--effort` → exit 1，不建立 run、不送出任何請求。
+- `bin/codex-call`：新的呼叫缺 `--model` 或 `--effort` → 拒收（同步 exit 4，`--detach` exit 1），不建立 run、不送出任何請求。

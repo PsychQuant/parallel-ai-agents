@@ -616,6 +616,23 @@ QUOTA_TAIL='--auth api-key uses an OpenAI API key instead (billed separately; co
   done
 }
 
+@test "stream error, api-key: error.code and error.type are named as in a non-200 answer; without them nothing is added" {
+  # 速率限制與計費停用也可能在 200 之後才到；只有訊息時呼叫端分不出「等一下再試」與「停手」
+  export CODEX_API_KEY="$FAKE_KEY"
+  local event want
+  while IFS='|' read -r event want; do
+    sse "$T/e.sse" "$event"
+    run --separate-stderr stream "$T/e.sse" --auth api-key "hi"
+    [ "$status" -eq 1 ]
+    [ "$stderr" = "error: $want" ] || { echo "$stderr"; return 1; }
+  done <<'CASES'
+{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"No."}}}|(error.code=rate_limit_exceeded error.type=none): No.
+{"type":"error","code":"insufficient_quota","message":"No."}|(error.code=insufficient_quota error.type=none): No.
+{"type":"error","error":{"type":"billing","message":null}}|(error.code=none error.type=billing): Codex error
+{"type":"error","error":{"message":"No."}}|No.
+CASES
+}
+
 @test "stream error, chatgpt route: the message is unchanged" {
   sse "$T/e.sse" '{"type":"error","error":{"code":"server_is_overloaded","message":"overloaded, try later"}}'
   run --separate-stderr stream "$T/e.sse" "hi"

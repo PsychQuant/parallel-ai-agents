@@ -166,7 +166,7 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
   run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-gc-age 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
-  grep -F "gc: run $old finished but was never reported" <<<"$stderr" \
+  grep -F "gc: run ${old:0:8}… finished but was never reported" <<<"$stderr" \
     | grep -qF 'spent wall_clock=9s model=model-x effort=low usage input=11 cached_input=5 output=13 reasoning=7'
 }
 
@@ -177,7 +177,8 @@ spent_of() { grep '^\[codex-call\] spent ' <<<"$1" || true; }
   run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 0 --_selftest-gc-age 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
-  grep -F "gc: run $old never finished" <<<"$stderr" | grep -qF 'spent wall_clock=unknown model=model-x effort=low usage unknown'
+  [[ "$stderr" != *"$old"* ]]     # 整個 id 只有新的那一個：讀這段輸出的人要拿它去 --poll
+  grep -F "gc: run ${old:0:8}… never finished" <<<"$stderr" | grep -qF 'spent wall_clock=unknown model=model-x effort=low usage unknown'
 }
 
 @test "--poll and --abort still name the result when nobody reads stderr" {
@@ -208,7 +209,7 @@ within() { local s="$1"; shift; run --separate-stderr perl -e 'alarm shift; exec
   within 30 "$BIN" --detach --model m --effort e --_selftest-sleep 0 "p"
   [ "$status" -eq 0 ]
   [ ! -e "$BASE/$old" ]
-  grep -F "gc: run $old finished but was never reported" <<<"$stderr" | grep -qF 'model=unknown effort=unknown usage unknown'
+  grep -F "gc: run ${old:0:8}… finished but was never reported" <<<"$stderr" | grep -qF 'model=unknown effort=unknown usage unknown'
 }
 
 @test "a FIFO as meta.json or status does not hang --poll or --abort" {
@@ -275,7 +276,7 @@ stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "
 
 @test "usage: a count that cannot be a token count makes the line unknown" {
   local bad
-  for bad in -1 1000000000000 1e30; do
+  for bad in -1 -0.5 1000000000000 1e30 18446744073709551621; do
     sse "$T/a.sse" "$DELTA" "{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":$bad,\"output_tokens\":2}}}"
     run --separate-stderr stream "$T/a.sse" -- hi
     [ "$status" -eq 0 ]

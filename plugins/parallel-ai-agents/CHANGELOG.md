@@ -39,17 +39,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **`api-key` 這條路**：header 只有 `Authorization`、`Content-Type`、`Accept`（`OpenAI-Beta`、`originator`、`chatgpt-account-id` 不送）；body 只少 `reasoning.summary` 一欄（本工具不用摘要，API 可能對沒有驗證過的組織拒絕它），其餘相同；不讀 `~/.codex/auth.json`、不更新 token、不取更新用的 lock。
   - **key 只從環境變數讀**：先 `CODEX_API_KEY`，沒有才 `OPENAI_API_KEY`。沒有旗標或檔案可以放 key。兩個都沒有時，在送出請求或建立 run 之前就拒收，訊息寫出兩個變數名。環境裡有 key 不算選了這條路，兩條路之間沒有自動退路。
   - **key 不落地**：不在 argv、`meta.json`（只記 `auth` 的值）、`prompt.txt`、`status`、`lock`、`worker.log`、stderr 與輸出檔。`--auth` 的值不合法、寫成 `--auth=<值>`、或帶了 `--auth` 又多出一個位置引數時，訊息都不重印那個值；不認得的 `--x=<值>` 只印 `=` 之前的部分。
-  - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕。`codex-call` 自己不重試。
+  - **非 200 的訊息**（只有 `api-key` 不同）：開頭帶 `error.code` 與 `error.type`，呼叫端分得出速率限制、計費停用與 tier 不被允許；HTTP 401 說 key 被拒絕。200 之後才在串流裡出現的錯誤事件也帶這兩欄。`codex-call` 自己不重試。
   - **ChatGPT 額度用完時說出重置時間**：`usage_limit_reached` 的訊息印出重置的時間與還剩多久，並提到有 `--auth api-key`（另外計費）；不自動切換。背景模式的 status 行放得下整段。重置欄位的三種形狀取自官方 Codex CLI 的原始碼，沒有對真實後端核對過。
   - **送出去的憑證不會被回印**：後端寫的文字裡，API key 與 ChatGPT 的 access／refresh token 原文在每個出口都換掉；以前只有 `api-key` 這條路的非 200 本體與錯誤事件會換。
   - **不跟隨轉址**：主請求與 token 更新都是。以前 `URLSession` 預設跟著走，會把 bearer token（307、308 還有整份 prompt）送到別的主機，再把那台主機的回答當成回覆寫檔。現在 3xx 照其他非 200 處理。
+  - **token 更新接受任何 2xx**（與官方 client 相同）：以前 200 以外一律當成失敗，新發的 token 會印進錯誤訊息，也沒有存下來。
   - `--detach` 支援 `--auth`；`meta.json` 的 `auth` 不是已知的值時 worker 以失敗結束，不改走另一條路。
   - 契約：§1 的 `--auth` 與用量行、§2 的 `--detach` 段、§6 第 (5) 項加上 `auth`（兩個方向）與 `worker.log`、§7 的測試鉤子、§9 新增的已知限制。
   - **沒有對真實的 API 跑過**（issue 驗收的最後第二項）：測試的 HTTP 只打到自己在 `127.0.0.1` 開的伺服器。
-  - 測試：`test/codex-call-loopback.bats`，17 個 case（`grep -c "^@test" test/codex-call-loopback.bats`），以新的鉤子 `--_selftest-loopback` 跑真正送出請求的那條路徑：兩條路各送到哪裡、背景 worker 真的用 API key、轉址、已送出的 byte 數、token 更新。以前的鉤子都停在那一段之外，把 `--auth` 傳丟或弄反測試仍全綠；`streamCodex()` 的 `authMode` 也拿掉預設值，漏傳是編譯錯誤。
-  - 測試：`test/codex-call-auth.bats`，55 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。「不讀 `auth.json`」由其中一則證明：選憑證收在一個函式裡，`--_selftest-request` 跑的是同一個函式、只把讀檔換成替身，並在 `reads_auth_json` 回報一般呼叫會不會讀。
+  - 測試：`test/codex-call-loopback.bats`，19 個 case（`grep -c "^@test" test/codex-call-loopback.bats`），以新的鉤子 `--_selftest-loopback` 跑真正送出請求的那條路徑：兩條路各送到哪裡、背景 worker 真的用 API key、轉址、已送出的 byte 數、token 更新。以前的鉤子都停在那一段之外，把 `--auth` 傳丟或弄反測試仍全綠；`streamCodex()` 的 `authMode` 也拿掉預設值，漏傳是編譯錯誤。
+  - 測試：`test/codex-call-auth.bats`，56 個 case（`grep -c "^@test" test/codex-call-auth.bats`）。「不讀 `auth.json`」由其中一則證明：選憑證收在一個函式裡，`--_selftest-request` 跑的是同一個函式、只把讀檔換成替身，並在 `reads_auth_json` 回報一般呼叫會不會讀。
 - **用量行（#112）**。每通完成的呼叫在 stderr 多一行 `[codex-call] usage input=<n> cached_input=<n> output=<n> reasoning=<n>`，數字取自結束事件的 `response.usage`；回應有 `input_tokens_details.cache_write_tokens` 時行尾再加 ` cache_write=<n>`（維護者實測的一通，它幾乎等於全部輸入）；沒有用量時是 `[codex-call] usage unknown`。兩條路都印。背景模式下 worker 把它寫在 `worker.log`，`--poll` 回報 `DONE` 時、`--force-reap` 清掉 run 目錄之前重印到 stderr（stdout 仍只有各自的 token）；沒有交付結果的 run 由花費行帶出（#52）。這一行只和 `worker.log` 一樣可信，契約 §6 第 (5) 項寫出改寫它的效果。issue 寫的是「`--detach` 的中繼資料記同樣四個數字」；實作沒有把數字寫進 `meta.json`（run 目錄在回報後就刪除），改成由這些指令重印。
-- **`codex-call` 回報回應實際使用的 service tier（#111）**。帶 `--service-tier` 的呼叫在用量行之後多一行 `[codex-call] service_tier requested=<值> served=<值>`；`served` 取自結束事件的 `response.service_tier`，沒有這個欄位（或不是一個短的純文字代號）時是 `unknown`。與要求的不同時（`fast` 視為 `priority`）那一行以 `warning:` 開頭（要求的是 `auto` 時沒有哪個結果算不同），exit code 不變。以 `response.failed` 結束而事件帶著 tier 的回覆也回報。`--detach` 的 `meta.json` 除了要求的值，另記 `service_tier_served`，`--poll` 回報 `DONE` 時印同一行。不帶 `--service-tier` 時輸出不變。原本 `codex-call` 只送出要求的 tier，要求 `ultrafast` 而後端改用別的 tier 時，呼叫端只能從耗時猜。
+- **`codex-call` 回報回應實際使用的 service tier（#111）**。帶 `--service-tier` 的呼叫在用量行之後多一行 `[codex-call] service_tier requested=<值> served=<值>`；`served` 取自結束事件的 `response.service_tier`，沒有這個欄位（或不是一個短的純文字代號）時是 `unknown`。與要求的不同時（`fast` 視為 `priority`）那一行以 `warning:` 開頭（要求的是 `auto` 時沒有哪個結果算不同），exit code 不變。以 `response.failed` 結束的回覆，事件帶著用量時也回報。`--detach` 的 `meta.json` 除了要求的值，另記 `service_tier_served`，`--poll` 回報 `DONE` 時印同一行。不帶 `--service-tier` 時輸出不變。原本 `codex-call` 只送出要求的 tier，要求 `ultrafast` 而後端改用別的 tier 時，呼叫端只能從耗時猜。
   - **還沒有對真實後端核對**：ChatGPT 登入那條路的結束事件有沒有這個欄位未知；沒有的話永遠是 `served=unknown`（契約 §9）。
   - 測試：`test/codex-call-service-tier.bats`，15 個 case（`grep -c "^@test" test/codex-call-service-tier.bats`）。
 - **被放棄的 codex 席次回報已知的花費（#52）**。原本 codex 席次早停、逾時、失敗或輪詢到上限時，報告只說 cross-model 這一輪沒完成，看不出燒了多少（#37 Expected 第 3 點，當時沒有實作）。
@@ -68,10 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING：engine 與 `codex-call` 不再有內建的 model／effort 預設（#49）**。以前沒傳時用 release 當下寫死的一組值，換代之後會過時，然後默默跑在沒人選的模型上。現在少給任一個就停下，不派發、不送出請求。
-  - **`codex-call`**：新的呼叫（同步或 `--detach`）必須同時給 `--model` 與 `--effort`。少給、空字串或只有空白 → exit 1，在讀 prompt、讀 auth、建立 run 之前，訊息點名缺的旗標。`--poll`／`--abort`／`--force-reap` 不需要。
-  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）；值不是 `[A-Za-z0-9._-]` 的 1 到 64 字元時也一樣，和 `references/codex-governance.md` 的檢查相同。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
   - **`codex-call`**：新的呼叫（同步或 `--detach`）必須同時給 `--model` 與 `--effort`。少給、空字串或只有空白 → 拒收（同步 exit 4，`--detach` exit 1），在讀 prompt、讀 auth、建立 run 之前，訊息點名缺的旗標。`--poll`／`--abort`／`--force-reap` 不需要。
-  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
+  - **engine**：Codex 那一席開著而缺 `codexModel` 或 `codexEffort` → 派發前 throw（第六種參數契約違反）；值不是 `[A-Za-z0-9._-]` 的 1 到 64 字元時也一樣，和 `references/codex-governance.md` 的檢查相同。`code` 與 `academic` 兩個 profile 預設就開 Codex，所以沒寫 `codexEnabled` 的呼叫端也算。
   - **呼叫端要做的事**：兩個值都已經明確傳的不用改；其餘的兩個都傳（可照 `references/codex-governance.md` 從 codex-pro 解析），或在 engine 傳 `codexEnabled: false`。釘選 `codex-call` 快照的下游在更新快照前，先確認每一個呼叫都傳兩個值，額度探測這類小呼叫也算。遷移說明在 `references/codex-call-contract.md` §8。
   - **skill**：`references/codex-governance.md` 新增「解析失敗時」：codex-pro 缺席、或哪一層都沒有給值時，整個審閱停在清楚的訊息，不派發任何 agent，也不自己改成不跑 Codex。那段命令成功時把兩個值印在 stdout。舊路徑（Backend B）以前沒寫要先解析，命令又讀另一次 Bash 呼叫設的變數（到那裡已經是空的）；現在派發前先解析、把字面值填進命令。`ensemble-eval --codex` 以前沒寫要傳這兩個值，已補上。
   - **解析失敗的訊息分成兩種**：「解析不到」照舊叫人在 `~/.codex-pro/profile.yaml` 寫一行；「值含非法字元」改成點名是哪個檔的哪一行、不要加引號或行尾註解。原本兩種共用一句，值來自專案層或同一個檔的前一行時，照著做也修不好。
@@ -79,7 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 測試：新增 `test/codex-call-required.bats`，7 個 case（`grep -c "^@test" test/codex-call-required.bats`），與 `test/codex-governance.bats`，11 個 case（`grep -c "^@test" test/codex-governance.bats`）——後者把文件裡的解析命令抽出來執行，`test/codex-profile.bats` 也改成這樣，不再另抄一份；`ensemble-workflow.test.mjs` 新增 3 則。既有測試的每個呼叫都改成明確傳兩個值。
 - **skill、CLAUDE.md 與 README 不再寫 Codex 的模型世代名稱（#49）**：那些名稱已經過時，實際用哪一個由 codex-pro 的治理契約決定。Fast mode 的倍率依模型而定，也不再寫固定數字。
 - **`plugin.json` 與 `marketplace.json` 的 description 改成兩句話，不再帶版本紀錄（#86）**。原本 `plugin.json` 的 description 有 1,662 字元，是從 v2.22.0 往回累積的 release notes，停在 v2.22.0；marketplace 的 entry 也停在 v2.21.0。現在兩處相同：說 plugin 是什麼（多個角度互不重疊的 Claude reviewer、devil's advocate、可加的 Codex 跨模型盲驗、合併去重）與 Codex 走 `bin/codex-call`，不含版本號；版本紀錄只在本檔。`version` 欄位不動。新增 `test/plugin-manifest.bats`：description 不含版本號、兩處相同、最多 400 字元。
-- **BREAKING：`codex-call` 同步呼叫有兩種失敗換了狀態**。在送出之前就失敗的，從 exit `1` 變成 `4`（#89）；以 `incomplete` 結束的回覆，從寫出部分文字、exit `0` 變成不寫檔、exit `1`（#93）。只看是不是 `0` 的呼叫端不受前者影響。細節在下面 Fixed 的兩條，遷移說明在契約 §8。
+- **BREAKING：`codex-call` 同步呼叫有三種結果換了狀態**。在送出之前就失敗的，從 exit `1` 變成 `4`（#89）；以 `incomplete` 結束的回覆，從寫出部分文字、exit `0` 變成不寫檔、exit `1`（#93）；既有文字又有拒答的回覆也一樣（#93、#94）。只看是不是 `0` 的呼叫端不受前者影響。細節在下面 Fixed 的兩條，遷移說明在契約 §8。
 - **`codex-call` 的 stderr 多一行**：既有呼叫端在每通完成的同步呼叫後會多看到上面那一行用量；帶 `--service-tier` 的呼叫再多一行 service tier（#111）；沒有交付結果的 run，`--poll` 與 `--abort` 多一行花費（#52）。這些行不改 stdout、exit code 與輸出檔；寫不出去（stderr 關掉了、滿了、或沒人讀）時也不會讓 `--poll` 丟掉它的 token。把 stderr 整段拿來比對、或把 stderr 併進 stdout 再比對終態的呼叫端需要調整（`test/codex-call-detach.bats` 有 10 處是後一種，改成只比對 stdout）。
 - `test/plugin-manifest.bats` 補兩個漏洞（#86）：description 裡的兩段版本號（`v2.26`）原本查不到；`plugin.json` 與 `marketplace.json` 的 `version` 不同時沒有任何測試會紅，而使用者的 `/plugin update` 看的就是這一欄。
 - **參數說明寫明 devil's-advocate 收不到 `contextBlock`（#116）**。engine 檔頭的 `contextBlock` 列出收得到的席次（每個 reviewer lens、codex 的包裝席次；codex-call 本身在 `contextBlock` 不超過 8,000 字元、或沒有 `file`／`diffFile` 時收到，見 #108），`daFocus` 註明必須自己站得住：devil's-advocate 能開的路徑只有 `file`／`diffFile`（拿不到 `srtFile`），也收不到 `contextBlock` 與 `contextFile`（#117）的內容，所以 `daFocus` 不能引用只寫在那兩處的內容，也不能要它去讀逐字稿。checkpoint 開啟時，devil's-advocate 的 checkpoint 命令裡看得到 `contextFile` 的路徑（用來雜湊），所以那條命令後面加一句：命令裡的路徑只用來雜湊，不在 artifact 清單裡的不要打開。`ensemble-minutes-review` Phase 1 原本寫「交給 agent」，改成寫明交給哪些席次，審閱架構表也不再把 devil's-advocate 標成「需要逐字稿」；`ensemble-compose` 的 `--focus` 說明補上同一件事。沒有新增 `daContext`；沒給 `contextFile` 時，devil's-advocate 的 prompt 不因這一項改變。測試鎖住「reviewer 與 codex 收到 `contextBlock`、devil's-advocate 收不到」與「devil's-advocate 拿不到逐字稿路徑」。
@@ -113,12 +112,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`codex-call` 說得出「沒收到回應」的原因，並以 exit `4` 表示什麼都沒送出（#89）**。收到回應標頭之前的失敗原本一律印成 `HTTP 0: (no body)`：離線、DNS、TLS、送完才斷線、`--max-time` 到期都一樣，原本的錯誤被蓋掉。
   - **訊息**：`no response (NSURLErrorDomain -1009; 0 of 1048576 bytes sent): …`（錯誤代碼、本體送出多少）；200 之後中斷是 `stream interrupted (<domain> <code>): …`；token 更新失敗以 `token refresh failed: ` 開頭。有收到回應時仍是 `HTTP <status>: …`。
   - **exit `4`（新，同步模式）**：失敗，而且主請求的本體一個 byte 都沒送出。照 issue 修訂後的要求涵蓋送出前的所有失敗：不認得的旗標與其他參數錯誤、讀不到的 prompt、圖片或 schema、沒有 token 或 API key、token 更新失敗、連線在本體送出前就失敗。這些以前是 exit `1`；契約 §8 把 exit code 列為 STABLE，所以隨 #49 的 major 一起發布，附遷移說明。`--detach` 與 run 命令的狀態不變。呼叫端要用狀態判斷，不要用訊息：訊息會引用後端的文字。`3` 沒有用，因為 `--poll` 已用它表示 `TIMEOUT`。`--help` 列出這個狀態。
+  - 從 stdin 讀不到 prompt（stdin 關著、是目錄，或不是 UTF-8）時印 `error: cannot read the prompt from stdin: …`、exit `4`；以前前兩種是程式當掉，最後一種說成 `empty prompt`。
   - 狀態只在一個地方決定（`die()`），真實呼叫與測試鉤子共用；`test/codex-call-loopback.bats` 對本機伺服器量連不上、送完才斷線與 HTTP 錯誤三種情形。
   - **背景模式**：收到標頭之前的 `--max-time` 逾時現在是 `TIMEOUT`（exit 3），以前是 `FAILED 0 HTTP 0: (no body)`（exit 2）；其他沒有回應的失敗是 `FAILED <code> no response (…)`。
 - **`codex-call` 的後端文字只有一個 sanitizer，涵蓋所有出口（#101）**。原本三個出口三種處理：token 更新失敗的本體仍是裸的 500 字截斷；串流內 error 事件的訊息剝控制字元、不剝 bidi、Tags 與 U+FEFF；拒答片段另外多剝一次。現在非 200 本體（主請求與 token 更新）、error 事件、拒答與輸出片段都只走 `sanitizeBackendText`：
   - 剝字元改用 Unicode 屬性（控制字元、格式字元、顯示時被忽略的字元），不再維護碼位清單；U+2028、U+2029 換成換行，行數上限才算得到。emoji 的 ZWJ 是格式字元，組合 emoji 在錯誤訊息裡會拆開。
   - 後端自己寫的 `…(truncated)` 換成 `[truncation marker removed]`：訊息裡的截斷標記一定是本工具加的。
-  - 第二行起每行開頭加 `| `：後端的文字不能自己開一行，冒充用量行、花費行或 `--poll` 的 `DONE <path>`。
+  - 第二行起每行開頭加 `| `：後端的文字不能自己開一行，冒充用量行、花費行或 `--poll` 的 `DONE <path>`；結尾的換行先去掉。輪詢命令自己也加一層 `| `，所以 engine 與 `pai-bound-external` 遮帳號與憑證時改成認得行首最多三層（鍵和值分在兩行的才受影響）。
+  - `--json-schema` 的輸出片段不再先截 200 字才進 sanitizer：以前跨過第 200 字的憑證認不出來，截過的片段也沒有 `…(truncated)`。
   - 非 200 的本體含不合法的 UTF-8 時，以前整份變成 `(no body)`；現在壞位元組換成 U+FFFD，其餘照印。本體是空的才印 `(no body)`。
   - 寫進 `--output` 的回覆不變。測試：`test/codex-call-backend-errors.bats` 以同一段文字走過六個出口（HTTP 本體、錯誤事件、拒答、reason、終止狀態、輸出片段），token 更新的本體在 `test/codex-call-loopback.bats`。
 - **`codex-call` 的 HTTP 錯誤本體先處理再印（#98）**。非 200 的回應本體原本只取前 500 個字（grapheme cluster）就印到 stderr：控制字元與不可見字元原樣進到終端機與 log，而且 cluster 的長度沒有上限（500 個帶 20 個組合記號的字是 20,500 bytes）。現在與串流內 error 事件的訊息走同一個 `sanitizeBackendText`：剝掉控制字元（保留換行與 tab）與不可見字元、移除 key 原文，再截到 2,000 bytes、20 行；兩條 `--auth` 路徑相同。移除 key 排在剝字元之後、截斷之前，所以被不可見字元拆開的 key 不會接回來印出去，截斷點上的 key 也不會露出前半段。500 字以內、20 行以內的乾淨本體印出來與以前相同；更長的以前截在 500 字，現在截在上面的上限。
@@ -128,7 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **會建 git repo 的 bats 檔不再寫進呼叫者的 repo（#121）**：`test/pai-iter-commit.bats`、`test/pai-build-diff.bats` 與 `test/pai-codex-bundle.bats`。`setup()` 開頭先拿掉 git 列為 repo-local 的環境變數（`git rev-parse --local-env-vars`：`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE` 等）。linked worktree 的 hook 與 `rebase --exec` 會匯出 `GIT_DIR`；原本在那種環境裡跑，測試的 commit 會落在呼叫者的分支上，`core.bare` 被改成 true，「不可信的 repo」那幾案的 `core.fsmonitor`、`core.hooksPath`、`core.gitProxy` 也寫進呼叫者的 `.git/config`。前兩支各加兩案：`GIT_DIR`（以及 `GIT_WORK_TREE`、`GIT_INDEX_FILE`）指向另一個 repo 時重跑 setup 與被測命令，斷言那個 repo 一個位元組都沒變。`pai-iter-commit.bats` 另有一案檢查每一支會跑 git 的 bats 檔都拿掉這些變數，之後新增的檔漏掉會紅。
 - `test/codex-profile.bats` 與 `test/run.sh` 也先拿掉這些變數（#121）。在 linked worktree 的 `rebase --exec` 裡跑時，前者的 `rev-parse --show-toplevel` 印的是目前目錄而不是 repo root，5 案找不到 profile 而紅。`pai-iter-commit.bats` 的檢查改成涵蓋每一支會跑 git 的 bats 檔（原本只找字面 `git init`，漏掉 `git -C <目錄> …`）與 `run.sh`。
 - **解析 Codex 的 model 與 effort 時，不再執行被審 repo 裡的 `json.py`（#49）**。`references/codex-governance.md` 那段命令在 session 的工作目錄跑，原本用 `python3 -`：目前目錄排在模組搜尋路徑的第一位，所以在別人的分支或剛 clone 的 repo 裡開始審閱時，根目錄的 `json.py` 會被當成標準庫載入，也能改掉解析出來的值。現在用 `python3 -I -`；`test/codex-governance.bats` 多一則，在工作目錄放一個會留標記的 `json.py`。
-- **run 目錄裡的檔被換成 FIFO 時不再卡住（#54 的後續）**：`meta.json`、`status`、`prompt.txt` 只收一般檔，其餘當作讀不到。修之前，過期 run 的 `meta.json` 是 FIFO 時，之後每一次 `--detach` 都停在 24 h GC；`--poll`、`--abort` 對那個 run 也不會返回。`--abort` 遇到不可信的 `claim` 時不再說 run 會留給 24 h GC（GC 不收這種 run），只寫 `--force-reap` 或手動移除。
+- **`codex-call --output` 的兩個問題**：
+  - 寫不進去的路徑（是目錄、它的目錄不存在或不能寫）在送出之前就拒收。以前要等整通回覆付過錢、寫檔失敗才知道，回覆就此丟掉。
+  - `--detach --output` 給相對路徑時以 `--detach` 當時的目錄為準，`DONE` 印絕對路徑。以前 `--poll` 用自己的目錄找：換了目錄，成功的 run 會被說成 `FAILED output missing or empty`，那裡剛好有同名的舊檔時則印 `DONE`，指向舊檔。
+- **`--max-time` 極大的值不再讓 `codex-call` 當掉**：期限的加法會溢位，同步呼叫在送出之後、背景模式在每一次 `--poll` 當掉。
+- **run 目錄裡的檔被換成 FIFO 時不再卡住（#54 的後續）**：`meta.json`、`status`、`prompt.txt` 只收一般檔，其餘當作讀不到（契約 §6 第 (6) 項寫明那時的答案）。修之前，過期 run 的 `meta.json` 是 FIFO 時，之後每一次 `--detach` 都停在 24 h GC；`--poll`、`--abort` 對那個 run 也不會返回。`--abort` 遇到不可信的 `claim` 時不再說 run 會留給 24 h GC（GC 不收這種 run），只寫 `--force-reap` 或手動移除。
 - **`test/codex-call-detach.bats` 在非 macOS 上會 `rm -rf` 外部環境的 `$TMP`（#152）**。`setup()` 在 `TMP="$(mktemp -d)"` 之前就 skip（不是 macOS 或沒有 swift），bats 照樣跑 `teardown()`，而 `teardown()` 無條件 `rm -rf "$TMP"`，刪掉的是外部環境繼承來的值（很多容器 export `TMP=/tmp`）；同一個 teardown 還會在 `BASE` 沒設時對 `/*/` 的每個目錄名呼叫 `--abort`，並在 `HOME_ORIG` 沒設時把 `HOME` 設成空字串。現在 `setup()` 一開頭 `unset SETUP_DONE BASE`，`mktemp` 之後才設 `SETUP_DONE=1`，`teardown()` 第一行 `[ -n "${SETUP_DONE:-}" ] || return 0`，`BASE` 沒設時不迴圈。`codex-call-json-schema.bats` 與 `codex-call-stream-framing.bats` 的 teardown（只還原 `HOME`，不刪東西）加上同樣的記號，`codex-call-auth.bats` 也一樣（它的 teardown 會對外部 `BASE` 底下的每個目錄名呼叫 `--abort`）。macOS + swift 上 setup 不 skip，清理行為不變；會踩到的是在 Linux、容器或沒有 swift 的機器上跑整個 `test/`、環境裡又有 `TMP` 的情形。修正後不論環境裡有沒有 `TMP`，skip 路徑都不清任何東西。
   - 測試：新增 `test/bats-teardown-safety.bats`，3 個 case（`grep -c "^@test" test/bats-teardown-safety.bats`）。在那幾支會 skip 的地方（macOS + swift 上自己 skip），以 `TMP` 指向 canary 目錄、並帶入外部環境同名的 `SETUP_DONE=1`、`BASE`、`HOME_ORIG` 跑每一支 `codex-call-*.bats`，斷言每一則都 skip、canary 還在（`setup()` 開頭的 `unset` 拿掉也會轉紅）；另以留下標記的 `chflags` stub 斷言 detach 的 teardown 沒有往下做；第三則斷言每一支有 `teardown()` 而且 setup 會 skip 的 bats 檔都有這個記號。
 - **`bin/pai-artifact-fingerprint` 對不存在的輸入改為 exit 3，五個審閱 skill 只對其他失敗降級（#110）**。原本任何失敗都是 exit 1，skill 一律改用 `checkpoint: false` 照跑，打錯的路徑要等席次讀檔失敗才暴露。現在先檢查完所有 INPUT 再雜湊：任何一個不存在（含空字串、懸空的 symlink）就是 exit 3，skill 不派發、告訴使用者哪個路徑不存在（照使用者給的原樣寫：工具的 stderr 以 `ascii()` 寫路徑，中文會跳脫成 `\uXXXX`）；讀不了、列不出項目、上層目錄不能查找等「無法雜湊」仍是 exit 1，用法錯仍是 2，這些照舊改用 `checkpoint: false` 照跑。
@@ -486,9 +491,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`codex-call` 的契約改掉與程式對不上的說法（#54、#70 的 verify）**，程式的行為沒有變：
   - §1 不再寫同步模式「逐 byte 不變」。用量行（#112）、參數解析（#80）早就改了它的輸出與 exit code。
-  - `--detach --output` 請給絕對路徑。給相對路徑、又在別的工作目錄 `--poll` 時，成功的 run 會被說成 `FAILED output missing or empty`，結果檔其實還在。
   - exit `1` 的列舉刪掉一個程式從來不印的答案，補上漏掉的一個。狀態表改正三格：`--abort` 與等待中的 `--poll` 同時發生時誰先誰後會影響結果；`done` 的 run 也可能是 `FAILED` 或 `TIMEOUT`。
-  - §6 改正「#76 之後 engine 的席次讀不到別的檔」：把預設輸出換成 symlink 時，席次仍會讀到它指向的檔（刪除有擋住）。另外補上 `mkfifo meta.json` 會讓 `--abort` 停住而沒有送出訊號，這時用 `--force-reap`。
+  - §6 改正「#76 之後 engine 的席次讀不到別的檔」：把預設輸出換成 symlink 時，席次仍會讀到它指向的檔（刪除有擋住）。
   - §6 寫明 engine 有兩樣東西不在 0700 的 base 裡：`${TMPDIR:-/tmp}` 的暫存 prompt 檔，以及啟動命令執行期間 argv 裡的 `contextBlock` 全文。context 裡的本機路徑會送到 Codex，只有家目錄的帳號名換成 `[REDACTED-USER]`、指紋行拿掉（#108），兩份 SKILL.md 也寫了。
   - §8 的遷移說明補上 #89 與 #93 改掉的 exit code 與終態。
   - §9 補上兩個一直沒列的限制：不帶 `--json-schema` 時，沒收到結束事件的回覆照樣寫檔、exit `0`（#93）；SSE 處理還沒做的部分（#100）。

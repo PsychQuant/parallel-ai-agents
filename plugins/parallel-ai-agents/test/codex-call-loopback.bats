@@ -56,7 +56,7 @@ requests() { [ -f "$T/srv/requests" ] && wc -l <"$T/srv/requests" | tr -d ' ' ||
 
 req() {  # $1=python 運算式，r 是收到的請求（清單），b 是第一個請求的 body
   python3 -c 'import json,sys
-r = [json.loads(l) for l in open(sys.argv[1])]; b = json.loads(r[0]["body"])
+r = [json.loads(l) for l in open(sys.argv[1])]; b = json.loads(r[0]["body"]) if r[0]["body"][:1] == "{" else None
 print(eval(sys.argv[2]))' "$T/srv/requests" "$1"
 }
 
@@ -272,6 +272,28 @@ worker() { "$BIN" --_worker "$1" --_selftest-loopback "$URL" 2>"$BASE/$1/worker.
   run --separate-stderr call --_selftest-refresh "hi"
   [ "$status" -eq 4 ]
   [ "$stderr" = "$(printf 'error: token refresh failed: HTTP 400: {"error_description":"[credential removed] was used\n| [codex-call] usage input=1  x"}')" ]
+}
+
+@test "token refresh: any 2xx answer is accepted — refusing a 201 would lose the new tokens and print them" {
+  http odd 201 'Content-Type: application/json' '{"access_token":"NEWACCESSTOKEN","refresh_token":"NEWREFRESHTOKEN"}.'
+  serve odd ok
+  run --separate-stderr call --_selftest-refresh "hi"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/out.md")" = "hello" ]
+  [[ "$stderr" != *NEW*TOKEN* ]]
+  [ "$(req 'r[0]["path"], r[1]["path"]')" = "('/oauth/token', '/backend-api/codex/responses')" ]
+}
+
+@test "credentials: a key that crosses the end of the --json-schema excerpt is removed before the excerpt is cut" {
+  echo '{"type":"object"}' >"$T/s.json"
+  http cut 200 'Content-Type: text/event-stream' "$(events "{\"type\":\"response.output_text.delta\",\"delta\":\"$(printf 'x%.0s' $(seq 1 180)){AUTH} tail\"}" "$DONE")"
+  serve cut
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --model m --effort e --max-time 20 \
+    --_selftest-loopback "$URL" --auth api-key --json-schema "$T/s.json" "hi"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"(it begins: xxx"* ]]
+  [[ "$stderr" == *"x[api key removed]"* ]]
+  [[ "$stderr" != *"xfake-key"* ]]
 }
 
 # ── 鉤子本身 ─────────────────────────────────────────────────────────────────
