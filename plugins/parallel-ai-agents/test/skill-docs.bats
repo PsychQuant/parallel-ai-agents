@@ -139,6 +139,15 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   grep -q '沒給 `--srt`' "$f"
 }
 
+@test "ensemble-compose：給了 --srt 就要有 lens 用到它；legacy 流程也把逐字稿交給需要的 lens（#20）" {
+  local f="$SKILLS/ensemble-compose/SKILL.md" p0 legacy
+  p0="$(awk '/^### Phase 0/ {f=1; next} f && /^### Phase 1/ {exit} f' "$f")"
+  [[ "$p0" == *"給了 \`--srt\` 卻沒有 lens 會用到"*"先問使用者"*"needsSrt: true"* ]]
+  # 少了這一段，legacy 流程的 lens 只有「對照逐字稿」的 focus，沒有路徑，報告看起來卻像對過
+  legacy="$(awk '/^## Legacy fallback/ {f=1; next} f && /^## / {exit} f' "$f")"
+  [[ "$legacy" == *"\`--srt\`"*"needsSrt"*"逐字稿路徑："*"分段讀取"*"沒給"* ]]
+}
+
 @test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {
   local f="$BATS_TEST_DIRNAME/../references/lens-layers.md" a n=0 sec
   for a in $(grep -oE "action: '[a-z]+'" "$BATS_TEST_DIRNAME/../workflows/ensemble-workflow.js" | sort -u | cut -d"'" -f2); do
@@ -149,6 +158,9 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   sec="$(awk '/^### 5\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
   [[ "$sec" == *"處置是 \`ignored\`"* ]]
   [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
+  # --include 拉進來的與 --lens 給的都沒有 CSV 列可以標 override，要給做得到的做法
+  [[ "$sec" == *"\`origin\` 是 \`include\`"*"拿掉先到的"* ]]
+  [[ "$sec" == *"以 \`--lens\` 給的"*"\`--lens-file\`"* ]]
 }
 
 @test "叫人把長的 context 寫成檔案的 skill，都寫明放在被審的目錄之外、報告完成後才刪（#117）" {

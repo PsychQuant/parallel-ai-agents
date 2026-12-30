@@ -97,12 +97,16 @@ legacy 流程不派外部 lens（`ensemble-compose` 除外），也沒有 `stats
 撞名是 harness 判定的，蒐集器的 `warnings` 看不到，所以報告自己從 `stats.lensProvenance` 找下列兩種，同樣逐條列出：
 
 - **處置是 `ignored`**：這條 lens 與先到的同名，又沒標 `override`，所以沒有跑。印
-  `⚠ <key>（<pack|user>）沒有跑：已經有同名的 lens；要取代它就在 CSV 那一列標 override`。
+  `⚠ <key>（<pack|user|指令|--include>）沒有跑：已經有同名的 lens；<怎麼辦>`。怎麼辦看它從哪裡來：
+  - 來自 CSV（pack 層、user 層、`--lens-file`）：`要取代它就在 CSV 那一列標 override`。
+  - 以 `--lens` 給的：這個寫法沒有地方標 `override`，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
+  - `origin` 是 `include`：沒有 CSV 列可以標，寫 `要跑這一條就拿掉先到的那條同名 lens`。先到的就是同一條內建 lens 時
+    （例如 `--base code --include code.security`）它已經跑了，不用印。
 - **CSV 標了 `override`、處置卻是 `added`**：沒有同名的 lens 可以取代，它變成多跑的一條，原本想取代的那條也照跑，多半是 key 打錯。印
   `⚠ <key>（<pack|user>）標了 override，但沒有同名的 lens 可以取代；確認 key 有沒有打錯`。
 
 是哪一層，看傳進 `customLenses` 的那一條的 `_layer`（`origin` 對這兩層都是 `custom`）。使用者以 `--lens` 或 `--lens-file` 給的
-沒有 `_layer`，寫「指令」。
+沒有 `_layer`，寫「指令」。`origin` 是 `include` 的不在 `customLenses` 裡，寫「--include」。
 
 ## Lens pack 的 CSV 格式
 
