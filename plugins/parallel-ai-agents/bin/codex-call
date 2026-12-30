@@ -28,8 +28,9 @@ import CoreGraphics
 // MARK: - Configuration
 
 let HOME_DIR = FileManager.default.homeDirectoryForCurrentUser
-let AUTH_FILE = HOME_DIR.appendingPathComponent(".codex/auth.json").path
-let LOCK_FILE = HOME_DIR.appendingPathComponent(".codex/.token-refresh.lock").path
+// Both change only with the hidden --_selftest-auth-file.
+var AUTH_FILE = HOME_DIR.appendingPathComponent(".codex/auth.json").path
+var LOCK_FILE = HOME_DIR.appendingPathComponent(".codex/.token-refresh.lock").path
 let TOKEN_URL = URL(string: "https://auth.openai.com/oauth/token")!
 let CODEX_URL = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
 // #112: the OpenAI API endpoint, used only with --auth api-key.
@@ -1083,9 +1084,11 @@ var SELFTEST_PAYLOAD_ONLY = false
 // `--_worker <id>`. The call then runs through streamCodex() exactly as a live one — route, headers, sent
 // bytes, redirects, status, messages — but against a server the test started: only scheme, host and port of
 // the URLs change. It cannot carry a real credential: the ChatGPT sign-in is a stand-in (auth.json is not
-// read), and an API key that is not one of the tests' own is refused.
+// read; --_selftest-auth-file reads a made-up file instead), and an API key or a refresh token that is not one
+// of the tests' own is refused.
 var SELFTEST_LOOPBACK: URLComponents?
 var SELFTEST_LOOPBACK_REFRESH = false   // with --_selftest-refresh: the stand-in sign-in refreshes a token first
+var SELFTEST_AUTH_FILE = false   // with --_selftest-auth-file: the real sign-in, on a made-up auth.json
 let SELFTEST_KEY_PREFIX = "fake-key-for-tests"
 
 func parseLoopback(_ text: String) -> URLComponents {
@@ -1102,6 +1105,14 @@ func routed(_ url: URL) -> URL {
 }
 
 func selftestSignIn() throws -> (bearer: String, accountId: String) {
+    if SELFTEST_AUTH_FILE {
+        let tokens = try loadAuthRaw()["tokens"] as? [String: Any]
+        guard (tokens?["refresh_token"] as? String ?? "").hasPrefix(SELFTEST_KEY_PREFIX) else {
+            throw NSError(domain: "codex-call", code: 78, userInfo: [NSLocalizedDescriptionKey:
+                "--_selftest-auth-file: not a test sign-in (its refresh_token must start with \(SELFTEST_KEY_PREFIX)); nothing was sent"])
+        }
+        return try chatGPTSignIn()
+    }
     if SELFTEST_LOOPBACK_REFRESH {
         do { _ = try requestNewTokens(refresh: "selftest-refresh-token") } catch { throw refreshFailure(error) }
     }
@@ -2260,6 +2271,7 @@ struct Args {
     var selftestRequest = false           // hidden test hook (#112): print the request's URL and headers, send nothing
     var selftestLoopback: String?         // hidden test hook (#112, #89): --_selftest-loopback http://127.0.0.1:PORT
     var selftestRefresh = false           // hidden test hook (#101): with it, refresh a stand-in token first
+    var selftestAuthFile: String?         // hidden test hook (#35): --_selftest-auth-file PATH
     var selftestHttpError: (Int, String)? // hidden test hook (#112): --_selftest-http-error STATUS BODY
     var selftestNoResponse: [String]?     // hidden test hook (#89): --_selftest-no-response CODE SENT TOTAL
     var selftestRefreshFailure: String?   // hidden test hook (#89): --_selftest-refresh-failure CODE
@@ -2331,6 +2343,7 @@ func parseArgs() -> Args {
         // produce on the chosen route, and exits 0 — no HTTP.
         case "--_selftest-loopback": a.selftestLoopback = next()
         case "--_selftest-refresh": a.selftestRefresh = true
+        case "--_selftest-auth-file": a.selftestAuthFile = next()
         case "--_selftest-http-error": let st = next(); a.selftestHttpError = (Int(st) ?? 0, next())
         // Hidden test hooks (#89): end like a live call that got no response header (NSURLErrorDomain/CODE,
         // SENT of TOTAL body bytes sent), or whose token refresh failed with NSURLErrorDomain/CODE. The status
@@ -2532,6 +2545,7 @@ if a.selftestUsage && a.selftestSleep == nil { die("--_selftest-usage requires -
 if a.selftestPayload && modes > 0 && a.workerId == nil { die("--_selftest-payload is only supported in synchronous mode (or with --_worker)") }
 if a.selftestLoopback != nil && modes > 0 && a.workerId == nil { die("--_selftest-loopback is only supported in synchronous mode (or with --_worker)") }
 if a.selftestRefresh && a.selftestLoopback == nil { die("--_selftest-refresh requires --_selftest-loopback") }
+if a.selftestAuthFile != nil && a.selftestLoopback == nil { die("--_selftest-auth-file requires --_selftest-loopback") }
 if a.selftestStream != nil && modes > 0 { die("--_selftest-stream is only supported in synchronous mode") }
 if a.selftestCuts != nil && a.selftestStream == nil { die("--_selftest-cuts requires --_selftest-stream") }
 if a.selftestEnd != nil && a.selftestStream == nil { die("--_selftest-end requires --_selftest-stream") }
@@ -2561,6 +2575,7 @@ if a.detach && a.maxTime <= 0 { die("--max-time must be a positive integer") }
 
 // Background-mode dispatch (#37). These need no --output and no prompt of their own.
 SELFTEST_LOOPBACK = a.selftestLoopback.map(parseLoopback); SELFTEST_LOOPBACK_REFRESH = a.selftestRefresh
+if let f = a.selftestAuthFile { SELFTEST_AUTH_FILE = true; AUTH_FILE = f; LOCK_FILE = f + ".lock" }
 if let id = a.workerId { SELFTEST_PAYLOAD_ONLY = a.selftestPayload; runWorker(id: id) }
 if let id = a.pollId   { doPoll(id: id, wait: a.pollWait ?? 0) }
 if let id = a.abortId  { doAbort(id: id) }
