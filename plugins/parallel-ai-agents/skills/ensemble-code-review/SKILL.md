@@ -595,8 +595,8 @@ Codex 正常完成（輪詢命令印出 `DONE <path>`）時，照 2b 第 3 步�
 
 ### 審閱者
 - **Claude Team**: architecture, correctness, security, devils-advocate（orchestrated）
-- **Codex**: 獨立盲驗
-- **Codex 看到的範圍**: {`stats.codexMode` 是 `prompt` → 「只有送去的 diff／檔案」；`repo` → 照抄 INFO `codex: read the repository itself` 的內容（讀了哪個目錄、哪個 commit、有沒有改完的內容）；那一席失敗 → 「repo 模式，沒有完成」與原因}
+- **Codex**: {獨立盲驗；`--no-codex` 時 → 「沒有派（--no-codex），這次沒有跨模型盲驗」}
+- **Codex 看到的範圍**: {`stats.codexMode` 是 `prompt` → 「只有送去的 diff／檔案」；`repo` → 照抄 INFO `codex: read the repository itself` 的內容（讀了哪個目錄、哪個 commit、有沒有改完的內容）；那一席失敗 → 「repo 模式，沒有完成」與原因；`--no-codex` 時省略這一行}
 
 ### 共識（≥2 個來源都指出）
 | # | 問題 | 嚴重性 | 來源 | 說明 |

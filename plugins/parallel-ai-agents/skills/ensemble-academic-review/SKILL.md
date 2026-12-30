@@ -58,7 +58,7 @@ allowed-tools:
 | **independent**（預設） | 所有審閱者從零開始，不知道前輪結果 | 第一輪審閱、或想要完全獨立的第二意見 |
 | **hybrid** | 3 reviewer + Codex 獨立審閱，**只有 devil's advocate 看得到前輪結果** | 在前一輪基礎上挖更深，同時避免 anchoring bias |
 | **mix N** | 自動交替 independent → hybrid → independent → hybrid... 共 N 輪 | 最完整的審閱，每輪都是完整 ensemble，用 tasks 追蹤進度 |
-| **`--auto-iterate`**(v2.3.0+,#34) | round → fix → round 自治收斂迴圈,直到 Codex 標 `<verdict>PERMANENT_CONVERGENCE</verdict>` 或 `--max-rounds` 到上限 | 反覆審閱 + 修正直至 reviewer 全綠;適用稿件最終 polish |
+| **`--auto-iterate`**(v2.3.0+,#34) | round → fix → round 自治收斂迴圈,直到 Codex 標 `<verdict>PERMANENT_CONVERGENCE</verdict>` 而且那一輪沒有還沒處理的 HIGH，或 `--max-rounds` 到上限 | 反覆審閱 + 修正 HIGH；停下時仍可能有 MEDIUM、LOW 與略過的 HIGH，報告會列出來;適用稿件最終 polish |
 
 ### mix N 的運作邏輯
 
@@ -134,14 +134,16 @@ Arguments:
                收斂與否由 Codex 判定，沒有它就停不下來，同時給就請使用者擇一
   --auto-iterate — v2.3.0+,啟動自治 round → fix → round 收斂迴圈(見下方 § auto-iterate 模式)
   --max-rounds N — `--auto-iterate` 的上限,default 12,clamp [1, 30]
-  --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`,
-                           其他可選: `CONVERGED` (寬鬆 — 任一輪 Codex 給就停)
+  --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`（那一輪還有沒處理的 HIGH 時不停）,
+                           其他可選: `CONVERGED` (寬鬆 — Codex 給 `CONVERGED` 或更強的 `PERMANENT_CONVERGENCE` 就停)
 
 如果沒有 FILE，問使用者。
 如果 --mode hybrid 但沒有 --prior，自動搜尋同目錄下的 review-round-*.md。
 如果是 .docx，用 che-word-mcp 的 get_document_text 取出文字。
 如果是 .pdf，用 macdoc convert --to md 轉換。
 這兩種要先存成文字檔再審，見 Phase 1。
+如果 FILE 是 .docx 或 .pdf 而且給了 --auto-iterate，不開始，也不派發任何席次：請使用者先轉成 .md 或 .tex、
+存在自己的目錄，再以那個檔當 FILE（理由見 Phase 5b「啟動條件」）。單輪與 mix 不受影響。
 
 #### Auto-detect reviewer 啟用
 
@@ -170,7 +172,7 @@ TaskCreate: "Final: merge all rounds"
 
 ### Phase 1: 讀取文件 + 準備 context
 
-1. 讀取論文全文。`.docx` 與 `.pdf` 先存成文字檔：跑 `mktemp -d`，把取出的全文寫成 `<印出的目錄>/<原檔名>.md`。之後的 `file`、`$FILE` 與 Codex 的 `$ARTIFACT` 都用這個文字檔（Codex 讀不了這兩種格式），原檔也列進指紋的輸入。要改稿時改原檔，改文字檔不會改到稿子；多輪時每一輪開始前重新轉一次；整個審閱結束、不接回時刪掉那個目錄。報告寫明行號指的是轉出的文字檔
+1. 讀取論文全文。`.docx` 與 `.pdf` 先存成文字檔：跑 `mktemp -d`，把取出的全文寫成 `<印出的目錄>/<原檔名>.md`。之後的 `file`、`$FILE` 與 2b 命令的 `<ARTIFACT>` 都用這個文字檔（Codex 讀不了這兩種格式），原檔也列進指紋的輸入。要改稿時改原檔，改文字檔不會改到稿子；mix 模式每一輪開始前重新轉一次（`--auto-iterate` 不收這兩種格式，見 Phase 0）；整個審閱結束、不接回時刪掉那個目錄。報告寫明行號指的是轉出的文字檔
 2. 提取所有引用文獻（References / Bibliography 區塊）
 3. 準備 context 字串，包含：檔案路徑（稿件是轉出的文字檔時，也寫原檔的路徑）、文獻列表、ground-truth artifact 清單、focus 指示。**不放全文**：每個席次自己從 `file` 讀。`contextBlock` 超過 8,000 字元時 Codex 整塊收不到，連 focus 也收不到；文獻列表之類較長的內容寫成一個檔、以 `contextFile` 給路徑（#117），`contextBlock` 只留指紋那一行、檔案路徑與 focus
    - **context 檔放在哪裡、何時刪**：跑 `mktemp -d`，寫成 `<印出的目錄>/context.md`，`contextFile` 與指紋命令的 `$CONTEXT_FILE` 都用這個絕對路徑。不要放在被審的目錄或 repo 裡：會被當成 artifact 一起審、一起送給 Codex，也可能被 commit。中斷之後要接回還需要它，所以報告印出來、確定不接回之後才刪；刪的時候填印出的那個目錄，不靠前一次 Bash 的變數。
@@ -223,7 +225,7 @@ TaskCreate: "Final: merge all rounds"
    ```
 
    - **`--no-codex`**：改傳 `"codexEnabled": false`，省略 `codexCallPath`、`codexModel`、`codexEffort`。只有使用者給了這個旗標才這樣傳，不自己決定。報告照 [`references/codex-governance.md`](../../references/codex-governance.md) 印「Codex：沒有派」那一行。
-   - **`--auto-iterate` 時另傳 `codexInstructions`**：Phase 5b「Verdict 解析 protocol」那一段文字，`{N}` 換成這一輪的數字。少了它，Codex 不會輸出收斂標記，迴圈一定跑滿 `--max-rounds`。
+   - **`--auto-iterate` 時另傳 `codexInstructions`**：Phase 5b「Verdict 解析 protocol」那一段文字，`{N}` 換成這一輪的數字。少了它，Codex 不會輸出收斂標記，迴圈不會收斂。
    - **`checkpointRun`（#103）**：`<審閱識別碼>-round-{N}`。審閱識別碼在這一次審閱開始時決定一次（例如開始時的臺北時間 `YYYYMMDD-HHMM`），記在這次審閱的工作筆記裡，之後每一輪與接回都沿用（session 中斷而筆記不在時，從 checkpoint 目錄的 `args.json` 讀回 `checkpointRun`，找法見協定的呼叫端契約）；對同一份稿子重新開一次獨立審閱時換一個新的。輪次部分每一輪不同（`round-1`、`round-2`…）：mix 的第 1 輪與第 3 輪 args 完全相同，不分開的話，第 1 輪中斷在一半的席次會把部分結果交給第 3 輪。審閱識別碼則讓上一次審閱中斷在一半的席次，不會被新的審閱接著做。單輪模式照樣給 `<審閱識別碼>-round-1`；接回中斷的那一輪時沿用同一個值。
 
    - **`daFocus`**：devil's-advocate 收不到 `contextBlock`（#116），帶 `--focus` 時要把審閱重點也寫進 `daFocus`。它會取代預設的工作內容，寫法照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)「devil's-advocate 收得到什麼」。前輪結果仍走 `priors.da`，不寫在這裡。
@@ -616,7 +618,9 @@ Agent:
   --model '<CODEX_MODEL>' --effort '<CODEX_EFFORT>' \
   --service-tier fast --max-time 900 \
   --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。"
-# --auto-iterate 時 --instructions 改用 Phase 5b「Verdict 解析 protocol」那一段文字（{N} 換成這一輪的數字，整段放進單引號）。
+# --auto-iterate 時 --instructions 改用 Phase 5b「Verdict 解析 protocol」那一段文字（{N} 換成這一輪的數字，整段放進單引號），
+# 最前面另加一行「這一輪的審閱重點：<current_focus>」：這條路的 Codex 收不到 context，少了它，CONVERGED 說的重點沒有對象。
+# 重點裡有單引號就先改寫成沒有單引號的說法。
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。
@@ -699,7 +703,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > **OAuth token**：wrapper 自動讀 `~/.codex/auth.json`（codex CLI 的同一份），到期前 5 分鐘自動 refresh，用 file lock 避免 ensemble 平行 race。
 
 Codex prompt 應包含：
-- 論文全文：由 `$ARTIFACT` 的路徑給，不寫進命令
+- 論文全文：由 `<ARTIFACT>` 填的路徑給，不寫進命令
 - 要求從 methodology、writing、reference 三個角度審閱
 - 用中文回答
 - **不提及 Claude team 的存在**（確保獨立性）
@@ -769,6 +773,7 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 
 - User 傳 `--auto-iterate` flag
 - 不可與 `--mode independent` 或 `--mode hybrid` 同時使用 (auto-iterate 自含 mode 邏輯,內部沿用 mix 的 alternating independent/hybrid pattern)
+- FILE 是 `.docx` 或 `.pdf` 時不開始 `--auto-iterate`，請使用者先轉成 `.md` 或 `.tex` 存在自己的目錄，再以那個檔當 FILE。這兩種格式審的是 Phase 1 轉出的暫存檔：修正會套在暫存檔上，下一輪重新轉檔就消失，原稿一個字都沒改，`iter-{N}` 的 commit 卻寫著已套用
 
 #### 主迴圈
 
@@ -780,33 +785,37 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 N=1; verdict=""; mode=independent; current_focus=method-section; focus_history=[]
 
 loop:
-    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；傳 codexInstructions）
+    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；focus 指示（contextBlock 與 daFocus）用 current_focus；傳 codexInstructions）
     run Phase 1-4 with mode  → review-round-{N}.md（最後一行是收斂標記）
 
     # 2. 抓 verdict（取 last-match；查無 → "" 視為未收斂）
     verdict = $(bin/pai-parse-verdict review-round-{N}.md) || verdict=""
 
-    # 3. 決策（halt / applyFixes / nextMode / focus-rotation —— 純狀態機、窮舉測過）
+    # 3. 數還沒處理的 HIGH（數法見下方「還沒處理的 HIGH」）
+    unresolved_high = 這一輪所有席次的 HIGH 裡，沒有記進 skipped_fixes.log 的件數
+
+    # 4. 決策（halt / applyFixes / nextMode / focus-rotation —— 純狀態機、窮舉測過）
     #    state JSON 用 jq 組（focus_history 傳本輪「之前」的歷史，decider 內部會 append 當輪做 rotation 判定）
     action = ( jq -nc --argjson r "$N" --argjson m "$max_rounds" --arg v "$verdict" \
-                       --arg co "$converge_on" --arg f "$current_focus" --argjson h "$focus_history" \
-                       '{round:$r,maxRounds:$m,verdict:$v,convergeOn:$co,currentFocus:$f,focusHistory:$h}' \
+                       --arg co "$converge_on" --argjson u "$unresolved_high" \
+                       --arg f "$current_focus" --argjson h "$focus_history" \
+                       '{round:$r,maxRounds:$m,verdict:$v,convergeOn:$co,unresolvedHigh:$u,currentFocus:$f,focusHistory:$h}' \
                | node "${CLAUDE_PLUGIN_ROOT}/bin/pai-iterate-decide" )
 
-    # 4. 套 HIGH fix（若 action.applyFixes）+ checkpoint commit（pai-iter-commit 空輪自動跳過、不留空 commit）
+    # 5. 套 HIGH fix（若 action.applyFixes）+ checkpoint commit（pai-iter-commit 空輪自動跳過、不留空 commit）
     if action.applyFixes:
         apply_fixes(parse_findings(review-round-{N}.md, severity='HIGH'))   # ← 唯一非確定性步驟（Edit）
         "${CLAUDE_PLUGIN_ROOT}/bin/pai-iter-commit" {N}
 
-    # 5. 追加歷史（供下一輪 rotation 判定）
+    # 6. 追加歷史（供下一輪 rotation 判定）
     focus_history += [ {focus: current_focus, verdict: verdict} ]
 
-    # 6. halt？（converged 或 max-rounds，由 decider 判）
+    # 7. halt？（converged、max-rounds 或 no-verdict，由 decider 判；Codex 因 429 或 401 失敗時也在這裡停）
     if action.halt:
-        log("Halted: " + action.reason)   # 'converged' | 'max-rounds'
+        log("Halted: " + action.reason)   # 'converged' | 'max-rounds' | 'no-verdict'
         break
 
-    # 7. 前進（mode / focus 全由 decider 給；max_rounds 由 decider clamp 到 [1,30]）
+    # 8. 前進（mode / focus 全由 decider 給；max_rounds 由 decider clamp 到 [1,30]）
     N = action.nextRound; mode = action.nextMode; current_focus = action.nextFocus
 ```
 
@@ -830,6 +839,7 @@ loop:
 - Backend A：取 `findings` 裡 `lens` 是 `codex`、標題是 `verdict`（不分大小寫）的那一則，它的 `body` 去掉頭尾空白後恰好是一個標記，就照抄。這一則不放進比較表。
 - Backend B：Codex 輸出的最後一則就是它，做法相同。
 - 沒有這一則，或 `body` 不是恰好一個標記（Codex 失敗、被略過，或沒有照做）：最後一行寫 `<verdict>NONE</verdict>`，當作未收斂，並在報告裡寫明這一輪 Codex 沒有給收斂判斷。一定要寫這一行：少了它，前面引用論文內容時帶到的標記會被當成 Codex 的判斷。
+- 連續兩輪沒有判斷時，`pai-iterate-decide` 以 `no-verdict` 停下；失敗原因是額度用完（429）或登入失效（401）時不等第二輪，這一輪的修正套完、commit 之後就停。收斂只有 Codex 能判定，再跑也停不下來。停下時說明原因，由使用者決定要不要繼續；要繼續就從 `nextRound` 接著跑，`focus_history` 從空的開始。
 
 再用 `bin/pai-parse-verdict` 從那個檔取出標記（bash + grep，version-pinned、bats 覆蓋的單一真相源）：
 
@@ -839,6 +849,14 @@ verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" |
 
 **取最後一個** `<verdict>TAG</verdict>` match（TAG ∈ `[A-Z_0-9]+`）—— 標記在檔案最末，前面的 finding 可能引用到同樣寫法的文字，first-match 會誤抓成**假收斂**而提前 halt。查無 tag → 非零退出 → caller 視為「未收斂、繼續迭代」（保守，對齊 "If unsure, NEEDS_ITER"）。結構化 tag 對 phrasing 變異 robust（不靠語意近義詞）。**改解析改 `bin/pai-parse-verdict` + `test/pai-parse-verdict.bats`，不要 inline 重寫 regex。**
 
+#### 還沒處理的 HIGH
+
+收斂標記只由 Codex 一席給。它看不到其他席次的發現，也沒有查文獻與重算數字的工具，所以光有標記不夠：同一輪還有沒處理的 HIGH 時，`pai-iterate-decide` 不停，照常套修正、進下一輪。`unresolved_high` 這樣數：
+
+- 所有席次的 HIGH 都算，Codex 自己的也算。
+- 這次審閱已經記進 `skipped_fixes.log` 的同一個問題不算。行號或措辭變了，問題相同就是同一個；分不出來就當作沒處理。不扣掉的話，修不了的 HIGH 會讓迴圈每次都跑滿 `--max-rounds`。
+- 最後一行的標記照 Codex 給的寫，不改。因為還有 HIGH 而沒停時，在那一輪的報告寫一句：Codex 給了哪個標記、還有幾則 HIGH 沒處理。
+
 #### Apply-fixes protocol
 
 從 `review-round-{N}.md` 解出 HIGH-severity findings(MEDIUM/LOW 累積到最後一輪一次處理):
@@ -846,10 +864,16 @@ verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" |
 ```
 For each finding with severity=HIGH:
     parse 「file:line — issue description — suggested fix」
-    Apply via Edit tool;若 fix 模糊或 suggestion 帶推測,skip + log to {SESSION}/skipped_fixes.log
+    Apply via Edit tool;若 fix 模糊、suggestion 帶推測,或查證後發現問題不成立,skip + 記進 skipped_fixes.log
 ```
 
+`skipped_fixes.log` 與 `review-round-{N}.md` 放在同一個目錄，一則一行：`<審閱識別碼>｜round {N}｜<席次>｜<file:line>｜<問題>｜<略過的原因>`。審閱識別碼是這次審閱開始時決定的那一個（`checkpointRun` 的 `-round-{N}` 之前那一段；Backend B 也決定一個）；數 HIGH 時只看這次審閱的行，上一次審閱留下的不算。
+
 跳過 ambiguous fix 而非硬套,避免 reviewer suggestion 自身錯誤被放大。
+
+#### 停下時的報告
+
+寫出停下的原因（`converged`、`max-rounds` 或 `no-verdict`）與 Codex 最後給的標記，再列出還沒修的 HIGH：這次審閱記在 `skipped_fixes.log` 的每一則與略過的原因。不是因為 `converged` 停下時，另外寫明最後一輪套的修正沒有再審過。
 
 #### Backup / rollback
 
@@ -973,7 +997,8 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 - **不可在 `--mode independent|hybrid` 上同時開**;mode 自含 alternating logic
 - **每輪 auto-commit `iter-{N}` checkpoint**,user 可隨時 git revert 回退
 - **HIGH-only fix application**;MEDIUM/LOW 累積到最後一輪一次處理(降低 round-to-round 雜訊)
-- **Ambiguous fix 一律 skip + log to `skipped_fixes.log`**,寧少做不錯做
+- **Ambiguous fix 一律 skip + log to `skipped_fixes.log`**,寧少做不錯做；停下時的報告列出每一則
+- **Codex 給了收斂標記、但這一輪還有沒處理的 HIGH 時不停**（`unresolvedHigh` 交給 `pai-iterate-decide` 判斷）
 - **`<verdict>...</verdict>` 標記必填**：每一輪都傳要求標記的 `codexInstructions`，`review-round-{N}.md` 的最後一行一定是標記（Codex 沒給就寫 `NONE`），解析走 `bin/pai-parse-verdict`（結構化標記、取 last-match）
 - **rotate-focus 在 K=3 同 focus CONVERGED 才觸發**;新 focus 從 pool 順序輪換
 - **`max_rounds` 上限 30**;達上限 halt 並報告未達 verdict 條件

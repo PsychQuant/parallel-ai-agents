@@ -18,8 +18,8 @@ setup() {
 resolve() { (cd "$FX/proj/${1:-.}" && env HOME="$FX/home" bash "$FX/resolve.sh"); }
 
 # $1 = defaults.json 的內容；裝在解析命令會找的 cache 位置
-codex_pro() {
-  local d="$FX/home/.claude/plugins/cache/codex-pro/codex-pro/1.2.3/references"
+codex_pro() { # $2 = 版本，預設 1.2.3
+  local d="$FX/home/.claude/plugins/cache/codex-pro/codex-pro/${2:-1.2.3}/references"
   mkdir -p "$d"
   printf '%s\n' "$1" > "$d/defaults.json"
 }
@@ -52,6 +52,16 @@ profile() {
   [[ "$stderr" == *"--no-codex"* ]]
 }
 
+@test "#49 codex-pro 太舊：非零、stdout 空、stderr 說出裝的版本，更新也是兩步（先更新 marketplace 目錄）" {
+  codex_pro '{"model":"m","effort":"e"}' 0.6.0
+  run --separate-stderr resolve
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"0.6.0 < 0.7.0"* ]]
+  # 2.1.358 的 claude plugin update 會自己先抓 marketplace 目錄；較舊的版本沒有確認過，所以兩步都寫
+  [[ "$stderr" == *"claude plugin marketplace update codex-pro"*"claude plugin update codex-pro@codex-pro"* ]]
+}
+
 # 預設就開 Codex 的 skill（args 範本寫死 "codexEnabled": true，argument-hint 沒有 --codex）：
 # 沒有 codex-pro 的使用者要有辦法跑，兩條路徑都要寫怎麼關
 @test "#49 預設就開 Codex 的 skill 都有 --no-codex：argument-hint、Backend A、Backend B 各寫一次" {
@@ -66,9 +76,34 @@ profile() {
     a="$(awk '/^#### Backend A/ {f=1; next} /^#### Backend B/ {exit} f' "$f")"
     b="$(awk '/^#### Backend B/ {f=1; next} f && /^### Phase / {exit} f' "$f")"
     [[ "$a" == *'`--no-codex`'*'"codexEnabled": false'* ]]
-    [[ "$b" == *'`--no-codex`'* ]]
+    # 另一句「Codex 除非 --no-codex 都跑」不算：要寫的是不解析、不跑 2b，否則沒有 codex-pro 的人仍卡在解析
+    grep -qE '`--no-codex` 時不解析，也不跑 2b' <<<"$b" || { echo "Backend B 沒有寫不解析、不跑 2b"; return 1; }
   done
   [ "$n" -ge 2 ]
+}
+
+# 文件與錯誤訊息叫人加或拿掉 --codex 的，只能是真的有這個旗標的 skill
+@test "#49 --codex 的說法只點名有這個旗標的 skill：何時解析、CLAUDE.md、錯誤訊息" {
+  local f s n=0 when msg claude nl=$'\n'
+  # 以標點切成一句一行（tr 在 Linux 上以位元組計，切不了全形標點）
+  when="$(awk '/^## 何時解析/ {f=1; next} /^## / {f=0} f' "$PLUGIN/references/codex-governance.md")"
+  when="$(grep -F -- '`--codex` 才開' <<<"${when//；/$nl}")"
+  claude="$(grep -F -- '以 --codex 開' "$PLUGIN/CLAUDE.md")"
+  claude="$(grep -F -- '以 --codex 開' <<<"${claude//，/$nl}")"
+  run --separate-stderr resolve
+  msg="$(grep -F -- '拿掉 --codex' <<<"${stderr//，/$nl}")"
+  [ -n "$when" ] && [ -n "$claude" ] && [ -n "$msg" ]
+  for f in "$PLUGIN"/skills/ensemble-*/SKILL.md; do
+    s="$(basename "$(dirname "$f")")"; s="${s#ensemble-}"
+    if grep -m1 '^argument-hint:' "$f" | grep -qE -- '\[--codex\]'; then
+      n=$((n + 1))
+      [[ "$when" == *"ensemble-$s"* && "$claude" == *"$s"* && "$msg" == *"$s"* ]] || { echo "沒有點名 $s"; return 1; }
+    else
+      [[ "$when" != *"ensemble-$s"* && "$claude" != *"$s"* && "$msg" != *"$s"* ]] || { echo "$s 沒有 --codex"; return 1; }
+    fi
+  done
+  [ "$n" -ge 2 ]
+  [[ "$when$claude$msg" != *"其他 skill"* ]]
 }
 
 @test "#49 README 寫出用到 Codex 的前置需求：codex-pro 的兩步安裝、Codex 登入，以及 --no-codex" {

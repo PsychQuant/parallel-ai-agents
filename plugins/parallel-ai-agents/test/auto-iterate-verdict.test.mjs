@@ -2,12 +2,13 @@
 // ensemble-academic-review 的 --auto-iterate：Codex 的 verdict 標記走得到主迴圈的決策嗎？
 // 跑法：node test/auto-iterate-verdict.test.mjs
 //
-// 標記的路徑有四段，斷一段迴圈就永遠跑滿 --max-rounds：
+// 標記的路徑有四段，斷一段迴圈就永遠不會收斂：
 //   SKILL.md 的說明文字 → args.codexInstructions → codex-call 的 --instructions →
 //   Codex 席次把標記帶回成一則 finding → skill 寫成 review-round-{N}.md 的最後一行 →
 //   pai-parse-verdict → pai-iterate-decide。
 // 這裡從 SKILL.md 抽出真的文字，跑真的 engine（agent 是 mock）與兩支真的 script。
-// 沒有測的：真的 Codex 會不會照說明輸出，席次會不會照抄。
+// 「寫成最後一行」由主 session 照文件做，這裡只查 SKILL.md 有沒有寫怎麼取、寫在哪裡。
+// 沒有測的：真的 Codex 會不會照說明輸出，席次與主 session 會不會照做。
 
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -46,9 +47,16 @@ const parallel = (thunks) => Promise.all(thunks.map((f) => f()))
 const noop = () => {}
 
 const parse = (file) => spawnSync('bash', [join(ROOT, 'bin', 'pai-parse-verdict'), file], { encoding: 'utf8' })
-const decide = (verdict) => {
-  const r = spawnSync('node', [join(ROOT, 'bin', 'pai-iterate-decide')], {
-    input: JSON.stringify({ round: 3, maxRounds: 12, verdict, currentFocus: 'proofs', focusHistory: [] }), encoding: 'utf8',
+// 主迴圈那一條 jq … | node … 命令從 SKILL.md 抽出來執行，變數照虛擬碼的名字給
+const decide = (verdict, { unresolvedHigh = 0, convergeOn = 'PERMANENT_CONVERGENCE', round = 3, history = [] } = {}) => {
+  const m = section('#### 主迴圈', '#### Verdict 解析 protocol').match(/action = \( (jq -nc [\s\S]*?pai-iterate-decide") \)/)
+  assert.ok(m, '主迴圈裡找不到 jq … | pai-iterate-decide 那條命令')
+  const r = spawnSync('bash', ['-c', m[1]], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, N: String(round), max_rounds: '12', verdict, converge_on: convergeOn,
+      unresolved_high: String(unresolvedHigh), current_focus: 'proofs', focus_history: JSON.stringify(history),
+    },
   })
   assert.equal(r.status, 0, r.stderr)
   return JSON.parse(r.stdout)
@@ -94,6 +102,14 @@ test('engine：說明文字原樣進 codex-call 的命令，verdict 那一則 fi
   assert.deepEqual(v.map((f) => [f.severity, f.file, f.body]), [['INFO', null, tag]])
 })
 
+test('SKILL.md 寫出怎麼從 findings 取出標記、寫成 review-round-{N}.md 的最後一行（兩條路徑與 Phase 4）', () => {
+  const s = section('#### Verdict 解析 protocol', '#### 還沒處理的 HIGH')
+  assert.match(s, /`review-round-\{N\}\.md`[^\n]*最後一行/)
+  assert.match(s, /^- Backend A：[^\n]*`lens` 是 `codex`[^\n]*標題是 `verdict`[^\n]*`body`[^\n]*照抄/m)
+  assert.match(s, /^- Backend B：[^\n]*最後一則/m)
+  assert.match(section('#### 寫入本輪結果', '### Phase 5'), /`--auto-iterate`：最後一行固定是收斂標記/)
+})
+
 test('寫成最後一行之後：PERMANENT_CONVERGENCE 停下，其餘繼續', () => {
   const f = join(tmp, 'review-round-3.md')
   for (const [tag, halt] of [['NEEDS_ITER_3', false], ['CONVERGED', false], ['PERMANENT_CONVERGENCE', true]]) {
@@ -101,6 +117,50 @@ test('寫成最後一行之後：PERMANENT_CONVERGENCE 停下，其餘繼續', (
     const r = parse(f)
     assert.equal(r.stdout.trim(), tag)
     assert.equal(decide(r.stdout.trim()).halt, halt, tag)
+  }
+})
+
+test('Codex 說整份沒有問題，其他席次這一輪還有沒處理的 HIGH：不停，這一輪的修正照套', () => {
+  const go = decide('PERMANENT_CONVERGENCE', { unresolvedHigh: 1 })
+  assert.deepEqual([go.halt, go.applyFixes, go.nextRound], [false, true, 4])
+  const stop = decide('PERMANENT_CONVERGENCE', { unresolvedHigh: 0 })
+  assert.deepEqual([stop.halt, stop.reason], [true, 'converged'])
+})
+
+test('SKILL.md 說明「沒處理的 HIGH」怎麼數、略過的記在哪裡、停下時要列出來', () => {
+  const s = section('#### 主迴圈', '#### Backup / rollback')
+  assert.match(s, /unresolved_high = [^\n]*HIGH[^\n]*skipped_fixes\.log/)
+  const count = section('#### 還沒處理的 HIGH', '#### Apply-fixes protocol')
+  assert.match(count, /所有席次[^\n]*Codex/)
+  assert.match(count, /分不出來[^\n]*沒處理/)
+  assert.match(section('#### Apply-fixes protocol', '#### Backup / rollback'), /審閱識別碼[^\n]*原因/)
+  assert.match(section('#### 停下時的報告', '#### Backup / rollback'), /skipped_fixes\.log/)
+  assert.ok(!SKILL.includes('直至 reviewer 全綠'), '收斂只看 Codex 的標記與 HIGH，不是全部席次都沒有問題')
+})
+
+test('Codex 一直沒給標記：連續兩輪就停下來問，額度用完或登入失效時不等第二輪', () => {
+  const again = decide('NONE', { round: 4, history: [{ focus: 'proofs', verdict: 'NEEDS_ITER_2' }, { focus: 'proofs', verdict: 'NONE' }] })
+  assert.deepEqual([again.halt, again.reason], [true, 'no-verdict'])
+  const line = section('#### Verdict 解析 protocol', '#### 還沒處理的 HIGH').split('\n').find((l) => l.includes('`no-verdict`'))
+  assert.ok(line, 'SKILL.md 沒有寫 no-verdict 停下之後怎麼做')
+  assert.match(line, /429[^。]*401|401[^。]*429/)
+  assert.match(line, /使用者決定/)
+})
+
+test('Backend B 的 Codex 收不到 context：這一輪的重點寫進 --instructions，否則 CONVERGED 沒有對象', () => {
+  const b = section('#### 2b. Codex', '### Phase 3')
+  assert.match(b, /這一輪的審閱重點：<current_focus>/)
+})
+
+test('.docx 與 .pdf 配 --auto-iterate：Phase 0 與啟動條件都說不開始，並請使用者先轉成文字檔', () => {
+  // 這兩種格式審的是轉出的暫存檔，每一輪重轉：修正套在暫存檔上，下一輪就消失，原稿沒改，commit 卻寫已套用
+  const p0 = section('### Phase 0: 解析輸入', '#### Auto-detect reviewer')
+  const start = section('#### 啟動條件', '#### 主迴圈')
+  for (const [where, s] of [['Phase 0', p0], ['啟動條件', start]]) {
+    const line = s.split('\n').find((l) => l.includes('.docx') && l.includes('.pdf') && l.includes('--auto-iterate'))
+    assert.ok(line, `${where} 沒有提到這個組合`)
+    assert.match(line, /不開始/, where)
+    assert.match(line, /先轉成[^\n]*\.md[^\n]*\.tex/, where)
   }
 })
 

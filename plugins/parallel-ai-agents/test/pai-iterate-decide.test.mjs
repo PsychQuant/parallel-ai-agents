@@ -21,7 +21,7 @@ function run(state) {
   }
 }
 
-const base = { round: 1, maxRounds: 12, verdict: 'NEEDS_ITER_1', currentFocus: 'method-section', focusHistory: [] }
+const base = { round: 1, maxRounds: 12, verdict: 'NEEDS_ITER_1', unresolvedHigh: 0, currentFocus: 'method-section', focusHistory: [] }
 
 const tests = []
 const test = (name, fn) => tests.push({ name, fn })
@@ -43,6 +43,63 @@ test('自訂 --converge-on CONVERGED → CONVERGED 即 halt', () => {
   const { action } = run({ ...base, round: 3, verdict: 'CONVERGED', convergeOn: 'CONVERGED' })
   assert.equal(action.halt, true)
   assert.equal(action.reason, 'converged')
+})
+
+test('自訂 --converge-on CONVERGED → 更強的 PERMANENT_CONVERGENCE 也 halt、不套 fix', () => {
+  const { action } = run({ ...base, round: 3, verdict: 'PERMANENT_CONVERGENCE', convergeOn: 'CONVERGED' })
+  assert.equal(action.halt, true)
+  assert.equal(action.reason, 'converged')
+  assert.equal(action.applyFixes, false)
+})
+
+test('自訂 --converge-on CONVERGED → NEEDS_ITER 與 NONE 仍繼續', () => {
+  for (const verdict of ['NEEDS_ITER_3', 'NONE', '']) {
+    const { action } = run({ ...base, round: 3, verdict, convergeOn: 'CONVERGED' })
+    assert.equal(action.halt, false, verdict)
+    assert.equal(action.applyFixes, true, verdict)
+  }
+})
+
+test('Codex 給收斂標記，但這一輪還有沒處理的 HIGH → 不算收斂：套 fix、前進一輪', () => {
+  for (const [verdict, convergeOn] of [['PERMANENT_CONVERGENCE', undefined], ['CONVERGED', 'CONVERGED'], ['PERMANENT_CONVERGENCE', 'CONVERGED']]) {
+    const { action } = run({ ...base, round: 3, verdict, convergeOn, unresolvedHigh: 1 })
+    assert.equal(action.halt, false, verdict)
+    assert.equal(action.reason, null, verdict)
+    assert.equal(action.applyFixes, true, verdict)
+    assert.equal(action.nextRound, 4, verdict)
+  }
+})
+
+test('同上而且是最後一輪 → halt 的原因是 max-rounds，不是 converged；fix 照套', () => {
+  const { action } = run({ ...base, round: 12, verdict: 'PERMANENT_CONVERGENCE', unresolvedHigh: 2 })
+  assert.deepEqual([action.halt, action.reason, action.applyFixes], [true, 'max-rounds', true])
+})
+
+test('收斂標記到了卻沒給 unresolvedHigh（或不是非負整數）→ exit 2，不當成 0 件', () => {
+  for (const unresolvedHigh of [undefined, null, '', 'x', -1, 1.5]) {
+    assert.equal(run({ ...base, round: 3, verdict: 'PERMANENT_CONVERGENCE', unresolvedHigh }).status, 2, String(unresolvedHigh))
+  }
+})
+
+test('連續兩輪 Codex 都沒給收斂判斷 → halt no-verdict（這一輪的 fix 照套，nextRound 給想繼續的人）', () => {
+  for (const [prev, verdict] of [['NONE', 'NONE'], ['', 'NONE'], ['NONE', '']]) {
+    const { action } = run({ ...base, round: 4, verdict, focusHistory: [{ focus: 'method-section', verdict: 'CONVERGED' }, { focus: 'method-section', verdict: prev }] })
+    assert.deepEqual([action.halt, action.reason, action.applyFixes, action.nextRound], [true, 'no-verdict', true, 5], `${prev}→${verdict}`)
+  }
+})
+
+test('只有一輪沒給、或中間有給過 → 繼續；最後一輪仍是 max-rounds', () => {
+  const none = { focus: 'method-section', verdict: 'NONE' }
+  const some = { focus: 'method-section', verdict: 'NEEDS_ITER_2' }
+  assert.equal(run({ ...base, round: 1, verdict: 'NONE' }).action.halt, false)
+  assert.equal(run({ ...base, round: 3, verdict: 'NONE', focusHistory: [none, some] }).action.halt, false)
+  assert.equal(run({ ...base, round: 3, verdict: 'NEEDS_ITER_3', focusHistory: [some, none] }).action.halt, false)
+  assert.equal(run({ ...base, round: 12, verdict: 'NONE', focusHistory: [some, none] }).action.reason, 'max-rounds')
+})
+
+test('沒有收斂標記時不看 unresolvedHigh', () => {
+  const { action } = run({ ...base, unresolvedHigh: undefined })
+  assert.equal(action.applyFixes, true)
 })
 
 test('NEEDS_ITER 中段 → continue、applyFixes、前進一輪', () => {

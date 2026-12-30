@@ -7,7 +7,7 @@
 #   同一 key 只能出現一次**（重複時 first-wins，檔尾追加不會覆蓋）。值只准 [A-Za-z0-9._-]，解析器會 fail-fast。
 #   （test/codex-profile.bats 從那份文件抽出同一段命令執行，把這些鎖在 CI。）
 #
-# 作用半徑：裝的 codex-pro 附有自己的解析器時（0.11.0 起，codex-pro#18、#19），在本 repo 的任何目錄跑 ensemble 本檔都生效，
+# 作用半徑：裝的 codex-pro 附有自己的解析器時（契約 2.0.0 起，codex-pro#18、#19；看它的 references/defaults.json，plugin 版本 0.11.0 可能還沒有），在本 repo 的任何目錄跑 ensemble 本檔都生效，
 #   格式不合（引號、行尾註解、縮排、重複或不認得的 key）會停下並指出行號。更早的 codex-pro 只看目前目錄，要在 repo root 跑；
 #   從 plugins/parallel-ai-agents/ 跑會靜默落回上一層。本檔不隨 plugin 散發，對安裝 plugin 的外部使用者無影響。
 #
