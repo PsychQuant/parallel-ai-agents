@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ensemble-minutes-review` 的 `--replicas` 與 `--model` 會生效（#20）**。兩個旗標一直寫在參數提示裡，內文卻沒有解析，給了也照跑 1 份、`sonnet`。現在 `--replicas` 預設 1；`--model` 沒給時用 `PAI_AGENT_MODEL`，也沒設時仍是 `sonnet`，值不在 `sonnet|opus|haiku|fable` 就停下來。
 - **同一個檔、同一個標題的兩處問題，合併後不再只剩一處（#27）**。engine 以「檔案＋標題」（沒有檔案時以「lens＋標題」）合併 finding，只留嚴重度最高的一筆。審閱者在 `a.py` 第 10 行與第 90 行各報一筆「缺少輸入驗證」時，報告只有第 10 行，看不出還有另一處。現在留下的那筆在 `body` 結尾列出另一處的行號、lens、嚴重度與內容（`Also reported at line 90 (codex, HIGH):`）；兩筆都沒有行號而內容不同時也一樣，例如兩則標題相同、原因不同的 Codex 失敗回報。同一行，或沒有行號而內容相同，視為同一處，結果與之前逐字相同。finding 的筆數、欄位、順序與 verdict 不變。
 - **自訂 lens 的 key 叫 `codex` 時，不再和 Codex 席次互相頂替（#29）**。engine 以前用 lens 名稱認 Codex 席次：這個 lens 失敗而 Codex 成功時，verdict 仍是 `PASS`、沒有 HIGH；反過來 Codex 失敗時報告沒有那則 INFO；devil's-advocate 也看不到這個 lens 的結果，沒開 Codex 時也一樣。現在用席次分辨，不看名稱。
 - **沒跑完的 lens 在 devil's-advocate 的摘要裡不再寫成 `(passed)`**。以前同一行同時寫「ERRORED — did not run」與「(passed)」，會讓它去反駁一個沒有人做過的「通過」。現在寫 `no result`。

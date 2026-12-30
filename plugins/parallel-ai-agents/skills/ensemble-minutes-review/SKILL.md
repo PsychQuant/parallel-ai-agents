@@ -56,6 +56,8 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 - `--srt`：**必要**。逐字稿路徑。沒有逐字稿就沒有權威來源，此時應拒絕執行而非降級——
   無來源的「審閱」只會產生看起來合理的臆測
 - `--docs`：佐證文件路徑，逗號分隔（來函、開會通知、議程、前次會議的記錄或溯源檔）
+- `--replicas`：每個 lens 複製幾份，預設 1
+- `--model`：沒給時用 `PAI_AGENT_MODEL`，也沒設時用 `sonnet`；值不在 `sonnet|opus|haiku|fable` 就停下來報用法錯
 
 ### Phase 1：組 contextBlock
 
@@ -83,8 +85,8 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
   file: "<會議記錄絕對路徑>",
   srtFile: "<逐字稿絕對路徑>",
   contextBlock: "artifact sha256: <工具的輸出> inputs: <給工具的參數>\n<Phase 1 組好的內容>",
-  agentModel: "sonnet",
-  replicas: 1,
+  agentModel: "<Phase 0 解析的 model，預設 sonnet>",
+  replicas: <Phase 0 的 --replicas，預設 1>,
   codexEnabled: false
 }})
 ```
