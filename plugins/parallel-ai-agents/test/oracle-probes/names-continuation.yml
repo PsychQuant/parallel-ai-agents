@@ -1,0 +1,50 @@
+# 執行名稱稽核（#83）：selfcheck 用拿掉「變數名後面有續行就擋」的突變版 lint 跑這一檔——lint 讀成 `$PR` 加字面 `_TITLE`，bash 讀成 `$PR_TITLE`。命令名一樣，只有參數的值不同。
+# NC1 只有前一個命令失敗時走得到、NC2 只有成功時走得到、NC3 在 EXIT trap 的動作裡；NC4 是對照（`${PR}` 的寫法兩邊相同）。
+# LINT-ARGS: --strict
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: NC1 right side of or
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {
+            echo a || echo "$PR\
+          _TITLE"
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: NC2 right side of and
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {
+            echo a && echo "$PR\
+          _TITLE"
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: NC3 trap action
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {
+            trap 'echo "$PR\
+          _TITLE"' EXIT
+            echo a
+          } 2>&1 | python3 scripts/neutralise.py
+      - name: NC4 braces
+        shell: bash
+        env:
+          PR: a
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          {
+            echo a && echo "${PR}\
+          _TITLE"
+          } 2>&1 | python3 scripts/neutralise.py

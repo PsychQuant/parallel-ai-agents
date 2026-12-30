@@ -1,0 +1,62 @@
+# #84：跨行命令替換把雙引號字串切成 code 之後，同一個字串裡 `${X:-…}` 的命令替換要照樣剖析。只改「讀到這個字串自己的收尾」的那一版跳過挖空的部分，這幾步從擋下變成放行
+# （拿 345e4bb 跑：前四步 pass、改之前的樹 RULE）。bash 5.2 實跑：PR 文字印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `>&2` 複製 fd
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: default after the multi-line substitution
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          ) ${X:-$(echo "$PR_TITLE" >&2)}" 2>&1 | python3 scripts/neutralise.py
+      - name: default before it
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-$(echo "$PR_TITLE" >&2)} $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py
+      - name: default on a later line of the string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          )
+          ${X:-$(echo "$PR_TITLE" >&2)}" 2>&1 | python3 scripts/neutralise.py
+      - name: backticks inside the default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          ) ${X:-`echo "$PR_TITLE" >&2`}" 2>&1 | python3 scripts/neutralise.py
+      - name: default nested in a default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          ) ${X:-${Y:-$(echo "$PR_TITLE" >&2)}}" 2>&1 | python3 scripts/neutralise.py
+      - name: single-line substitution before a multi-line one in the second string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "$(
+          true
+          )" "$(echo "$PR_TITLE" >&2) $(
+          true
+          )" 2>&1 | python3 scripts/neutralise.py

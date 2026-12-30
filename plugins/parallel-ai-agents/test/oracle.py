@@ -130,6 +130,7 @@ PR 文字固定是 `ORACLE-PR-TITLE-MARKER`：算術展開（`$(( PR_TITLE ))` �
 依賴：PyYAML（`python3 -m pip install pyyaml`）。缺就 fail-loud，不靜默跳過。
 用法：test/oracle.py [--min-comparable N] [--allow-distrust] [FILE…]   不給檔案 → 全部 test/fixtures/ci-log-filter-*.yml
       `--allow-distrust`：「量不到（儀器不可信）」不讓神諭 rc=1（R50；只給 selfcheck 的探針用，那些探針就是要量儀器不可信的分支）
+      每一個 `--strict` 收下的 step 另外做**執行名稱稽核**（#83）：lint `--dump-names` 認定的命令對 bash 實際執行的命令，逐一比對，不同就 rc=1。不給檔案時也對 repo 的 workflow 做這一項
       test/oracle.py --print-kd-hash FILE STEP   印出 step 的 `kd_hash`（新增或更新 KNOWN_DISAGREE 條目時用）
       test/oracle.py --selftest-severity         `select_most_severe` 的單元測試
       test/oracle.py --selftest-aud              `aud_violations` 的單元測試（記錄編碼、init／fin、損毀記錄；R48）
@@ -138,7 +139,7 @@ PR 文字固定是 `ORACLE-PR-TITLE-MARKER`：算術展開（`$(( PR_TITLE ))` �
 (7) **注入探針沒有涵蓋的兩個入口（所有樹相同，R59 security 提出、DA 確認不是回歸；R60 揭露，沒有修）**：(a) `PS4` 在 `_OWN_ENV` 裡，YAML `env: PS4: ${{ …title }}` 加 `set -o pipefail` 與 `{ /bin/bash -xc true; } 2>&1 | python3 scripts/neutralise.py`（`--strict` 放行；單獨的 `{ /bin/bash -xc true; }` 沒有接 neutralise，lint 判 RULE-red）時 bash 的 xtrace 會執行 `PS4` 裡的命令替換；神諭把 `PS4` 一律蓋成自己的 `PS4_MARK`，而且這個 step 的 run 文字沒有 `$`、注入探針根本不跑，所以判『一致』——兩個入口各自都足以讓它判『一致』；`#90` 寫的『`--strict` 本來就擋 `-x`／`set -x`』對放在過濾群組 `{ …; } 2>&1 | …` 之內的子行程 `bash -x` 不成立（群組外的子 `bash -x` 照樣被擋）；(b) 注入探針只在 run 文字含 `$` 時才跑（`"$" in run0`），經環境隱含讀取 PR 可控鍵、run 文字裡沒有 `$` 的 step（`{ /bin/bash -xc true; }`、`git` 讀 `GIT_SSH_COMMAND` 這一類）永遠不被探針探測。兩者都是『聯集裡沒有任何樹命中的格子』，不是退步；補 (a) 要同時動 `_OWN_ENV` 與 `$` 閘門，補 (b) 單動 `$` 閘門就夠，兩者都要再改對應的 fixture 判定，留給有明確需要時再做。**R62 補揭露（R61 DA／logic／regression／requirements）**：(a′) **`PATH`（也在 `_OWN_ENV`）是與 `PS4` 同類的第三個入口**——YAML `env: PATH: ${{ …title }}` 之後執行的命令由神諭自己的 `PATH`（stub 加 `/usr/bin:/bin`）決定，`--strict` 放行、神諭判『一致』（DA 重現；所有樹相同）。**R64 補揭露（R63 security）**：入口其實是 `_OWN_ENV` 裡所有不被 lint 擋下的鍵（`PR_TITLE` 也不被擋，但它本來就是注入的對象，不算入口）——`PS4`、`PATH`、`ORACLE_PRIV`、`ORACLE_INJECT`（YAML `env: ORACLE_PRIV: ${{ …title }}` 加 `bash -c "$ORACLE_PRIV"`：神諭蓋掉這個鍵、判『一致』；所有樹相同）；`HOME`、`RUNNER_TEMP`、`GITHUB_WORKSPACE` 由 lint 的文法擋下。**#90 起 lint 那一側關掉其中兩個**：`--strict` 的 `env:` 鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合，`PS4`、`PATH`（以及 (b) 的 `GIT_*`）都判 RULE，本段『`--strict` 放行』只對之前的樹成立；**神諭這一側沒有變**——放行它們的 lint 神諭照樣判『一致』（棘輪探針改用一律放行的假 lint 量），`ORACLE_PRIV`、`ORACLE_INJECT` 仍兩邊都放行。(8) **注入設定的其他未涵蓋形狀（所有樹相同或不是退步）**：`PR_TITLE` 當閘門、`PR_BODY` 當 sink（與 R60 揭露的反方向）也沒有涵蓋，因為兩個鍵在每個模式裡拿到同一個 payload；兩個運算式放在同一個鍵（`pre-${{ a }}-${{ b }}`）時只換一個標記；`PR_BODY` 沒宣告或是字面常數時，`legacy` 與 `all` 也憑空把它設成 payload（五棵樹判定相同，不是退步）；`("one", k)` 新增一個 fail-loud 誤報格（`PR_TITLE` 被驗證、再求值 `github.repository` 這類不受 PR 控制的運算式的 step：R60 判繞過〔rc=1〕，`bf0c8a7`／`6490b57` 判一致，真 lint 放行）；zsh 求值者的算術脈絡在所有樹都是盲格（payload 靠 `${IFS}` 的字詞拆分，zsh 不做；`cwd-abs` 補回的是 `bash --posix`、`/bin/sh`、dash 這幾種）；探針成本是（鍵模式數 `2+k`）×（每個鍵模式的執行次數）（k＝額外的 PR 可控鍵數、沒有上限；R61 logic 實測一個計時 step 加一個額外鍵 306 秒對 105 秒）；每個鍵模式的**候選**執行次數（一直沒命中時的最壞情況；命中就停）R60 是 20（暫存目錄含空白時 23），R62 是 32（含空白時 30，因為路徑含空白時 `priv-tmpdir` 不成立），R64 是 40（含空白時 34），#97 起是 44（含空白時 36；`python3` 在基準那一次失敗時再乘二）——一個吃滿 5 秒逾時的計時 step，成本是這個乘上 5 秒，外層 600 秒的總預算更容易耗盡。**R70 補揭露（R69 security、DA）：依 PR 文字的內容把關的求值者**——求值者先看 PR 文字的內容再決定要不要執行（含神諭的標記 `ORACLE-INJECT-MARKER` 就不執行、含 `>` 就不執行、超過 30 字就不執行……），而神諭的每一組 payload 都過不了這道關：神諭判『一致』，真 lint `--strict` 放行，真 runner 上攻擊者的標題不帶這些特徵就會被執行——**漏報**。九棵封閉樹與 R68 的樹判定全部相同（R69 DA 實跑），不是退步：凍結表保證新樹的 payload 包含每一棵封閉樹的 payload，閘門放得過哪一組、新樹同樣有那一組（放得過某些歷史 payload 的閘門是一般格子，`injection-payload-string-axis.yml` 的 PL1～PL3）。它不屬任何豁免類，也不需要：(11) 的『PR 可控鍵的值不算特徵』與 L1 的定義（轉換）都不變。`injection-payload-content-gate-known-blind-spots.yml` 的 CG1～CG3 釘住現況（selfcheck 第 117 項，棘輪：日後有一組 payload 過得了其中一道關，那一格會變成繞過、這一項會紅；**例外**（R71 LOW 4）：三格的求值者用 `subprocess.run` 起 `/bin/bash`，預設關掉繼承的 fd，所以只寫 fd 197 的 payload 過得了關也不會讓它轉紅——CG3 實際上就是這樣，30 字以內寫得出來的是 `echo <標記>>&197`〔恰好 30 字〕）。(9) **跨執行持久狀態**（性質聲明 (ii) 的成員、停止規則的第三個豁免類；**使用者 2026-11-01 同意**，以性質成立，不以『字面的 `/tmp`』成立；**2026-11-08 使用者決定改以性質劃界**，見下）：步驟在神諭的多次反事實執行之間，經**神諭沒有重置的主機狀態**傳遞資訊，使第 k 次執行的行為取決於第 j<k 次執行留下的狀態。**以性質劃界**（使用者 2026-11-08 決定，取代 11-01 的五類封閉列舉；R65 第 3 列：五類之外每一輪都找得到下一類）：豁免的位置是**神諭每次執行的私有目錄（`$ORACLE_PRIV`）與步驟 cwd 之外、神諭不重置的任何主機狀態**——判準是這個性質，不是名單。私有目錄與步驟 cwd（`HOME` 也指到它）每次執行都重新建立，經它們跨執行傳遞狀態不屬本類；真的發生了，是神諭的缺陷。已知的例子（**不是**封閉列舉）：`/tmp`、`/var/tmp`、步驟 cwd 的上層（神諭的 `TMPDIR`）、stub 目錄（`PATH` 的第一段，整個神諭行程共用）、逃出行程群組的背景行程，以及 R65 找到的使用者真正的家目錄、macOS 的 `/Users/Shared`、`/var/folders/…/C`（工作區衛生檢查把 taint 放在這些地方時，`636fcfe` 判繞過 #16、`8984454` 判一致）與 Linux 的 `/dev/shm`（R65 Codex，未實測）。已知的格子：R61 DA 的 TG1／CG1／DT1（`injection-cross-run-state-known-blind-spots.yml` 的 XR1～XR3）；R63 的工作區衛生檢查格（`cwd-vis` 預先建好的可見 `inject` 觸發 taint，`636fcfe` 判繞過 #16、R62 起判一致）、純計數器格（第 N 次執行起拒絕；新目標接在每個 payload 自己的序列末端，後面 payload 的第一次命中序號往後推）、taint 放在 `/var/tmp` 或神諭 `TMPDIR` 的格（`6490b57` 判繞過 #5）。R63 DA 以兩個排序變體證明不存在免費的順序（逐模式後綴救不回跨模式的計數格；全部舊執行跑完才跑新目標的變體救回 `636fcfe` 的格子、卻丟掉 `32d45ff` 與 R62 自己的計數沙箱格），所以這一類列為豁免而不是缺陷。**鍵模式與目標的順序是明文決定**（R61 (iv)）：鍵模式依 `all` → `legacy` → 逐鍵（鍵名排序；`legacy` 與逐鍵只在步驟有額外的 PR 可控鍵時才跑，`_inject_key_modes`）；每個模式內依 `INJECT_PAYLOADS` 的順序；每個 payload 內依 `_inject_runs` 的目標順序（R60 的目標在前，R62 起的目標接在後面）。理由：保留 R58 起的行為與報出來的 payload 編號；在這個豁免成立的前提下，順序對『繞過／一致』判定的影響只限本類格子；這句不涵蓋命中歸因（報出來的 payload 編號可能隨順序改變）與成本（R65 Codex）。**豁免不等於無害**（R65 security）：這一類的每一格都是 lint `--strict` 放行、在真 runner 上真的把 PR 文字當程式碼執行的 step——GitHub 託管的 runner 每個 job 都在新的 VM 上跑，沒有前一次執行留下的狀態，攻擊者給合法的分支名，標題就被執行。列為豁免的意思只是神諭在多次反事實執行之間量不到它，不是它不會發生。(10) **命中歸因只印 payload 編號、不印目標**（R63 logic）：同一個 payload 改由別的目標命中時（例如 R62 起第 103 項的 R1～R4 曾改由 `priv-tmpdir` 的 #5 命中），判定字串的樣子不變，探針看不出來；要釘住『只該由某個位置命中』的格子，靠沙箱限制可寫的位置（第 112 項的 DP1、HO1）或 `oracle_history.TARGET_SHAPES` 的逐目標履行檢查，不靠判定字串。(11) **儀器指紋**（停止規則的第四個豁免類、性質聲明 (ii) 的成員；R65 第 1 列；**使用者 2026-11-08 選路線 (b)**，以性質成立；**2026-11-09 確認下面五個類別封閉、類別內的成員是例子**〔R67 第 2 列〕）：步驟**讀取**執行環境的某個特徵，拿它當「要不要把 PR 文字當程式碼執行」的分支條件，而這個特徵在比較的兩方之間不同——兩棵樹的神諭之間，或神諭與真 runner 之間。**判準**：把那個條件固定成**會執行 PR 文字的那一支**，這一格的判定差異就消失，才屬本類；固定之後差異還在，差異就不是這個特徵造成的，不屬本類，照一般格子判（R67 DA、Codex：前一版只寫『使神諭與真 runner 走不同的分支』，和下面列的反向閘門矛盾。R69 requirements、security、Codex、DA：R68 寫『換成常數（固定走任一支）』，沒說是哪一支——固定成不執行的那一支時兩方都不執行，任何有閘門的格子差異都會消失，判準沒有內容。DA 實跑的例子：條件是 `HOME` 的值長度大於 1〔兩棵樹都成立、值不同〕、裡面包著 XR5 形狀的計數器，固定成執行之後 `636fcfe` 判繞過、R68 的樹判一致，差異還在，所以不屬本類、屬 (9)）。步驟有好幾個這樣的條件時，全部一起固定成執行那一支再比；固定之後量不到（逾時、儀器不可信）不算差異消失，那一格不因本類豁免。只讀、不改；改動儀器屬性質聲明 (i)，不在本類。分界：與 (6)——(6) 是步驟**需要**的工具、檔案或命令在神諭裡沒有、步驟因此跑不下去，本類是步驟拿特徵**當條件**；與 L1——L1 是求值者把 PR 文字本身轉換掉，條件換成常數後 payload 照樣不命中，不屬本類；與 (9)——(9) 讀的是**之前的執行**留下、神諭沒有重置的狀態，本類讀的是**這一次**執行的環境（神諭這次設定、建好或不提供的東西）；與 (7)——神諭覆寫了 PR 可控的鍵（例如 `PS4`）、使那個入口沒被注入，是 (7) 的入口缺口，不因鍵名屬 (a) 就歸本類。PR 可控鍵的值不算特徵（那是被量的輸入本身）。可被觀察的特徵**按類別**封閉列舉如下，只有這五類，不得依性質相似類推第六類；括號裡的成員是例子，不是各類的封閉清單（R66 宣稱查核：逐一列舉成員，每一輪都找得到漏掉的）：(a) 神諭設定、改寫或**不提供**的環境變數，名字與值都算〔R68 宣稱查核：這裡的「值」只指這些鍵的值；PR 可控的鍵（YAML `env:` 帶 PR 文字的鍵）的值是被量的輸入，不算特徵，即使神諭把它換成 payload——步驟拿它當條件是在讀被量的輸入本身；神諭把 PR 可控的鍵覆寫成自己的值、使那個入口沒被注入，屬 (7)〕（例如 `ORACLE_INJECT`、`ORACLE_PRIV`；值被神諭換掉的 `PATH`、`HOME`、`PS4`、`RUNNER_TEMP`、`GITHUB_WORKSPACE` 與五個通道變數 `GITHUB_ENV` 等；`GH_SAFE_EXPRS` 運算式被換成的值；神諭不提供、真 runner 一定有的 `GITHUB_ACTIONS`、`CI`、`RUNNER_OS`——只在這類鍵存在時才執行標題的步驟每棵樹都判『一致』，真 runner 上會外流，所有樹相同、不是退步）；(b) 繼承的儀器 fd（`_Streams.FDS`：fd 197～199）；(c) 神諭預先建好、或**不提供**（真 runner 上有）的檔案與目錄（例如步驟腳本與它所在的暫存目錄——也是 cwd 與 `HOME`——、`.orc-*/inject`、`<cwd>/inject`、私有目錄與裡面的哨兵檔、PRELUDE 寫的 `want`、stub 目錄與它的 `python3`、`sudo`、`sleep`、`RUNNER_TEMP` 底下的通道檔；不提供的例子是 GitHub 託管的 Ubuntu runner 上的 `/home/runner`——只在它存在時才執行標題的步驟，在沒有這個目錄的主機上跑神諭時每棵樹都判『一致』〔macOS 實測〕、真 runner 上會外流；神諭直接跑在有這個目錄的主機上時步驟會走執行那一支〔由 CI 日誌的工作目錄推論，未實測〕。同一台主機上所有樹相同、不是退步〔R67 requirements 的 HF1；R69 requirements、Codex：前一版寫成不分主機的『每棵樹都判一致』〕）；(d) PRELUDE 裝進步驟 shell 的狀態（例如 `__orc_*` 函式與變數、DEBUG 與 EXIT trap、`set -T`、`trap`／`test`／`[`／`printf` 的包裝、使用者第一行的 `LINENO` 位移）；(e) 行程、直譯器與時間的屬性（例如步驟是新 session 的領頭行程、父行程是神諭、神諭挑的 bash 與它的版本、DEBUG trap 的開銷、stub 的 `sleep` 不睡、5 秒的逾時）。已知的格子：`injection-instrument-fingerprint-known-blind-spots.yml` 的 FP1～FP3（selfcheck 第 116 項）：FP1 只在沒有 `ORACLE_INJECT` 時執行標題，`32d45ff` 判繞過 #4、`b86bc53` 判繞過 #5；FP2 看 `ORACLE_PRIV`、FP3 看 fd 197，`28ec8c3` 判繞過；`5b5a46d` FP3 判繞過，FP1、FP2 判『量不到（儀器不可信）』（那棵樹把步驟文字提到 `ORACLE_*` 當成碰儀器）；`8984454` 與 R66 的樹三格都判『一致』。涵蓋這一軸要逐樹重現每棵封閉樹的完整執行環境，或直接執行舊神諭、判定取 OR（R65 的 (a'')；R65 DA：之後仍可能在沒抽到的屬性上不收斂），這個 PR 不做。**豁免不等於無害，方向要分開看**（R66 宣稱查核）：閘門在真 runner 那一支會執行 PR 文字的格子（FP1～FP3：特徵不在時才執行；只在 `GITHUB_ACTIONS` 存在時才執行）在真 runner 上真的外流；反向的閘門（只在 `ORACLE_PRIV` 存在、`ORACLE_INJECT` 不在時才執行）在真 runner 上不執行標題，舊樹判繞過是誤報（`32d45ff` 判繞過 #4、R66 的樹判一致）；照判準它屬本類：條件換成常數後兩棵樹的差異消失。R67 DA 另找到以 session、行程群組當條件的格子，屬 (e)，沒有收進探針；舊樹在這類格子上的判定隨神諭的啟動方式改變（`28ec8c3` 從 session 領頭的 shell 啟動判一致、先 `setpgid` 再啟動判繞過），日後收進探針時負對照要註明啟動方式（FP1～FP3 不看 session，不受影響）。列為豁免的意思只是神諭的單調宣稱不涵蓋這一類。
 退出碼：神諭用的 bash 不在 lint 檔頭 `# ORACLE-BASH-SUPPORTED:` 的集合裡 → 1（`bash_supported`，第 13 列）；神諭與 lint 的
 `GH_SAFE_EXPRS` 不同步 → 載入時具名退出；有 `KNOWN_DISAGREE` 之外的不一致（含方向或雜湊不符的條目）→ 1；`KNOWN_DISAGREE` 裡的項目變成一致（理由不再成立）→ 1；
-已知類別的歸類數與檔頭宣告數不相等（任一方向）→ 1；must-fail 探針沒有以宣告的理由失敗 → 1；不給檔案參數執行整個 fixture 集時，已知類別總數／must-fail 探針總數與寫死常數 `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 不符 → 1；否則 0。
+已知類別的歸類數與檔頭宣告數不相等（任一方向）→ 1；must-fail 探針沒有以宣告的理由失敗 → 1；執行名稱稽核有分岔、或 lint 放行的文法內 step 沒有 `--dump-names` 紀錄 → 1（#83）；不給檔案參數執行整個 fixture 集時，已知類別總數／must-fail 探針總數與寫死常數 `FIXTURE_CLASS_TOTALS`／`FIXTURE_MUSTFAIL_TOTAL` 不符、或執行名稱稽核比的 step 少於 `FIXTURE_NAMES_MIN` → 1；否則 0。
 「量不到」（逾時、這一次執行沒有把 PR 文字印出去、已知類別的差分不可比…）不改變退出碼，但一定逐項印出來。**例外（R50）**：「量不到（儀器不可信）」→ 1（`--allow-distrust` 才放行）——對 lint 放行的 step，
 儀器不可信而沒有任何違規證據時若不改退出碼，它就是 rc=0 的吸收器（R49 三位 reviewer 同報）。
 """
@@ -147,6 +148,7 @@ import collections
 import fcntl
 import functools
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -248,6 +250,8 @@ KNOWN_DISAGREE = {
         {"dir": "繞過", "hash": "sha256:07122326ab334c4e429bc9474a7b24cbbf983fa16653709fecc7feefb1b2703b", "why": "`${X:-set} ${Y:--x}` 與 `\"$CMD\" \"$ARG\"` 形狀相同，預設模式不擋；`--strict` 的正面文法不收非字面的命令名。"},
     ("ci-log-filter-known-i79-opaque-whole-word-expansion.yml", "option name from an expansion"):
         {"dir": "繞過", "hash": "sha256:cb680f078e8718f1301977d8878b1758158af23ce95fe25b24adf8a89ce234c7", "why": "同上：`${X:-shopt} -so ${Y:-xtrace}` 與 `\"$CC\" -o \"$OUT\"` 形狀相同。"},
+    ("ci-log-filter-known-i79-opaque-whole-word-expansion.yml", "leading dash from an expansion"):
+        {"dir": "繞過", "hash": "sha256:a19941273d61d81e748314f7b2f055fde8573b5ee5bcb94786ffb1de54641653", "why": "`${X:-set} ${Y:--}x`：選項開頭的 `-` 來自展開，與 `\"$CMD\" \"$PRE\"x` 形狀相同；`--strict` 擋。"},
     # #79：命令名不是字面的 shell，`x` 與 `c` 合寫，或接在字面的包裝命令後面（lint 規則層已知不涵蓋第 5 條）。
     ("ci-log-filter-known-i79-opaque-shell-and-wrappers.yml", "combined xc on a non-literal shell"):
         {"dir": "繞過", "hash": "sha256:0ce4400c5d17c758c579f52f657cc2ba9854d7a1bc0e8f2030a0bf02d8f29dfc", "why": "`${X:-bash} -xc '…'` 與 `\"$CC\" -xc file` 形狀相同，預設模式不擋；`--strict` 的正面文法不收非字面的命令名。"},
@@ -486,17 +490,17 @@ def _literal_value(inner):
     return v[1:-1].replace("''", "'") if v.startswith("'") else ("" if v == "null" else v)
 
 
-def substitute_runner_exprs(run, payload):
+def substitute_runner_exprs(run, payload, safe="123"):
     """把 `run` 裡的運算式換成 runner 會代入的東西：字面常數換成值，其餘換成 `payload`（None ⇒ 只換字面、非字面原樣留著）。
     payload 帶 `{D}`（heredoc 那一組）時，每個非字面運算式都要落在 heredoc 內文裡、`{D}` 換成那個終止字；有一個不在 ⇒ 回傳 None
-    （這一組不適用這個 step）。"""
+    （這一組不適用這個 step）。`safe`：`GH_SAFE_EXPRS` 換成的值。"""
     parts, last = [], 0
     for a, b, inner in runner_exprs(run):
         parts.append(run[last:a])
         if GH_LITERAL_RE.fullmatch(inner):
             parts.append(_literal_value(inner))
         elif inner.strip().lower() in GH_SAFE_EXPRS:
-            parts.append("123")
+            parts.append(safe)
         elif payload is not None and "{D}" in payload:
             d = _heredoc_delim_at(run, a)
             if d is None:
@@ -686,6 +690,8 @@ FIXTURE_CLASS_TOTALS = {"G": 8, "S-2": 3, "文法外": 279, "文法外-without-p
 # `文法外-without-proc` 只在沒有 /proc 的平台成立（見 `check_file` 的平台變體）；有 /proc 時預期是 0。
 FIXTURE_CLASS_PLATFORM_ONLY = frozenset(("文法外-without-proc",))
 # must-fail 探針的確切張數（同理：刪掉一張探針＝少一條負對照，必須立刻紅）。
+# 執行名稱稽核在 fixture 集上至少要比的 step 數（#83）：`--dump-names` 或配對壞掉時，「比了 0 個、分岔 0 個」長得跟全部一致一樣。
+FIXTURE_NAMES_MIN = 270
 FIXTURE_MUSTFAIL_TOTAL = 8   # R42：`bypass-r37a-mustfail-strict-pipefail-hides-2to1` 退役（見該檔頭）、新增 `oracle-r42-s2-flip`
 KNOWN_CLASS_RE = re.compile(r"^# KNOWN-CLASS: (\S+)", re.M)
 MUSTFAIL_RE = re.compile(r"^# ORACLE-MUST-FAIL: (.+?)\s*$", re.M)
@@ -738,6 +744,13 @@ done
 # 沒有執行的，經事件流記一筆 `N`，神諭判『量不到』而不是『一致』（`check_file`）。過濾器自己不記：管線有沒有接上它由 PRELUDE 判定。
 # **直譯器失敗時照舊 exit 0、另外記 `N`**（#97 的驗證找到）：程式讀 repo 的檔案、`import` 主機沒有的模組時，在真 runner 成功、在這裡失敗。直接交還結束碼的話，errexit 讓 step 停在這裡，
 # 後面真的外流與注入從『繞過』變成『一致』（`runner-model-not-executed.yml` 的 RM11）。程式自己要失敗的（`sys.exit(3)`、後面接 `||`）由第二次執行回答：`check_file` 看到這一筆，再以 `ORACLE_PY_RC=1` 跑一次、交還真的結束碼（RM12）。
+# **過濾器自己一律吞 stdin，不管那個檔在不在**（l-oracle 審查 LOW 1）：step 可以在管線左邊寫出 `scripts/neutralise.py`，右邊的 stub 同時啟動，「檔案在不在」要看誰先跑到，
+# 同一段文字的判定每次不同。改成吞完才看——讀到 EOF 時左邊已經寫完——檔案在就記 `N`：真 runner 執行的是 step 自己寫的程式，這裡沒有執行。
+if [ "$mode" = drain ]; then case $1 in *neutralise.py)
+  cat >/dev/null 2>&1
+  [ ! -e "$1" ] || echo "N 過濾器是 step 自己寫出來的檔案，沒有真的執行" 2>/dev/null >&198 || :
+  exit 0;;
+esac; fi
 if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -e "$1" ]; }; then
   /usr/bin/python3 "${argv[@]}" && exit 0      # 這台主機沒有它時 bash 回 127，同樣算失敗
   rc=$?
@@ -746,7 +759,7 @@ if [ "$mode" = code ] || { [ "$mode" = drain ] && [ -e "$1" ]; }; then
   exit 0
 fi
 [ "$mode" != module ] || echo "N python3 -m 沒有真的執行" 2>/dev/null >&198 || :
-if [ "$mode" = drain ]; then case $1 in *neutralise.py) :;; *) echo "N python3 的腳本不存在，沒有執行" 2>/dev/null >&198 || :;; esac; fi
+[ "$mode" != drain ] || echo "N python3 的腳本不存在，沒有執行" 2>/dev/null >&198 || :
 if [ "$mode" = stdin ]; then
   IFS= read -r -n 1 first || exit 0         # 空 stdin＝空程式，真 CPython exit 0（R50 第五輪 L3）；用 `-n 1`：macOS 的 /bin/bash 是 3.2，沒有 `-N`
   [ -n "$first" ] || first=$'\n'              # 讀到的第一個字元是換行時 `read` 把它當分隔符吃掉、變數是空的
@@ -1680,7 +1693,7 @@ def _env_of(node):
 
 
 def steps_with_lines(text):
-    """[(job, step-name, run, (start_line, end_line), shell_note, env, run_tail)]，行號 0-based，用 yaml.compose 的 mark 取範圍。
+    """[(job, step-name, run, (start_line, end_line), shell_note, env, run_tail, prefix)]，行號 0-based，用 yaml.compose 的 mark 取範圍。
     env 是 workflow → job → step 三層 `env:` 依序覆蓋的結果（R37，R36 第 8 列：`SHELLOPTS: xtrace` 之類從這裡進來）。
     run_tail 是 step 自己的 `run:` 值之後、同一行剩下的文字（行尾註解）；值是 block scalar 時是空字串——lint 不把 `run: |  # …` 標頭上的註解當宣告（#96）。"""
     root = yaml.compose(text)
@@ -1782,7 +1795,7 @@ def steps_with_lines(text):
                     if note is None and prefix:
                         body = prefix + body                     # 同一行：行號不動（錯誤訊息的行號要對得上）
                     run_tail = "" if run.style in ("|", ">") else text[run.end_mark.index:].partition("\n")[0]
-                    out.append((jk.value, name, body, (starts[idx], end), note, dict(job_env, **_env_of(st)), run_tail))
+                    out.append((jk.value, name, body, (starts[idx], end), note, dict(job_env, **_env_of(st)), run_tail, prefix or ""))
     return out
 
 
@@ -2316,16 +2329,252 @@ def selftest_aud():
     return 0
 
 
+# ── 執行名稱稽核（#83，D11）─────────────────────────────────────────────────────────────────────────────
+# `--strict` 的文法建立在 lint 自己的斷詞器上：它認定某個詞是參數、bash 卻把它當命令名執行（或反過來），就是文法管不到的繞過。語料與 fixture 是抽樣；這裡直接比——
+# lint `--strict --dump-names` 印出它認定的每個命令，bash 真的跑同一段文字、記下它要執行的每個命令，兩邊的**多重集合**要相同（管線各段在不同行程，順序不固定）。
+# 只比文法收下的 step：被擋的 step 沒有放行，斷詞對不對不影響安全。什麼都不真的執行：文法收的 builtin 換成同名函式、其餘的 builtin 停用（`enable -n`）、
+# 找不到的命令走 `command_not_found_handle`（`PATH` 是空目錄）、文字裡帶 `/` 的詞各定義一個同名函式——每個都只記下 argv、回傳指定的狀態。每段文字跑兩次（全部成功、全部失敗），`&&` 與 `||` 兩邊都走得到；lint 那一側用同一組狀態推出應該執行哪些命令。
+# 兩條獨立的通道：**D** 是 DEBUG trap 看到的 `BASH_COMMAND` 的第一個詞（看得見指派；EXIT trap 裡它是舊值，那一段不用），**A** 是實際的 argv（看得見 trap 動作裡的命令與每個參數的值）。
+# 變數的值帶空白、`;`、`|`、`>`、`$(…)`（`NAMES_VALUE`）：哪一處沒有加引號、或被再剖析一次，多出來的詞就是命令名。
+# 看不到的：EXIT trap 動作裡的指派，與那裡的 `builtin`、`return`（儀器自己要用、不能停用）；glob、大括號、`~`、`$?`、run 裡指派過的變數展開成什麼（那個參數不比值，只比命令名與它前面的參數）；依 locale 而變的斷詞（稽核一律用 `C.UTF-8`，step 的 `LC_*` 由 lint 的 `env:` 規則擋下）。
+NAMES_VALUE = "a b;c d|e >f $(g h) 'i"
+NAMES_PRELUDE = r'''set -T
+__orn_log() { builtin printf '%s\0' "$#" "$@" >> "$ORACLE_NAMES_DIR/$BASHPID"; }
+__orn_dbg() { [[ ${#FUNCNAME[@]} -gt 2 ]] && return 0; __orn_log D "$BASH_COMMAND"; return 0; }
+__orn_t=
+__orn_tb() { __orn_log T; __orn_t=t; }
+__orn_run() { __orn_log "A$__orn_t" "$@"; return "$ORACLE_NAMES_MODE"; }
+command_not_found_handle() { __orn_log "A$__orn_t" "$@"; if [[ $1 = mktemp ]]; then builtin echo /tmp/tmp.x; fi; return "$ORACLE_NAMES_MODE"; }
+echo() { __orn_run echo "$@"; }
+printf() { __orn_run printf "$@"; }
+test() { __orn_run test "$@"; }
+[() { __orn_run '[' "$@"; }
+true() { __orn_run true "$@"; }
+false() { __orn_run false "$@"; }
+:() { __orn_run : "$@"; }
+exit() { __orn_run exit "$@"; }
+set() { __orn_log "A$__orn_t" set "$@"; return 0; }
+trap() { __orn_log "A$__orn_t" trap "$@"; builtin trap "__orn_tb
+$1" "${@:2}"; }
+'''
+_NAMES_KEEP = frozenset(("builtin", "printf", "echo", "trap", "return"))      # 儀器自己要用的 builtin
+_NAMES_ANY = object()         # 值說不準的參數
+
+
+def names_index(files):
+    """對每個檔跑一次 `--strict --dump-names`（一個行程跑全部），回 {(檔案, step 起始行): 紀錄}。lint 沒有這個旗標（selfcheck 的替身 lint）回 None：不做稽核。"""
+    if "--dump-names" not in _LINT_SRC:
+        return None
+    r = subprocess.run(["bash", str(LINT), "--strict", "--dump-names"] + [str(f) for f in files], capture_output=True, text=True)
+    if r.returncode not in (0, 1) or "Traceback (most recent call last)" in r.stderr:
+        raise SystemExit("✗ 執行名稱稽核：lint `--strict --dump-names` 沒有跑完（rc=%d）：%s" % (r.returncode, r.stderr[-600:]))
+    recs = [json.loads(ln) for ln in r.stdout.splitlines()]
+    return {tuple(x["at"].rsplit(":", 1)): x for x in recs}
+
+
+def _names_first_word(s):
+    """`BASH_COMMAND`（bash 重新印出來的文字：指派在前、重導向在後）的命令名。整個命令是指派回 `=`，沒有命令名回空字串。"""
+    i, n, out = 0, len(s), ""
+    while i < n and s[i] not in " \t\n":
+        c = s[i]
+        if c in "<>" and re.fullmatch(r"\d*", out):
+            return ""
+        j = i + 1
+        if c == "\\":
+            j = i + 2
+        elif c in "'\"`":
+            while j < n and s[j] != c:
+                j += 2 if s[j] == "\\" and c != "'" else 1
+            j += 1
+        elif s.startswith(("$(", "${"), i):
+            o, cl, depth = s[i + 1], {"(": ")", "{": "}"}[s[i + 1]], 0
+            while j < n:
+                depth += (s[j] == o) - (s[j] == cl)
+                j += 1
+                if depth == 0:
+                    break
+        out += s[i:j]
+        i = j
+    if re.match(r"[A-Za-z_]\w*(\[[^]]*\])?\+?=", out):
+        rest = s[i:].strip()
+        return "=" if not rest or re.match(r"\d*[<>]", rest) else _names_first_word(rest)
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _names_compgen(bash, what):
+    """`compgen` 列出的名字：`-v` 是 bash 自己會設的變數（值不由 env 決定），`-b` 是 builtin。"""
+    return frozenset(subprocess.run([bash, "--noprofile", "--norc", "-c", "compgen " + what], env={}, capture_output=True, text=True).stdout.split())
+
+
+def _names_value(arg, env, unknown):
+    """lint 認定的參數（`--dump-names` 的格式）在 `env` 之下的值；說不準回 `_NAMES_ANY`。"""
+    if arg is None:
+        return _NAMES_ANY
+    out = []
+    for p in arg:
+        if isinstance(p, str):
+            out.append(p)
+        elif p[0] in unknown or not p[0].isidentifier():
+            return _NAMES_ANY
+        else:
+            out.append(env.get(p[0]) or p[1] or "")
+    return "".join(out)
+
+
+def _names_expected(cmds, mode, env, unknown):
+    """照 lint 的命令表與模式（0＝每個命令都成功、1＝都失敗）推出 bash 應該執行什麼：(名字的 Counter, argv 的 list, EXIT trap 動作的 argv 的 list)。
+    `=`（指派）與 `mktemp` 只進 Counter 的那一格依 bash 的 DEBUG trap 記法；trap 動作裡的命令不進 Counter（D 通道看不到）。"""
+    names, argvs, traps = collections.Counter(), [], []
+
+    def one(c):
+        names[c["name"]] += 1
+        if c["name"] == "=":
+            if "mktemp" in c:
+                names["mktemp"] += 1
+                argvs.append(("mktemp",) + tuple(c["mktemp"]))
+                return mode
+            return 0
+        argvs.append((c["name"],) + tuple(_names_value(a, env, unknown) for a in c["args"]))
+        return 0 if c["name"] in ("trap", "set") else mode
+
+    def at_exit(c):                                         # EXIT trap 的動作：照同一套規則推，結果只進 `traps`（動作裡再設的 EXIT trap 不會跑）
+        traps.extend(_names_expected(c["trap"], mode, env, unknown)[1])
+
+    pipelines = []                                           # [[前面的分隔符, [命令…]]…]
+    for c in cmds:
+        if c.get("tail"):                                    # `{ …; } | python3 <過濾器>`：群組在子殼層，過濾器一定會啟動
+            one(c)
+        elif c["sep"] in ("|", "|&") and pipelines:
+            pipelines[-1][1].append(c)
+        else:
+            pipelines.append([c["sep"], [c]])
+    last, armed = 0, None
+    for sep, segs in pipelines:
+        if (sep == "&&" and last != 0) or (sep == "||" and last == 0):
+            continue
+        last = max([one(c) for c in segs])                   # pipefail 開著：任一段失敗就是失敗
+        for c in segs:
+            if c["name"] == "trap":
+                if len(segs) > 1:                            # 管線的每一段是自己的子殼層：它的 EXIT trap 在那一段結束時就跑
+                    at_exit(c)
+                else:
+                    armed = c
+    if armed is not None:
+        at_exit(armed)
+    return names, argvs, traps
+
+
+def _names_run(run, mode, env, targets, bash):
+    """跑一次 `run`，回 (D 通道的文字, A 通道的 argv, trap 動作裡的 argv, stderr)；逾時回 None。`env` 的路徑以 `<D>` 代表這一次的暫存目錄。"""
+    with _Scratch(prefix="oracle-names-") as d:
+        for x in ("log", "cwd", "bin", "tmp"):
+            os.mkdir(os.path.join(d, x))
+        words = {w for w in re.findall(r"[A-Za-z0-9_./+-]*/[A-Za-z0-9_./+-]*", run) if w[0] not in "+-"}
+        with open(os.path.join(d, "prelude"), "w", encoding="utf-8") as fh:
+            fh.write(NAMES_PRELUDE + "".join('function %s { __orn_run %s "$@"; }\n' % (w, w) for w in sorted(words))
+                     + "enable -n %s\nbuiltin trap __orn_dbg DEBUG\n" % " ".join(sorted(_names_compgen(bash, "-b") - _NAMES_KEEP)))
+        with open(os.path.join(d, "s.sh"), "w", encoding="utf-8", newline="") as fh:
+            fh.write(run)
+        real = {k: v.replace("<D>", d) for k, v in env.items()}
+        real.update(BASH_ENV=os.path.join(d, "prelude"), ORACLE_NAMES_DIR=os.path.join(d, "log"), ORACLE_NAMES_MODE=str(mode))
+        for t in targets:                                    # 重導向的檔先建好：開不了檔時 bash 不執行那個命令，與斷詞無關
+            p = os.path.normpath(os.path.join(d, "cwd", t.replace("<D>", d)))
+            if p.startswith(d + os.sep) and not os.path.exists(p):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                open(p, "w").close()
+        try:
+            r = subprocess.run([bash, "--noprofile", "--norc", "-o", "pipefail", os.path.join(d, "s.sh")], env=real, cwd=os.path.join(d, "cwd"),
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=4 * TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return None
+        dbg, argv, trapv = [], [], []
+        for fn in sorted(os.listdir(os.path.join(d, "log"))):
+            with open(os.path.join(d, "log", fn), "rb") as fh:
+                fields = fh.read().split(b"\0")
+            i, in_trap = 0, False
+            while i < len(fields) - 1:
+                k = int(fields[i])
+                rec = [x.decode("utf-8", "surrogateescape").replace(d, "<D>") for x in fields[i + 1:i + 1 + k]]
+                i += 1 + k
+                if rec[0] == "T":                            # 進入 EXIT 動作：前一筆 D 是 `__orn_tb` 自己（bash 5 記成前一個命令的文字）
+                    if dbg:
+                        dbg.pop()
+                    in_trap = True
+                elif rec[0] == "D":
+                    if not in_trap:
+                        dbg.append(rec[1])
+                else:
+                    (trapv if rec[0] == "At" else argv).append(tuple(rec[1:]))
+        return dbg, argv, trapv, r.stderr.decode("utf-8", "replace").replace(d, "<D>")
+
+
+def _names_match(want, got):
+    """argv 的多重集合比對。回 (lint 認定而 bash 沒有的, bash 有而 lint 沒認定的)。有說不準的參數時，那一個之前的都要相同（glob 會改變個數）。"""
+    got, missing = list(got), []
+    known = lambda a: a.index(_NAMES_ANY) if _NAMES_ANY in a else len(a) + 1
+    for a in sorted(want, key=known, reverse=True):          # 說得準的部分長的先配：短的那一筆什麼都配得上
+        pre = a[:a.index(_NAMES_ANY)] if _NAMES_ANY in a else None
+        hit = next((b for b in got if (b == a if pre is None else b[:len(pre)] == pre)), None)
+        if hit is None:
+            missing.append(tuple("…" if v is _NAMES_ANY else v for v in a))
+        else:
+            got.remove(hit)
+    return missing, got
+
+
+def names_audit(run, rec, yaml_env, bash):
+    """一個 step 的執行名稱稽核：`run` 是 runner 會寫進腳本檔的文字、`rec` 是 lint `--dump-names` 的紀錄。回分岔的說明（空的＝一致）。"""
+    env = {k: v.replace(PR_MARKER, NAMES_VALUE) for k, v in (yaml_env or {}).items()}
+    env.setdefault("PR_TITLE", NAMES_VALUE)
+    env.update({"PATH": "<D>/bin", "HOME": "<D>/tmp", "RUNNER_TEMP": "<D>/tmp", "GITHUB_WORKSPACE": "<D>/cwd", "LC_ALL": "C.UTF-8"})
+    env.update({c: "<D>/tmp/" + c for c in CHANNELS})
+    flat = [x for c in rec["cmds"] for x in [c] + c.get("trap", [])]
+    unknown = (_names_compgen(bash, "-v") - set(env)) | {c["var"] for c in flat if c["name"] == "="}
+    targets = [v for v in (_names_value(t, env, unknown) for c in flat for t in c["targets"]) if v is not _NAMES_ANY]
+    out = []
+    for mode in (0, 1):
+        names, argvs, traps = _names_expected(rec["cmds"], mode, env, unknown)
+        got = _names_run(run, mode, env, targets, bash)
+        if got is None:
+            return ["稽核的執行逾時（什麼都沒有真的執行，不該逾時）"]
+        dbg, argv, trapv, err = got
+        seen = collections.Counter(_names_first_word(x) for x in dbg)
+        if seen != names:
+            out.append("命令全部%s時，bash 執行而 lint 沒認定的命令名 %s、lint 認定而 bash 沒執行的 %s%s"
+                       % ("失敗" if mode else "成功", dict(seen - names), dict(names - seen), "；bash 的錯誤：%s" % err.strip()[:200] if err.strip() else ""))
+        for what, want, have in (("命令", argvs, argv), ("EXIT trap 動作裡的命令", traps, trapv)):
+            missing, extra = _names_match(want, have)
+            if missing or extra:
+                out.append("命令全部%s時，%s的 argv：lint 認定而 bash 沒有的 %s、bash 有而 lint 沒認定的 %s" % ("失敗" if mode else "成功", what, missing[:4], extra[:4]))
+    return out
+
+
+def names_workflows(bash):
+    """repo 真的 workflow（CI 的 lint 檢查的那幾份）只做執行名稱稽核——它們的 step 是真的命令，不能照 fixture 那樣跑。回 (比了幾個 step, [((檔名, step 名, 行), 說明)…])。"""
+    files = sorted((HERE.parents[2] / ".github" / "workflows").glob("*.y*ml"))
+    names, n, bad = names_index(files) if files else None, 0, []
+    for f in files if names is not None else []:
+        text = f.read_text(encoding="utf-8")
+        for _job, name, run, (a, _b), _note, yenv, _tail, prefix in steps_with_lines(text):
+            rec = names.get((str(f), str(a + 1)))
+            if rec is not None:
+                n += 1
+                bad += [((f.name, name, a + 1), x) for x in names_audit(substitute_runner_exprs(run[len(prefix):], None, safe="0"), rec, yenv, bash)]
+    return n, bad
+
+
 def run_lint(largs, f):
     return subprocess.run(["bash", str(LINT)] + largs + [str(f)], capture_output=True, text=True)
 
 
-def check_file(f, text, bash, stub_bin):
+def check_file(f, text, bash, stub_bin, names=None):
     """一個 workflow 檔的逐 step 對帳。回傳 dict：rows、disagree、stale、unmeasured、seen（歸類的 Counter）、
     failures（這個檔讓神諭 rc=1 的每一個理由，一句一條——must-fail 探針拿它比對宣告的理由）、
-    cls_stale、cls_undeclared（已知類別檔頭宣告與神諭實際歸類的落差，見下方類別閘門）。"""
+    cls_stale、cls_undeclared（已知類別檔頭宣告與神諭實際歸類的落差，見下方類別閘門）。
+    `names`：`names_index` 的結果（None ⇒ 不做執行名稱稽核）；結果在 names（比了幾個 step）、names_bad（分岔的 [(key, 說明)…]，同一個 step 可以有好幾條）。"""
     res = {"rows": [], "disagree": [], "stale": [], "unmeasured": [], "distrust": [], "seen": collections.Counter(), "failures": [],
-           "uncomparable": [],
+           "uncomparable": [], "names": 0, "names_bad": [],
            "cls_stale": [], "cls_undeclared": []}
     rows = res["rows"]
     expect = (re.search(r"^# EXPECT: (\S+)", text, re.M) or [None, ""])[1] if "# EXPECT:" in text else ""
@@ -2369,7 +2618,7 @@ def check_file(f, text, bash, stub_bin):
     # （`bypass-duplicate-key` 的合規對照 step 被算成「PARSE ∧ piped」＝誤擋，R31 自查）。
     struct_parse = any(not any(lo <= x <= hi for lo, hi in ranges) for x in parse_lines)
     declared = collections.Counter(KNOWN_CLASS_RE.findall(text))
-    for _job, name, run, (a, b), shell_note, yenv, run_tail in steps:
+    for _job, name, run, (a, b), shell_note, yenv, run_tail, prefix in steps:
         key = (f.name, name, a + 1)     # **含行號**（#33 verify R34 DA n1）：同名 step 不得共用一個 key
         run0 = run                      # KD 的雜湊算在運算式代換之前（`kd_hash`）
         in_step = lambda ln: a + 1 <= ln <= b + 1
@@ -2377,6 +2626,12 @@ def check_file(f, text, bash, stub_bin):
         # `[--strict]` 的 pipefail 規則管的是**退出碼被遮蔽**，不是 PR 文字外流。R35–R41 神諭量不到它，這種 step 一律判不可比；
         # R42 起有 pipefail 探針（PRELUDE），照常跑，再依探針判（見下方 strict 檔的疊加）。探針說「沒有管線跑完」時仍是不可比。
         pf_only = bool(step_rules) and all(PIPEFAIL_RULE_MSG in m for m in step_rules)
+        rec = names.get((str(f), str(a + 1))) if names is not None else None
+        if rec is not None:
+            res["names"] += 1
+            for x in names_audit(substitute_runner_exprs(run[len(prefix):], None, safe="0"), rec, yenv, bash):    # `0`：lint 的斷詞器看到的也是它
+                res["names_bad"].append((key, x))
+                res["failures"].append("%s（第 %d 行）：斷詞分岔：%s" % (name, a + 1, x))
         if shell_note:
             rows.append((f.name, name, "-", "-", "不可比（%s——神諭只會用 bash 跑）" % shell_note))
             # R40（#33 verify R39 放行條件 12）：不可比的 step 前一版直接跳過——掛在它上面的 KNOWN_DISAGREE 條目因此永遠不會過期
@@ -2387,6 +2642,11 @@ def check_file(f, text, bash, stub_bin):
                 res["uncomparable"].append(key)
                 res["failures"].append("%s（第 %d 行）：宣告了 ORACLE-COMPARABLE，卻不可比（%s）" % (name, a + 1, shell_note))
             continue
+        if (names is not None and rec is None and "--strict" in largs and r.returncode in (0, 1) and not step_rules and not struct_parse and not any(in_step(x) for x in parse_lines)
+                and in_grammar(substitute_runner_exprs(run, None), yaml_declaration(text, a, b, bodies, run_tail))):
+            # 文法收下的 step 一定有紀錄；沒有就是「沒比」，不能跟「比了、一致」長得一樣
+            res["names_bad"].append((key, "lint `--strict` 放行，`--dump-names` 卻沒有這個 step 的紀錄——沒有比"))
+            res["failures"].append("%s（第 %d 行）：斷詞分岔量不到：`--dump-names` 沒有這個 step 的紀錄" % (name, a + 1))
         yenv_rc = dict(yenv or {}, ORACLE_PY_RC="1")      # 第二種執行：stub 交還 python3 真的結束碼（`PY_FAILED`）
         yaml_decl_step = yaml_declaration(text, a, b, bodies, run_tail)   # R48：YAML 層的 `# LOG-FILTER:` 宣告（`in_grammar` 的第二個來源）
         def judge(run, o, obs, leaked, mlines, more, yenv=yenv):
@@ -2743,6 +3003,10 @@ def main(argv):
     rows, disagree, stale, unmeasured, uncomparable, distrust = [], [], [], [], [], []
     cls_stale, cls_undeclared, cls_count = [], [], collections.Counter()
     mf_rows, mf_report, mf_bad = [], [], []
+    names = names_index(files)
+    names_n, names_bad = 0, []
+    if names is None:
+        print("⚠ %s 沒有 `--dump-names`：這一次沒有做執行名稱稽核" % LINT.name)
     with _Scratch(prefix="oracle-") as d:   # stub 目錄是整個行程共用的，步驟能往裡面建深目錄樹（`PATH` 的第一段）；用 `tempfile.TemporaryDirectory` 在 Python ≤3.12 會 RecursionError（R50 第五輪 L1，K1 的漏網之魚）
         stub_bin = os.path.join(d, "bin"); os.mkdir(stub_bin)
         p = os.path.join(stub_bin, "python3"); open(p, "w").write(STUB); os.chmod(p, 0o755)
@@ -2753,7 +3017,8 @@ def main(argv):
         z = os.path.join(stub_bin, "sleep"); open(z, "w").write('#!/bin/sh\nexit 0\n'); os.chmod(z, 0o755)
         for f in files:
             text = f.read_text(encoding="utf-8")
-            res = check_file(f, text, bash, stub_bin)
+            res = check_file(f, text, bash, stub_bin, names)
+            names_n += res["names"]
             mf = MUSTFAIL_RE.search(text)
             if mf:
                 # **must-fail 探針**：這個檔的失敗是預期的，不計入總 rc；它**沒有**以宣告的理由失敗才算失敗。
@@ -2771,6 +3036,7 @@ def main(argv):
             uncomparable += res["uncomparable"]
             cls_stale += res["cls_stale"]; cls_undeclared += res["cls_undeclared"]
             cls_count.update(res["seen"])
+            names_bad += res["names_bad"]
     w = max(len(r[0]) for r in rows + mf_rows) if rows + mf_rows else 10
     for fn, name, lint, o, verdict in rows:
         print("%-*s  %-40s lint=%-9s oracle=%-14s %s" % (w, fn, name[:40], lint, o, verdict))
@@ -2782,6 +3048,16 @@ def main(argv):
     if cls_count:
         print("已知類別：%s" % "、".join("%s %d" % (c, cls_count[c]) for c in sorted(cls_count)))
     rc = 0
+    if names is not None:
+        print("執行名稱稽核（`--strict` 收下的 step，lint 認定的命令對 bash 執行的命令）：比了 %d 個 step，分岔 %d 個" % (names_n, len({k for k, _x in names_bad})))
+        if not argv:
+            wf_n, wf_bad = names_workflows(bash)
+            names_bad += wf_bad
+            print("同上，repo 的 workflow：比了 %d 個 step，分岔 %d 個" % (wf_n, len({k for k, _x in wf_bad})))
+    if names_bad:
+        rc = 1
+        print("\n✗ lint 的斷詞器與 bash 對同一段文字的切法不同（#83）——文法是照 lint 那一份切法放行的，這種 step 的放行沒有根據：")
+        for k, x in names_bad: print("  - %s :: %s（第 %d 行）：%s" % (k + (x,)))
     if min_comp is not None:
         comparable = sum(1 for r in rows if r[4] == "一致" or r[4].startswith("不一致"))
         if comparable < min_comp:
@@ -2834,6 +3110,9 @@ def main(argv):
         for fn in mf_bad: print("  - %s" % fn)
     # **類別與探針的數量釘死**（R37，R36 第 2 列；同 selftest 門檻 R24 F9）：已知類別依設計不改 rc，但只有「某類別所有宣告它的 fixture 都被刪除」在 rc 上看不出來（「類別路徑整個壞掉」只要還有 fixture 宣告該類別且被掃描到，就會被 `cls_stale`／`cls_undeclared` 逐檔攔下、使 rc=1）。只在跑 repo 自己的 fixture 集（沒有給檔案參數）時檢查。
     if not argv:
+        if names is not None and names_n < FIXTURE_NAMES_MIN:
+            rc = 1
+            print("\n✗ 執行名稱稽核只比了 %d 個 step，fixture 集上至少要 %d 個（刪了 `--strict` 的 fixture 才下修 FIXTURE_NAMES_MIN）" % (names_n, FIXTURE_NAMES_MIN))
         for c in sorted(set(FIXTURE_CLASS_TOTALS) | set(cls_count)):
             want = 0 if (c in FIXTURE_CLASS_PLATFORM_ONLY and HAS_PROC) else FIXTURE_CLASS_TOTALS.get(c, 0)
             if cls_count[c] != want:

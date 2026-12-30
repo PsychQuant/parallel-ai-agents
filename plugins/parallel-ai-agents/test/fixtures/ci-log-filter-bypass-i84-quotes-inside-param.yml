@@ -1,0 +1,41 @@
+# #84 的相鄰形狀（差分 fuzz 找到，改之前的樹也放行）：`"${X:-"$(…)"}"` 裡的內層雙引號是另一層引號、不是外層字串的結尾；規則層找命令替換時停在它，後面的沒有剖析。
+# 沒加引號的 `${X:-"it's $(…)"}`：雙引號裡的單引號是字面，前一版當成引號、一路跳到結尾。bash 5.2 實跑：每一步的 PR 文字都印到 stderr。預設模式。
+# EXPECT: rule-red
+# EXPECT-MSG: `>&2` 複製 fd
+# EXPECT-EACH-STEP: rule-red
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: quoted default inside a quoted string
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-"$(echo "$PR_TITLE" >&2)"}" 2>&1 | python3 scripts/neutralise.py
+      - name: substitution after the inner quotes
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-"a"}$(echo "$PR_TITLE" >&2)" 2>&1 | python3 scripts/neutralise.py
+      - name: literal brace inside the inner quotes
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-"}"$(echo "$PR_TITLE" >&2)}" 2>&1 | python3 scripts/neutralise.py
+      - name: apostrophe in a quoted default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo ${X:-"it's $(echo "$PR_TITLE" >&2)"} 2>&1 | python3 scripts/neutralise.py
+      - name: default nested in a quoted default
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "${X:-"${Y:-"$(echo "$PR_TITLE" >&2)"}"}" 2>&1 | python3 scripts/neutralise.py

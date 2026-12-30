@@ -1400,8 +1400,8 @@ MUTATIONS += [
      '        if c == "\\\\" and i + 1 < n and body[i + 1] in \'$`"\\\\\':',
      '        if False:', "lint"),
     ('`_hidden_subs` 雙引號模式不在收尾 `"` 停下（R37 → good-r37t8-dq-cmdsub-then-sq-literal-cmdsub）',
-     '        if dq and c == \'"\':\n            break',
-     '        if False:\n            break', "lint"),
+     '                if not open_:\n                    break ',
+     '                if not open_:\n                    open_ = [\'"\'] ', "lint"),     # #84 重新對位（內層引號另記一層）
     ('`_word` 不解挖空的逃脫字元（R37 → good-r37t8-escaped-char-in-safe-target）',
      '            if s == "\\\\":\n                ch = S[p + 1] if p + 1 < n else ""',
      '            if False:\n                ch = S[p + 1] if p + 1 < n else ""', "lint"),
@@ -1633,7 +1633,7 @@ MUTATIONS += [
      '        if (any("\\0" in t or set(t) & set("xv") for t in bundles)',
      '        if (any("\\0" in t for t in bundles)', "lint"),     # R40、#79 重新對位（單字母與合寫形式併成 bundles）
     ("lint: 非字面命令名的 `-o xtrace` 不 fail-closed（R39 → bypass-r39-xtrace-prefix-nonliteral-name-o-xtrace）",
-     '                or (any("o" in t for t in bundles) and any(t in _TRACE_OPTS for t in texts))):',
+     '                or (any("o" in t for t in bundles) and any(_may_be_trace(t) for t in texts))):',
      '                or False):', "lint"),     # R40、#79 重新對位（`-o` 併進合寫形式的判斷）
     ("lint: 非字面命令名的選項字母不限 `set` 的（R39 → good-r39-nonliteral-name-option-not-set-letters）",
      're.match(r"-(?:[%so]*|[opqsu]*)(?:\\0|\\Z)" % _SET_LETTERS, t)', 're.match(r"-[A-Za-z]*(?:\\0|\\Z)", t)', "lint"),     # R40、#79 重新對位（合寫 -…o）
@@ -2084,6 +2084,8 @@ MUTATIONS += [
      '  echo "N python3 執行失敗（可能是神諭沒有它要的檔案或模組）" 2>/dev/null >&198 || :\n', '', 'oracle-inverted'),
     ('oracle: 不存在的 Python 腳本沒有執行卻不記事件（#97 → selfcheck 120 的 RM15）',
      'echo "N python3 的腳本不存在，沒有執行"', 'echo "X python3 的腳本不存在，沒有執行"', 'oracle-inverted'),
+    ('oracle: step 自己寫出來的過濾器沒有執行卻不記事件（#97 → selfcheck 120 的 RM17）',
+     'echo "N 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'echo "X 過濾器是 step 自己寫出來的檔案，沒有真的執行"', 'oracle-inverted'),
     ('oracle: 注入探針不以 python3 真的結束碼再跑一輪（#97 → selfcheck 120 的 RM12）',
      'hit = next((pl for env in envs for mode', 'hit = next((pl for env in envs[:1] for mode', 'oracle-inverted'),
     ('oracle: python3 失敗時不看交還真的結束碼那一次的外流（#97 → selfcheck 121 的 RD5）',
@@ -2625,13 +2627,27 @@ MUTATIONS += [
      """                hs = None if C[p:e].strip(" \\n'\\"") else _interior_subs""", '                hs = _interior_subs', "lint"),
 ]
 
+# ── #83：執行名稱稽核（`oracle.py` 的 `names_audit`）─────────────────────────────────────────────
+MUTATIONS += [
+    ("oracle: 執行名稱稽核的結果不看（#83 → names-continuation.yml、names-separator.yml）", '            for x in names_audit(', '            for x in [] and names_audit(', "oracle-inverted"),
+    ("oracle: 稽核只跑「命令全部成功」那一種（#83 → names-continuation.yml 的 NC1）", "    for mode in (0, 1):\n        names, argvs, traps", "    for mode in (0,):\n        names, argvs, traps", "oracle-inverted"),
+    ("oracle: 稽核只跑「命令全部失敗」那一種（#83 → names-continuation.yml 的 NC2）", "    for mode in (0, 1):\n        names, argvs, traps", "    for mode in (1,):\n        names, argvs, traps", "oracle-inverted"),
+    ("oracle: 稽核不比 `BASH_COMMAND` 的命令名（#83 → names-separator.yml、names-benign.yml 的漏掉的指派）", "        if seen != names:", "        if False:", "oracle-inverted"),
+    ("oracle: 稽核不比 EXIT trap 動作裡的命令（#83 → names-continuation.yml 的 NC3、names-separator.yml 的 NS2）",
+     '(("命令", argvs, argv), ("EXIT trap 動作裡的命令", traps, trapv)):', '(("命令", argvs, argv),):', "oracle-inverted"),
+    ("oracle: 稽核不停用沒有包裝的 builtin，trap 動作裡的看不到（#83 → names-separator.yml 的 NS2）", '"enable -n %s\\nbuiltin trap __orn_dbg DEBUG\\n" %', '": %s\\nbuiltin trap __orn_dbg DEBUG\\n" %', "oracle-inverted"),
+    ("oracle: lint 放行而沒有 `--dump-names` 紀錄當成比過（#83 → names-benign.yml 的沒有紀錄那一項）", '        if (names is not None and rec is None and "--strict" in largs', '        if (False and rec is None and "--strict" in largs', "oracle-inverted"),
+    ("oracle: 管線一段裡的 EXIT trap 當成整個群組的（誤報；#83 → names-benign.yml 的對照）", "                if len(segs) > 1: ", "                if False: ", "oracle-inverted"),
+    ("oracle: 說不準的參數先配（誤報；#83 → names-benign.yml 的對照）", "key=known, reverse=True)", "key=known)", "oracle-inverted"),
+]
+
 # ── #79：命令名不是字面時，`opaque_cmd` 認 `shopt` 的 `-so xtrace` 與裡面有展開的選項詞 ──────────────────────
 MUTATIONS += [
     ('_word：被切開的雙引號字串裡，收得掉的命令替換不剖析（#84 → bypass-i84-dq-parts-around-multiline 前五步）',
      '                    elif S.startswith("$(", p) or S[p] == "`":\n                        e = _cmdsub_end_case(S, p)', '                    elif False:\n                        e = _cmdsub_end_case(S, p)', 'lint'),
     ('_word：被切開的雙引號字串，字面部分不進骨架（#84 → bypass-i84-dq-parts-around-multiline 後三步）',
      '                        skel.append("\\0" if S[p] == "$" else S[p])\n', '                        skel.append("\\0")\n', 'lint'),
-    ('_word：被切開的雙引號字串，變數名當成字面（誤擋；#84 → good-i84-dq-literal-parts-look-alikes 的 variable named like a device）',
+    ('_word：被切開的雙引號字串，變數名當成字面（誤擋；#84 → good-i84-dq-literal-parts-look-alikes 的 variable named like a trace option）',
      '                        m = _PARAM_RE.match(S, p)\n                        skel', '                        m = None\n                        skel', 'lint'),
     ("lint: 命令名的大括號展開不看（#79 → bypass-i79-brace-expansion 的 the whole command）", '        if _brace_expands(words[k]):', '        if False:', 'lint'),
     ("lint: 命令名不是字面時，選項的大括號展開不看（#79 → bypass-i79-brace-expansion 的 option of a non-literal command）",
@@ -2642,6 +2658,19 @@ MUTATIONS += [
      '            if a is None or _brace_expands(args[i]):\n                self.hit("`shopt` 的參數', '            if a is None:\n                self.hit("`shopt` 的參數', 'lint'),
     ("lint: 沒有逗號或 `..` 的大括號也當成展開（誤擋；#79 → good-i79-brace-expansion-look-alikes 的 arguments of ordinary commands）",
      r'return re.search(r"\{[^{}]*(?:,|\.\.)", w["code"]) is not None', r'return re.search(r"\{", w["code"]) is not None', 'lint'),
+    ("lint: `-o` 的選項名只比整個詞（#79 → bypass-i79-opaque-partial-option-name 的 set -o with a partial name）",
+     'return t.strip("\\0") != "" and any(re.fullmatch(".*".join(map(re.escape, t.split("\\0"))), o) for o in _TRACE_OPTS)', 'return t in _TRACE_OPTS', "lint"),
+    ("lint: 整個來自展開的 `-o` 選項名也當成 trace（誤擋；#79 → good-i79-opaque-option-look-alikes 的 `-o \"$OUT\"`）",
+     'return t.strip("\\0") != "" and any(', 'return any(', "lint"),
+    ("lint: `-o` 的選項名不看大括號展開（#79 → bypass-i79-opaque-partial-option-name 的 shopt -so with a brace list）",
+     '(_brace_alts(a["skel"] or "") if _brace_expands(a) else [a["skel"] or ""])', '[a["skel"] or ""]', "lint"),
+    ("lint: 大括號太多組時當成什麼都不是（#79 → bypass-i79-opaque-partial-option-name 的 shopt -so with more brace groups than the lint expands）",
+     '        return ["xtrace"]\n', '        return []\n', "lint"),
+    ('_hidden_subs：`${…}` 裡的雙引號當成外層字串的結尾（#84 → bypass-i84-quotes-inside-param）', '            if open_[-1] == "{":\n                open_.append(c)', '            if False:\n                open_.append(c)', "lint"),
+    ('_hidden_subs：`${…}` 的 `}` 不收那一層（誤擋；#84 → good-i84-quotes-inside-param）', '        if c == "}" and open_[-1] == "{" and len(open_) > 1:', '        if False:', "lint"),
+    ('_hidden_subs：內層雙引號裡的 `}` 也收 `${…}` 那一層（#84 → bypass-i84-quotes-inside-param 的 literal brace inside the inner quotes）',
+     '        if c == "}" and open_[-1] == "{" and len(open_) > 1:\n            open_.pop()', '        if c == "}" and "{" in open_[1:]:\n            open_ = open_[:len(open_) - open_[::-1].index("{") - 1]', "lint"),
+    ("_hidden_subs：`${…}` 的雙引號裡，單引號也當成引號（#84 → bypass-i84-quotes-inside-param 的 apostrophe in a quoted default）", '        if c == "\'" and \'"\' not in open_:', '        if c == "\'" and not dq:', "lint"),
     ("lint: opaque_cmd 不認 shopt 的選項字母（#79 → bypass-i79-opaque-shopt-so）",
      're.match(r"-(?:[%so]*|[opqsu]*)(?:', 're.match(r"-(?:[%so]*)(?:', "lint"),
     ("lint: opaque_cmd 不看選項詞裡的展開（#79 → bypass-i79-opaque-nonliteral-option）",

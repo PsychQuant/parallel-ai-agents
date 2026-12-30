@@ -19,6 +19,8 @@
 #                                                             預設 ../../.github/workflows/*.yml *.yaml（全部 workflow）
 #       test/lint-ci-log-filter.sh [workflow.yml…]            預設模式：fixture 與產生語料用，量的是 lint 與 bash 的詞法對帳，
 #                                                             **假設 shell 是 bash**、不要求 pipefail 與群組形式
+#       test/lint-ci-log-filter.sh --strict --dump-names [workflow.yml…]   規則照跑，另外在 stdout 對每一個正面文法收下的 step 印一行 JSON：斷詞器認定的每個命令
+#                                                             （名字、前一個分隔符、參數、trap 動作裡的命令）。神諭拿它與 bash 實際執行的命令比對（#83）
 #       test/lint-ci-log-filter.sh --selftest
 #       test/lint-ci-log-filter.sh --check-compgen            PATH 上的 bash 的 `compgen -b`／`-k` 必須 ⊆ FL_BUILTINS ∪ FL_KEYWORDS
 #       檔名請給絕對路徑或相對於 plugin 目錄的路徑：本 lint 先 `cd` 到 plugin 目錄，找不到檔案回 rc=2（不是 pass）。
@@ -243,7 +245,7 @@ if [ $# -eq 1 ] && [ "$1" = "--check-compgen" ]; then
 else
   flags=(); args=()
   for a in "$@"; do
-    case "$a" in --require-run-steps|--strict) flags+=("$a") ;; *) args+=("$a") ;; esac
+    case "$a" in --require-run-steps|--strict|--dump-names) flags+=("$a") ;; *) args+=("$a") ;; esac
   done
   set -- "${args[@]+"${args[@]}"}"
   if [ $# -gt 0 ]; then files=("$@"); else files=(../../.github/workflows/*.yml ../../.github/workflows/*.yaml); fi
@@ -281,7 +283,7 @@ python3 - "${flags[@]+"${flags[@]}"}" "${files[@]+"${files[@]}"}" <<'PY'
 #   · `# LOG-FILTER:` 寫在 `run:` 的 block scalar 內是**合法的**（本檔 header 明文允許；repo 裡
 #     有兩個真實指令就是這樣寫的）。它是自我宣告，lint 不查證該程式真的自帶 LineSanitiser。
 #   · 本 lint 不是 YAML 解析器，它解析的是這個 repo 實際用到的子集；子集之外一律拒絕而不是猜。
-import re, sys
+import json, re, sys
 
 STEP_KEYS = {"id", "if", "name", "uses", "run", "shell", "env", "with",
              "working-directory", "continue-on-error", "timeout-minutes"}
@@ -1577,7 +1579,7 @@ def shell_scan(lines):
 #      那時 bash 執行的就是那幾個詞（`eval set -x`）。
 #   3. 未引號 heredoc 的**內文**裡的命令替換（bash 會展開、執行它）不剖析：掃描器把內文整行當資料、規則層收不到那些行。
 #      雙引號與 `${…}` 裡的命令替換**有**剖析（`_hidden_subs`）。
-#   4. 命令名不是字面、而且決定開不開 trace 的那個詞**整個**來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`）：
+#   4. 命令名不是字面、而且決定開不開 trace 的那個詞**整個**來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`），或選項開頭的 `-` 來自展開（`${Y:--}x`）：
 #      形狀與 `"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 相同，分不出來，一律擋會誤擋日常寫法（`known-i79-opaque-whole-word-expansion`）。
 #      命令名是字面的 `set`／`shopt` 時照擋（`set_cmd`／`shopt_cmd`）；`--strict` 的正面文法不收非字面的命令名。
 #   5. 命令名不是字面的 **shell**，把 `x` 和 `c` 合寫（`${X:-bash} -xc '…'`，形狀同 `"$CC" -xc file`），或接在字面的包裝命令後面（`env`、`exec`、`nohup`、
@@ -1785,20 +1787,34 @@ def _hidden_subs(S, lo, hi, dq):
     各自剖析成詞元串（R37：`"$(cmd >&2)"`、`${X:-$(cmd >&2)}` 裡的重導向與 xtrace 同樣會外流，而挖空後規則看不到）。
     對不到收尾或掃描器不解析的回 None（呼叫端 fail-closed）。dq＝外層是雙引號：那裡的單引號是字面、不是引號；
     而且雙引號的結尾**由原文自己找**（hi 只當下限參考）——掃描器對 `"$(… "…" …)"` 的引號配對與 bash 不同
-    （掃描器層級的引號配對已由工作包 c 修，#33 verify R36 第 6 列；但這裡 `_hidden_subs` 自行重找雙引號結尾是工作包 b 的獨立防禦，依 report-b 自己的交界說明，不論 c 修好與否都成立），程式碼給的引號位置可能落在命令替換中間。已經剖析過的區段不重做（`_COVERED`）。"""
+    （掃描器層級的引號配對已由工作包 c 修，#33 verify R36 第 6 列；但這裡 `_hidden_subs` 自行重找雙引號結尾是工作包 b 的獨立防禦，依 report-b 自己的交界說明，不論 c 修好與否都成立），程式碼給的引號位置可能落在命令替換中間。已經剖析過的區段不重做（`_COVERED`）。
+    `${…}` 裡的雙引號是另一層引號（`"${X:-"$(…)"}"`，#84）：`open_` 記著還沒收尾的 `"` 與 `${`，最裡層是 `${` 時 `"` 開一層、是 `"` 時收一層。單引號只有在沒有任何一層 `"` 時才是引號。"""
     if any(a <= lo < b for a, b in _COVERED.get(S, ())):
         return []
-    out, k = [], lo
+    out, k, open_ = [], lo, ['"'] if dq else ["{"]
     if dq:
         hi = len(S)
     while k < hi:
         c = S[k]
-        if dq and c == '"':
-            break                                # 雙引號的真正結尾（命令替換整段跳過，裡面的引號不會停在這裡）
+        if c == '"':
+            if open_[-1] == "{":
+                open_.append(c)
+            else:
+                open_.pop()
+                if not open_:
+                    break                        # 雙引號的真正結尾（命令替換整段跳過，裡面的引號不會停在這裡）
+            k += 1
+            continue
+        if S.startswith("${", k):
+            open_.append("{")
+            k += 2
+            continue
+        if c == "}" and open_[-1] == "{" and len(open_) > 1:
+            open_.pop()
         if c == "\\":
             k += 2
             continue
-        if c == "'" and not dq:
+        if c == "'" and '"' not in open_:
             e = S.find("'", k + 1)
             k = hi if e < 0 else e + 1
             continue
@@ -2037,6 +2053,19 @@ def _word(C, S, p, stop):
 def _brace_expands(w):
     """詞裡有未加引號的大括號展開（`{a,b}`、`{1..3}`；加了引號或跳脫的在 `code` 裡是空白）。bash 在所有其他展開之前做它，一個詞因此變成好幾個（#79）。"""
     return re.search(r"\{[^{}]*(?:,|\.\.)", w["code"]) is not None
+
+
+def _brace_alts(t):
+    """大括號展開（逗號那一種）會產生的每一個詞；`{1..3}` 原樣留著。`{` 超過 8 個不展開（組合數會爆），當成可能是任何詞（回 `xtrace`，呼叫端擋下）。"""
+    if t.count("{") > 8:
+        return ["xtrace"]
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", t)
+    return [t] if m is None else [y for x in m.group(1).split(",") for y in _brace_alts(t[:m.start()] + x + t[m.end():])]
+
+
+def _may_be_trace(t):
+    """骨架（展開的位置是 `\0`）可能展開成 `xtrace`／`verbose`，而且有字面的部分（`x${Y:-trace}`）。整個都是展開的不算（`-o "$OUT"`，已知不涵蓋第 4 條）。"""
+    return t.strip("\0") != "" and any(re.fullmatch(".*".join(map(re.escape, t.split("\0"))), o) for o in _TRACE_OPTS)
 
 
 def _opaque(C, p, e, subs=(), bad_sub=False):
@@ -2404,18 +2433,19 @@ class _Sh:
         """命令名不是字面（`${X:-set} +o pipefail`、`"$CMD" -x`）：看不出是不是 `set`／`shopt`（R39，#33 verify R38 第 4、8 列）。
         只在參數**像** `set`／`shopt` 的選項時 fail-closed（以 `-` 加這些字母開頭的大括號展開也算，#79），否則 `$MAKE -j4`、`"$TAR" -xzf a` 這類常見寫法會被一起擋掉。
         先挑「選項詞」：以字面的 `-` 開頭、到結尾或到第一個展開為止只有 `set` 的選項字母（含 `o`）或只有 `shopt` 的（`o p q s u`，#79）。
-        三種情況當成開了 trace：選項詞含 `x`／`v`；選項詞含 `o`、而且參數裡有字面的 `xtrace`／`verbose`（`shopt -so xtrace`）；
-        選項詞裡有展開（`-e${Y:-x}`，#79）。封閉列舉，只有這三種，不得依「看起來像選項」類推；整個參數或 `-o` 的選項名都來自展開時
+        三種情況當成開了 trace：選項詞含 `x`／`v`；選項詞含 `o`、而且有一個參數可能是 `xtrace`／`verbose`（`shopt -so xtrace`、`-o x${Y:-trace}`、
+        `-so {xtrace,pipefail}`）；選項詞裡有展開（`-e${Y:-x}`，#79）。封閉列舉，只有這三種，不得依「看起來像選項」類推；整個參數、選項開頭的 `-` 或 `-o` 的選項名都來自展開時
         不擋（`"$CMD" "$ARG"`、`"$CC" -o "$OUT"` 太常見）——見這一節的已知不涵蓋第 4 條。（R39 的第二類「字面參數裡有 `pipefail` ⇒ 當成關掉 pipefail」
         餵的是 pipefail 模擬，R42 隨模擬一起刪除；`--strict` 的 pipefail 改由正面文法決定。）"""
         if any(re.match(r"-(?:[%so]*|[opqsu]*)\{" % _SET_LETTERS, a["code"]) and _brace_expands(a) for a in args):
             self.hit("命令名不是字面、選項由大括號展開產生（`-{e,x}`）——看不出是不是開了 trace", ctx)
-        texts = [a["skel"] or "" for a in args]      # 展開的位置是 `\0`；字面參數就是它去引號後的字；看不到原文的當成空字串
+        # 展開的位置是 `\0`；字面參數就是它去引號後的字；看不到原文的當成空字串；大括號展開出來的每一個詞各算一個
+        texts = [t for a in args for t in (_brace_alts(a["skel"] or "") if _brace_expands(a) else [a["skel"] or ""])]
         # 合寫的 `-euxo pipefail`（R40，#33 verify R39 第 7 列）、`-eox pipefail`（#79）：`o` 可以在任何位置。
         # 單獨的 `-` 也會匹配，但它沒有字母、沒有展開，下面三個條件都不成立。
         bundles = [t for t in texts if re.match(r"-(?:[%so]*|[opqsu]*)(?:\0|\Z)" % _SET_LETTERS, t)]
         if (any("\0" in t or set(t) & set("xv") for t in bundles)
-                or (any("o" in t for t in bundles) and any(t in _TRACE_OPTS for t in texts))):
+                or (any("o" in t for t in bundles) and any(_may_be_trace(t) for t in texts))):
             self.hit("命令名不是字面、參數像 `set -x`／`set -o xtrace`／`shopt -so xtrace`——看不出是不是開了 trace", ctx)
 
     def env_word(self, w, ctx, bare):
@@ -3285,11 +3315,42 @@ def _fl_target_ok(w):
     return FL_REL_TARGET_RE.fullmatch(raw) is not None and ".." not in raw.split("/")
 
 
+def _fl_dump_word(w):
+    """`--dump-names` 的一個參數：[字面字串 | [變數名, 預設值或 None]…]，值是 quote removal 之後的；bash 展開後是什麼說不準的（未加引號的 glob、大括號、`~`、
+    未加引號的變數、`$(mktemp …)`）回 None。"""
+    if _fl_plain(w) in ("[", "]", "{", "}"):
+        return [_fl_plain(w)]
+    out = []
+    for p in w["pieces"]:
+        if p[0] in ("V", "M") or (p[0] == "P" and re.search(r"[*?\[\]{}~]", p[1])):
+            return None
+        for t in ([p[1]] if p[0] != "D" else [_fl_t_text(q[1]) if q[0] == "T" else [q[1], q[2]] for q in p[1]]):
+            if isinstance(t, str) and out and isinstance(out[-1], str):
+                out[-1] += t
+            else:
+                out.append(t)
+    return out
+
+
+def _fl_dump_command(sep, words, redirs):
+    """`--dump-names` 的一個命令。`name` 是斷詞器認定的命令名；整個命令是指派時是 `=`（`NAME=$(mktemp …)` 另有 `mktemp`：它的參數）。"""
+    w0 = words[0]
+    rec = {"sep": sep, "name": w0["raw"], "args": [_fl_dump_word(w) for w in words[1:]],
+           "targets": [_fl_dump_word(r[2]) for r in redirs if r[2] is not None]}
+    if w0["pieces"][0][0] == "P" and FL_ASSIGN_RE.match(w0["pieces"][0][1]):
+        rec["name"], rec["var"] = "=", FL_ASSIGN_RE.match(w0["pieces"][0][1]).group(1)
+        rec.update({"mktemp": p[1] for p in w0["pieces"] if p[0] == "M"})
+    return rec
+
+
 def _fl_command(words, redirs, ctx, pos=("NL", "NL")):
     """一個命令：指派、trap … EXIT、GITHUB_ENV 的字面寫入、或簡單命令。`ctx`：mktemp（到這一行為止由 mktemp 指派、之後沒再改過的
     變數）、filtered（是不是靠管線過濾的群組）、trap（是不是在 trap 動作裡）。`pos`：(前一個分隔符, 後一個分隔符)。"""
     w0 = words[0] if words else None
     p0 = _fl_plain(w0) if w0 else None
+    if w0 is not None:
+        rec = _fl_dump_command(pos[0], words, redirs)      # 被拒絕的 step 不印（`flat_step_rules`），所以在檢查之前記
+        ctx["dump"].append(rec)
     # 指派 `NAME=值`（沒有前綴指派 `X=1 cmd`、沒有陣列、`+=`）
     if w0 is not None and w0["pieces"][0][0] == "P" and FL_ASSIGN_RE.match(w0["pieces"][0][1]):
         if len(words) > 1 or redirs:
@@ -3388,6 +3449,7 @@ def _fl_command(words, redirs, ctx, pos=("NL", "NL")):
         if kind == "P":
             if not FL_NAME_RE.fullmatch(body) or body in FL_BUILTINS or body in FL_KEYWORDS:
                 raise FlatReject("trap 的動作 `%s` 不是外部命令名" % body)
+            rec["trap"] = [{"sep": "NL", "name": body, "args": [], "targets": []}]
             return
         if kind == "D":
             text = []
@@ -3405,7 +3467,8 @@ def _fl_command(words, redirs, ctx, pos=("NL", "NL")):
         # 動作是離開時才執行的程式碼：它裡面的指派（含 `NAME=$(mktemp …)`）不影響設 trap 之後這個 body 的登記——用自己的一份。
         # 原型與外層共用同一個集合，單引號動作裡的 `tmp=$(mktemp -d)` 因此讓下一個雙引號 trap 展開了 PR 文字
         # （`bypass-r42-trap-action-registers-mktemp`）。
-        _fl_body(body, dict(ctx, trap=True, mktemp=set(ctx["mktemp"])))
+        rec["trap"] = []
+        _fl_body(body, dict(ctx, trap=True, mktemp=set(ctx["mktemp"]), dump=rec["trap"]))
         return
     if p0 == "exit" and ctx.get("trap"):
         raise FlatReject("trap 動作裡的 `exit`——EXIT trap 裡的 `exit N` 會蓋掉整個 step 的退出碼")
@@ -3444,13 +3507,19 @@ def _fl_split_prefix(cmds):
     return k, pf
 
 
-def flat_filtered(text):
-    """靠管線過濾的 step：`set` 前綴* `{` BODY `}` (`2>&1 |` | `|&`) `python3 <路徑>/neutralise.py` [`;`]。回傳 pipefail 前綴有沒有開。"""
+def _fl_dump_prefix(cmds):
+    return [_fl_dump_command(sep, [t[1] for t in items], []) for sep, items in cmds]
+
+
+def flat_filtered(text, dump):
+    """靠管線過濾的 step：`set` 前綴* `{` BODY `}` (`2>&1 |` | `|&`) `python3 <路徑>/neutralise.py` [`;`]。回傳 pipefail 前綴有沒有開。
+    `dump`：斷詞器認定的命令依序加進這個 list（`--dump-names`）。"""
     toks = fl_tokens(text)
     cmds = _fl_lines(toks)
     k, pf = _fl_split_prefix(cmds)
     if k >= len(cmds):
         raise FlatReject("run 區塊只有 `set` 前綴，沒有群組")
+    dump += _fl_dump_prefix(cmds[:k])
     first = cmds[k][1][0]
     if not (first[0] == "W" and _fl_plain(first[1]) == "{"):
         raise FlatReject("`set` 前綴之後的第一個詞必須是群組的 `{`，實際是 `%s`" % (first[1]["raw"] if first[0] == "W" else first[1]))
@@ -3468,7 +3537,7 @@ def flat_filtered(text):
         j += 1
     if close is None:
         raise FlatReject("群組沒有收尾（`}` 要在 `;` 或換行之後）")
-    ctx = {"mktemp": set(), "filtered": True}
+    ctx = {"mktemp": set(), "filtered": True, "dump": dump}
     cmds = _fl_lines(body_toks)
     if not cmds:
         raise FlatReject("群組是空的（bash 對 `{ }` 報語法錯誤）")
@@ -3500,15 +3569,17 @@ def flat_filtered(text):
         ok = all(p == pipe_at + 1 + q for q, p in enumerate(nl_pos))
     if not ok:
         raise FlatReject("群組的 `}` 之後必須恰好是 `2>&1 | python3 <路徑>/neutralise.py`（或 `|& python3 …`），之後只准 `;`、註解、空行")
+    dump.append(dict(_fl_dump_command("|", [py[1], path[1]], []), tail=True))
     return pf
 
 
-def flat_declared(text):
-    """宣告了 `# LOG-FILTER:` 而觸發了的 step：`set` 前綴* BODY。回傳 (有管線, pipefail 前綴有沒有開)。"""
+def flat_declared(text, dump):
+    """宣告了 `# LOG-FILTER:` 而觸發了的 step：`set` 前綴* BODY。回傳 (有管線, pipefail 前綴有沒有開)。`dump` 同 `flat_filtered`。"""
     toks = fl_tokens(text)
     cmds = _fl_lines(toks)
     k, pf = _fl_split_prefix(cmds)
-    ctx = {"mktemp": set(), "filtered": False, "piped": [False]}
+    dump += _fl_dump_prefix(cmds[:k])
+    ctx = {"mktemp": set(), "filtered": False, "piped": [False], "dump": dump}
     piped = any(t == ("OP", "|") or t == ("OP", "|&") for t in toks)
     for n_ in range(k, len(cmds)):
         sep, items = cmds[n_]
@@ -3593,12 +3664,13 @@ def flat_step_rules(where, name, ok, declared, logical, env_names, text, tmpl):
               % (name, "、".join("`%s`" % k if k != "?" else "看不到鍵名的運算式" for k in denied), FL_ENV_DENY_WHY, FL_GRAMMAR_TAG),
               file=sys.stderr)
         return 1
+    dump = []
     try:
         sub = flat_substitute(text)
         if declared:
-            piped, pf = flat_declared(sub)
+            piped, pf = flat_declared(sub, dump)
         else:
-            piped, pf = True, flat_filtered(sub)
+            piped, pf = True, flat_filtered(sub, dump)
     except FlatReject as e:
         if not declared:
             print(where + "[--strict] step '%s' 靠管線過濾，而 run 區塊%s：%s——文法只收 `set` 前綴＋一個群組 "
@@ -3609,6 +3681,8 @@ def flat_step_rules(where, name, ok, declared, logical, env_names, text, tmpl):
                   "文法外的構造（控制流程、builtin、命令替換…）可能關掉 pipefail 或改寫 `$GITHUB_ENV`，本 lint 不模擬它們；"
                   "寫進腳本檔再呼叫，或拿掉管線" % (name, FL_GRAMMAR_TAG, e), file=sys.stderr)
         return 1
+    if DUMP_NAMES:                       # 文法收下就印，在 pipefail 那一條之前：那一條管的是退出碼，與斷詞無關
+        print(json.dumps({"at": where.rsplit(": RULE: ", 1)[0], "declared": bool(declared), "cmds": dump}, ensure_ascii=False))
     if piped and not (pf or (tmpl is not None and tmpl["pipefail"])):
         # 訊息保留 oracle.py 的 PIPEFAIL_RULE_MSG（「卻沒有跑在 pipefail 之下」）：神諭以它認出只因退出碼遮蔽而紅的列。
         print(where + "[--strict] step '%s' 有管線，卻沒有跑在 pipefail 之下（shell 不是關鍵字 `bash`、樣板也沒帶 `-o pipefail`，"
@@ -3618,6 +3692,7 @@ def flat_step_rules(where, name, ok, declared, logical, env_names, text, tmpl):
 
 
 REQUIRE_RUN_STEPS = "--require-run-steps" in sys.argv
+DUMP_NAMES = "--dump-names" in sys.argv
 # **`--strict`**（#33 verify R35；R37 按 R36 第 3、4、13 列改寫；R42 按 R41 改寫）：CI 與 run.sh 對**真的 workflow** 用這個模式。
 # 與預設模式的差別（封閉列舉，只有這三條——對應下面 `STRICT` 的四處用法）：
 #   (1) 每個 run step 的規則鏈換成 `flat_step_rules`：R1 → 非字面的 runner 運算式 → `env:` 的鍵（與寫進 `$GITHUB_ENV` 的鍵同一份
@@ -3632,7 +3707,10 @@ REQUIRE_RUN_STEPS = "--require-run-steps" in sys.argv
 # 預設模式不套用這三條：fixture 與產生語料量的是**詞法**，不是 CI 的寫法規範；改寫數百個 fixture 的管線只會讓
 # 每一個詞法形狀多一個與它無關的變數。
 STRICT = "--strict" in sys.argv
-FLAGS = ("--require-run-steps", "--strict")
+FLAGS = ("--require-run-steps", "--strict", "--dump-names")
+if DUMP_NAMES and not STRICT:
+    print("lint-ci-log-filter: `--dump-names` 只有 `--strict` 才有意義（預設模式沒有正面文法的斷詞器）", file=sys.stderr)
+    sys.exit(2)
 rc_all = 0
 for path in [a for a in sys.argv[1:] if a not in FLAGS]:
     text = open(path, encoding="utf-8").read()

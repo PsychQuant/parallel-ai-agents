@@ -14,6 +14,7 @@ jobs:
           mkdir -p src out/{bin,lib}
           touch src/{a,b}.c
           find . -name '*.c' -exec echo {} \;
+          "${CMD:-true}" -e{}
           echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
       - name: non-literal command name
         shell: bash
