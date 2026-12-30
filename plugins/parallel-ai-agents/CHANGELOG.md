@@ -1108,7 +1108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **長時間的突變測試不再撐大 macOS 的 `xcrun_db`，磁碟滿了造成的紅也不再記成殺掉**（#163）。
   - **`xcrun_db`**：macOS 的 `/usr/bin/python3` 是 xcode-select 的轉接程式，每次啟動查一份快取，鍵跟 `HOME` 的字串有關；`test/oracle.py` 每個 step 換一個 `HOME`，所以每次都多一筆、把整個檔重寫一次。
     現在在 macOS 上，run 文字與 `env:` 的值都沒有提到家目錄（`HOME`、`~`、後面沒有字面目錄的 `cd`、`git config --global` 的 `--global`）的 step 共用 `/var/empty`；提到的照舊用自己的暫存目錄，仍會各多一筆。別的平台不變。
-    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 130 項，七個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
+    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 130 項，七個突變靶），整套 fixture 與 selfcheck 強制走共用目錄比過一次，判定都相同（那一次在規則加上 `--global`、不算有字面目錄的 `cd` 之前）；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
   - **磁碟滿了**：`mutation_check.py` 的驗證指令紅的時候，輸出裡有「沒有空間」的錯誤（`Errno 28`、`ENOSPC`、超過配額），或跑完時可用空間低於 1 GiB（總共不到 20 GiB 的檔案系統是總容量的二十分之一），就報「靶壞」：rc=1、不寫進快取，快取裡同一個鍵的舊結果也刪掉。適用所有守備單位。
     `--jobs` 的 worker 沒有回報結果（當掉、被砍），或回報之後結束碼不是 0（還原檔案時失敗）時，它的副本下次用之前重新複製：先前留著一個突變過或截斷的檔，下一個拿到這份副本的靶會因為它而紅、記成殺掉。
   - **看不出來的**：中途滿過、跑完前又空出來，而錯誤訊息被測試吞掉。
@@ -1170,7 +1170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"${X:-"$(…)"}"` 的內層引號被當成外層字串的結尾，沒加引號的 `${X:-"it's $(…)"}` 裡的單引號被當成引號，後面的命令替換都沒有剖析。
   七個亂數種子、每個約 3,000 段不重複的輸入，PR 文字真的印到 stderr 而 lint 放行的都是 0 段（改之前的樹在前三個種子放行 241 段）；比對腳本沒有放進存放庫。
   審查又找到幾種引號，都擋下了：`"${V//'"'/}"`、`"${V#'`'}"` 裡被單引號包住的引號字元（樣式運算裡的單引號是真的引號，`:-` 裡的不是）、沒加引號的 `${X:-$'\''$(…)}` 與 `${X:-"${Y:-"}"}$(…)"}`、
-  `${X:-<(… >&2)}` 的 process substitution，以及巢狀的反引號（bash 先去掉 `` \` ``、`\$`、`\\` 的反斜線再剖析）。第一種也讓後面接 heredoc 或落單反引號的日常寫法被誤擋，一併修正。這幾種引號的隨機比對（10 個種子、每個 1,500 段）也是 0 段。
+  `${X:-<(… >&2)}` 的 process substitution，以及巢狀的反引號（bash 先去掉 `` \` ``、`\$`、`\\` 的反斜線再剖析）。第一種也讓後面接 heredoc 或落單反引號的日常寫法被誤擋，一併修正。這幾種引號的隨機比對（10 個種子、每個約 1,500 段）放行 1 段：反引號裡有沒收尾的單引號（`` `echo ' ` ``，bash 執行到那裡會報錯、後面照跑），掃描器把引號配到後面的行去。改之前就放行，這一批沒有改；反引號裡的註解帶撇號（`` `true # it's` ``）這類合法的寫法擋得下。
 - **`test/lint-ci-log-filter.sh` 預設模式：`opaque_cmd` 認得 `${X:-shopt} -so xtrace` 與 `${X:-set} -e${Y:-x}`**（#79）。命令名不是字面時，前一版只認 `set` 的單字母選項與 `-o NAME`；
   現在也認 `shopt` 的選項字母（`o p q s u`）、`o` 不在最後的 `-eox pipefail`，以字面 `-` 開頭、展開之前只有這些字母的選項詞，以及只有一部分來自展開、或由大括號展開產生的選項名（`-o x${Y:-trace}`、`-so {xtrace,pipefail}`）。代價：`"$GIT" -C"$DIR"`、`"$CC" -o"$OUT"` 這類黏著寫的參數會被擋（分開寫就放行），
   `-o` 正後方拼得成 `verbose`／`xtrace` 的檔名也會（`"$CC" -o "v$VERSION"`、`-o "${name}e"`；前面加上目錄就放行，`restrict-i79-opaque-partial-option-name-costs`；別的位置的 `"v$VERSION"` 不擋）；或整段包進 `{ …; } 2>&1 | python3 …neutralise.py`。**仍不擋**：決定開不開 trace 的那個詞整個來自展開（`${X:-set} ${Y:--x}`、`${X:-shopt} -so ${Y:-xtrace}`），或選項開頭的 `-` 來自展開（`${Y:--}x`）——它與 `"$CMD" "$ARG"`

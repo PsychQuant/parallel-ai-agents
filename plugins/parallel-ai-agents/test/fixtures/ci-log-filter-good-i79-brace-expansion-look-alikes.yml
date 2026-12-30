@@ -15,6 +15,8 @@ jobs:
           touch src/{a,b}.c
           find . -name '*.c' -exec echo {} \;
           "${CMD:-true}" -e{}
+          export MATRIX={}
+          find . -name '*.generated.sh' -exec bash {} \;
           echo "$PR_TITLE" 2>&1 | python3 scripts/neutralise.py
       - name: non-literal command name
         shell: bash
