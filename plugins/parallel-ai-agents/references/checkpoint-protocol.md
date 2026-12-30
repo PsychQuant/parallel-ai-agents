@@ -34,7 +34,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 | `header` | 讀檔器，檔案第一行 | `v`（2）、`seatDigest`、`artifactSha`、`label` |
 | `finding` | reviewer／DA | schema 的 finding 欄位；`title` 與 `body` 必須是非空字串 |
 | `checked` | reviewer／DA | `item`：查過、沒有問題的項目，必須是非空字串 |
-| `codex-run` | codex 席次 | `id`：`codex-call --detach` 印出的 32 碼 run id |
+| `codex-run` | codex 席次 | `id`：`codex-call --detach`（`codexMode: "repo"` 時是 `pai-codex-repo --detach`）印出的 32 碼 run id |
 | `done` | 每個席次，回傳前 | 無 |
 
 `seatDigest` 是這個席次自己的輸入：它在 checkpoint 關閉時會收到的 prompt，加上 dispatch model，算出的雜湊。lens 與 devil's-advocate 在給了 `agentEffort` 時再加上 effort（#115），改 effort 和改 model 一樣讓它們換 key；沒給時與 #115 之前相同。codex 席次不加 effort。所以：
@@ -43,7 +43,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 - devil's-advocate 的 prompt 含各 reviewer 的結果摘要，所以 reviewer 結論不同的新一輪，不會沿用上一輪 DA 針對舊結論做的反駁。
 - engine 升級改了內建 lens 或 DA 的指示文字，key 也跟著變。
 
-`artifactSha` 涵蓋席次讀的檔：`diffFile`、`file`（lens 與 DA 兩個都給時兩個都算；codex 席次只算它交給 codex-call 的那一個，有 `diffFile` 就是 `diffFile`），需要逐字稿的 lens 再加 `srtFile`。給了 `contextFile`（#117）時，lens 與 DA 都把它算進去（DA 不讀它，但 context 變了 DA 也該重做，與 `contextBlock` 進 DA 的鍵同理）；codex 席次也算，它是交給 codex-call 的內容的一部分。路徑先解析成實際的絕對路徑，連同內容一起雜湊：席次的工作目錄不算（先 `cd` 再跑讀檔器也接得回），相對路徑在另一個目錄解析成別的檔就不接回，symlink 改指也不接回。沒有 artifact 檔、只給 `contextBlock` 時，鍵只有 prompt（見已知限制）。artifact 是目錄時，雜湊每個項目的相對路徑與型態權限；檔案與 symlink 另加大小、修改時間與 symlink 目標。一般目錄（含根目錄）只算路徑與權限，不算修改時間：略過的目錄裡有變動時，上層目錄的修改時間會跟著變，算進去就讓略過失效。這是 metadata，不是內容：大小、修改時間或權限沒變的內容改動偵測不到。不算進去的有：checkpoint 目錄本身（放在被審目錄裡也不會讓自己的紀錄失效），以及固定一組依賴與快取目錄（`.git`、`node_modules`、`.build`、`.venv`、`venv`、`__pycache__`、`.tox`、`.mypy_cache`、`.pytest_cache`、`.gradle`、`DerivedData`）。略過是依目錄名稱，任何深度都算，同名的 symlink 也略過；呼叫端沒有辦法關掉或縮小這份清單。其餘項目（目錄、檔案、symlink）超過 20,000 個或讀不了時，讀檔器回 `DISABLED`：這個席次這一輪不存檔，先前的檔不動，席次自報的 `DISABLED` 讓它列在 `stats.checkpoint.disabledSeats`。
+`artifactSha` 涵蓋席次讀的檔：`diffFile`、`file`（lens 與 DA 兩個都給時兩個都算；codex 席次只算它交給 codex-call 的那一個，有 `diffFile` 就是 `diffFile`），需要逐字稿的 lens 再加 `srtFile`。給了 `contextFile`（#117）時，lens 與 DA 都把它算進去（DA 不讀它，但 context 變了 DA 也該重做，與 `contextBlock` 進 DA 的鍵同理）；codex 席次也算，它是交給 codex-call 的內容的一部分。`codexMode: "repo"` 時（#125）codex 席次算的是同樣這幾個檔，它自己去讀的那棵樹不算（見已知限制）。路徑先解析成實際的絕對路徑，連同內容一起雜湊：席次的工作目錄不算（先 `cd` 再跑讀檔器也接得回），相對路徑在另一個目錄解析成別的檔就不接回，symlink 改指也不接回。沒有 artifact 檔、只給 `contextBlock` 時，鍵只有 prompt（見已知限制）。artifact 是目錄時，雜湊每個項目的相對路徑與型態權限；檔案與 symlink 另加大小、修改時間與 symlink 目標。一般目錄（含根目錄）只算路徑與權限，不算修改時間：略過的目錄裡有變動時，上層目錄的修改時間會跟著變，算進去就讓略過失效。這是 metadata，不是內容：大小、修改時間或權限沒變的內容改動偵測不到。不算進去的有：checkpoint 目錄本身（放在被審目錄裡也不會讓自己的紀錄失效），以及固定一組依賴與快取目錄（`.git`、`node_modules`、`.build`、`.venv`、`venv`、`__pycache__`、`.tox`、`.mypy_cache`、`.pytest_cache`、`.gradle`、`DerivedData`）。略過是依目錄名稱，任何深度都算，同名的 symlink 也略過；呼叫端沒有辦法關掉或縮小這份清單。其餘項目（目錄、檔案、symlink）超過 20,000 個或讀不了時，讀檔器回 `DISABLED`：這個席次這一輪不存檔，先前的檔不動，席次自報的 `DISABLED` 讓它列在 `stats.checkpoint.disabledSeats`。
 
 這個雜湊只有跑讀檔器的席次用得到。由 journal 回答的席次不跑讀檔器，它們靠的是呼叫端寫在 `contextBlock` 第一行的 artifact 指紋（見「artifact 指紋」）。
 
@@ -97,7 +97,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 **由 journal 回答的席次不會重新檢查 artifact**：有快取的呼叫不跑讀檔器。中斷之後改了 artifact、再以存下的 args 接回時，這些席次保留舊版本的結論，再跑的席次看到 `artifact-changed` 改審新版本，合併的報告混了兩個版本，沒有任何訊號。engine 讀不到檔案，自己發現不了，所以由呼叫端處理：接回之前從目前的 artifact 重算指紋，和存下的 args 比對，不同就不接回（見呼叫端契約與「artifact 指紋」）。
 
-**codex 席次**：讀檔器只印最新的一筆合法 `codex-run`。codex 席次沒做完（檔案裡沒有 `done`）時，接回先 `--poll` 那個 run id（用第 2 步的輪詢命令，算第 1 次），worker 還在跑或已經完成就不再開一個新的；`FAILED`／`TIMEOUT`／`PAI_CODEX_NO_ANSWER`（`--poll` 沒有印任何一行，例如 `unknown run id`）才重新 `--detach`；`PAI_CODEX_NO_ANSWER` 時先核對填進去的 run id，抄錯就換成正確的再問一次；沒抄錯時舊的 worker 可能還在跑，先對那個 run id 跑一次 `--abort`。`PAI_CODEX_OUTPUT_MISMATCH`（答案不是 `RUNNING`、`TIMEOUT`、`FAILED`，也不是指向那個 run 自己輸出的 `DONE`，#76）不重新 detach，這一輪回報成未完成。終態已經回報過的 run，poll 不會再報一次，這時會重新 detach（多花一次額度，結果仍然正確）。已經做完的 codex 席次若再跑（改過 args，而第一個改變的呼叫是它或排在它之前的 lens），就從頭做：開一個新的 codex-call，額度再付一次，結果也可能不同（見已知限制）。
+**codex 席次**：讀檔器只印最新的一筆合法 `codex-run`。codex 席次沒做完（檔案裡沒有 `done`）時，接回先 `--poll` 那個 run id（用第 2 步的輪詢命令，算第 1 次），worker 還在跑或已經完成就不再開一個新的；`FAILED`／`TIMEOUT`／`PAI_CODEX_NO_ANSWER`（`--poll` 沒有印任何一行，例如 `unknown run id`）才重新 `--detach`；`PAI_CODEX_NO_ANSWER` 時先核對填進去的 run id，抄錯就換成正確的再問一次；沒抄錯時舊的 worker 可能還在跑，先對那個 run id 跑一次 `--abort`。`PAI_CODEX_OUTPUT_MISMATCH`（答案不是 `RUNNING`、`TIMEOUT`、`FAILED`，也不是指向那個 run 自己輸出的 `DONE`，#76）不重新 detach，這一輪回報成未完成。終態已經回報過的 run，poll 不會再報一次，這時會重新 detach（多花一次額度，結果仍然正確）；`pai-codex-repo` 不同，輸出檔還在就再報一次同樣的答案。已經做完的 codex 席次若再跑（改過 args，而第一個改變的呼叫是它或排在它之前的 lens），就從頭做：開一個新的 codex-call，額度再付一次，結果也可能不同（見已知限制）。
 
 ## 呼叫端契約
 
@@ -158,7 +158,7 @@ engine 核對不到呼叫端有沒有寫這一行、有沒有重算；直接拿�
 
 ## 已知限制
 
-- **接回只看席次的 prompt 與 artifact 的內容（使用者 2026-11-02 接受）**。席次另外讀的東西不在雜湊裡：diff 模式下自己去讀的周邊程式碼、`contextBlock` 點名而沒有給指紋工具的參考檔（ensemble-eval 的 results.csv）。這些東西在 prompt 與 artifact 都不變時改了，接回的席次會沿用舊的紀錄。被審內容可能這樣變的呼叫端，要把參考檔也給指紋工具，或把 commit id、tree id 寫進 `contextBlock`，這樣它一變，所有席次的 key 就跟著變。
+- **接回只看席次的 prompt 與 artifact 的內容（使用者 2026-11-02 接受）**。席次另外讀的東西不在雜湊裡：diff 模式下自己去讀的周邊程式碼、`contextBlock` 點名而沒有給指紋工具的參考檔（ensemble-eval 的 results.csv）、`codexMode: "repo"` 時 Codex 讀的整棵樹（#125，見 `codex-repo-mode.md`）。這些東西在 prompt 與 artifact 都不變時改了，接回的席次會沿用舊的紀錄。被審內容可能這樣變的呼叫端，要把參考檔也給指紋工具，或把 commit id、tree id 寫進 `contextBlock`，這樣它一變，所有席次的 key 就跟著變。
 - **`contextFile` 只有路徑進 args（#117）**：`args.json` 存的是路徑，不是內容。跑讀檔器的席次會發現 context 檔改過（它在 `artifactSha` 裡），由 journal 回答的席次不會。用 `contextFile` 的呼叫端照樣把 artifact 指紋寫在 `contextBlock` 第一行（兩者可以同時給），並把 context 檔列進指紋工具的輸入；接回時 context 檔要還在原處。
 - **args 很大時 init 的成本也大（使用者 2026-11-02 接受）**：init 席次要逐字抄出 base64 的 args，它的 prompt 約是 args 位元組數的 1.35 倍再加 4.1 KB。contextBlock 為 4 KB 時約 9.7 千字元，30 KB 約 4.5 萬，100 KB 約 13.9 萬（2026-10-20 實測）。
 - **每個席次的 prompt 變長**，大多是內嵌的讀檔器與紀錄命令（2026-11-02 實測，沒有 contextBlock：reviewer 879 → 13,621 字元，devil's-advocate 943 → 13,669，codex 3,643 → 13,988）。席次每記一筆就要輸出一次紀錄命令（1,680 字元，另加紀錄本身）。init 抄錯只會出 INFO，但輸出 token 已經付了。

@@ -210,12 +210,17 @@ test('args 是壞掉的 JSON 字串，或解出來不是物件：HIGH harness fi
   assert.equal((await runEnsemble(JSON.stringify({ profile: 'code', file: '/x', codexEnabled: false }), allPass)).verdict, 'PASS')
 })
 
-test('early-return 的 stats 也帶 retriedSeats（空陣列）與 codexServiceTier（null）：照檔頭讀 stats 的呼叫端不會先撞到 undefined（#122、#124）', async () => {
+test('early-return 的 stats 也帶 retriedSeats（空陣列）與 codex 的每一欄（null）：照檔頭讀 stats 的呼叫端不會先撞到 undefined（#122、#124、#125）', async () => {
   for (const args of [{ profile: 'nope', file: '/x' }, { profile: 'custom', file: '/x' }]) {
     const { stats } = await runEnsemble({ ...args, codexEnabled: true, ...CODEX_ARGS, codexServiceTier: 'flex' }, allPass)
     assert.equal(stats.agents, 0)
     assert.deepEqual(stats.retriedSeats, [], args.profile)
     assert.equal(stats.codexServiceTier, null, `${args.profile}：沒有派出 codex 席次，不該回報交出的 tier`)
+    // 正常結束的 stats 有的 codex 欄位，這裡一欄都不少
+    const full = (await runEnsemble({ profile: 'code', file: '/x', codexEnabled: false }, allPass)).stats
+    const fields = Object.keys(full).filter((k) => k.startsWith('codex'))
+    assert.ok(fields.includes('codexMode') && fields.includes('codexRepo'), JSON.stringify(fields))
+    for (const k of fields) assert.equal(stats[k], null, `${args.profile}：stats.${k} 是 ${stats[k]}`)
   }
 })
 
@@ -3903,7 +3908,15 @@ test('#73 T8e step 3、4 規定的每一種結果行、codex-call 與 pai-codex-
   }
   const call = read('codex-call')
   const callReasons = [...call.matchAll(/(?:line: |print\((?:haveOutput \? )?)"(FAILED [a-z][^"\\]*)/g)].map((m) => m[1])
-  const repoReasons = [...read('pai-codex-repo').matchAll(/finish\(run, 'failed', '([^'%]+)/g)].map((m) => `FAILED ${m[1]}`)
+  const repo = read('pai-codex-repo')
+  const repoReasons = [...repo.matchAll(/finish\(run, '(?:failed|aborted)', '([^'%]+)/g)].map((m) => `FAILED ${m[1]}`)
+  // 監督程序自己丟出來的兩種（以 Stop 的文字當原因），與每一次 FAILED 都附的 log 尾段的前綴
+  for (const text of ['could not start codex: ', 'stopped by signal ']) {
+    assert.ok(repo.includes(`raise Stop('${text}%`), `pai-codex-repo 沒有「${text}」這個原因了`)
+    repoReasons.push(`FAILED ${text}15`)
+  }
+  assert.ok(repo.includes("'codex| ' + "), 'pai-codex-repo 的 log 尾段換了前綴')
+  repoReasons.push('FAILED KeyError: x\ncodex| error: unexpected status')
   assert.ok(new Set(callReasons).size >= 3 && new Set(repoReasons).size >= 3, JSON.stringify({ callReasons, repoReasons }))
   for (const { args, lines } of [
     await own({ profile: 'code', file: '/x' }, 10, [...callReasons, 'FAILED status missing', 'PAI-BUNDLE-TRUNCATED: gaps: x=1', 'PAI-BUNDLE-IGNORED-ROOT: x']),
@@ -3930,6 +3943,9 @@ test('#73 T8c 真正的審閱 finding 只是在標題引用那幾個片語、或
     // 帶 file、或嚴重度不是 INFO：本文就算有 codex-call 自己的結果行也是審閱 finding
     { severity: 'INFO', title: 'Failure text is documented twice', file: 'docs/x.md', body: `FAILED 429 x (exit code 2)\n${body}` },
     { severity: 'HIGH', title: 'Quota errors are retried for ever', file: null, body: `FAILED 429 x (exit code 2)\n${body}` },
+    // 條列裡以程式名開頭的一項是一般的敘述（#125）
+    { severity: 'INFO', title: 'Error messages differ between the two programs', file: null, body: `- codex-call: prints run not found\n- pai-codex-repo: prints unknown run id\n${body}` },
+    { severity: 'HIGH', title: "Repo mode: 'cross-model pass incomplete' hides the reason", file: 'workflows/ensemble-workflow.js', body: `* pai-codex-repo: prints FAILED\n${body}` },
   ]) {
     const { out, f } = await codexFindingTitled(real, (x) => x.title === real.title)
     assert.equal(f.body, real.body, `「${real.title}」是審閱 finding，body 卻被改了`)
@@ -4442,9 +4458,10 @@ test('#125 repo 模式的啟動命令：pai-codex-repo 是 codexCallPath 的鄰�
     `'--model=test-model' '--effort=high' '--service-tier=flex' '--max-time=45' '--instructions=-- 看 $(id) \`x\`'`,
   ].join(' '))
   assert.ok(!firstBash(await codexPromptFor({ ...args, codexRepoPath: null })).includes('--root'))
-  // contextBlock 與送給 codex-call 的是同一份文字（#108、#117）：拿掉只有本機用得到的指紋行與帳號名，其餘寫成 printf 的 octal
+  // contextBlock 去掉只有本機用得到的指紋行（#108、#117），寫成 printf 的 octal。帳號名不換：Codex 要照這些路徑開檔，
+  // 而且 pai-codex-repo 給它的 prompt 本來就寫著完整的本機路徑，換了只會讓路徑打不開
   const f = firstBash(await codexPromptFor({ profile: 'code', file: '/home/ann/repo/src', codexMode: 'repo', contextBlock: "artifact sha256: ab12 inputs: /home/ann/repo/src\nit's `/home/ann/x`", checkpoint: false }))
-  assert.ok(f.startsWith("printf '%b' 'it\\0047s \\0140/home/[REDACTED-USER]/x\\0140' | '/bin/pai-codex-repo' --detach --context-stdin '--path=/home/ann/repo/src' "), f)
+  assert.ok(f.startsWith("printf '%b' 'it\\0047s \\0140/home/ann/x\\0140' | '/bin/pai-codex-repo' --detach --context-stdin '--path=/home/ann/repo/src' "), f)
   // context 超過上限：命令不帶它，與預設模式同一條規則、同一則說明
   const long = { ...REPO_ARGS, contextBlock: 'z'.repeat(8001) }
   assert.ok(!firstBash(await codexPromptFor({ ...long, checkpoint: false })).includes('context-stdin'))
@@ -4467,6 +4484,26 @@ test('#125 repo 模式的 prompt：只跑 engine 組好的命令、失敗不改�
   assert.match(firstBash(ck), /c-125\.txt/)
 })
 
+test('#125 repo 模式的步驟只寫 pai-codex-repo 真的會有的結果：啟動要等、沒啟動就沒有花費、--abort 沒有輸出時答案還在', async () => {
+  for (const extra of [{ checkpoint: false }, {}]) {
+    const p = await codexPromptFor({ ...REPO_ARGS, ...extra })
+    const step = (n) => p.slice(p.indexOf(`\n\n${n}. `), n === 4 ? undefined : p.indexOf(`\n\n${n + 1}. `))
+    // 第 1 步：兩次實測要時間（最壞約五分鐘），席次要給這次呼叫夠長的時限
+    assert.ok(!/returns immediately/.test(step(1)))
+    assert.match(step(1), /tests the sandbox first.*five minutes.*longest timeout/)
+    // 第 3 步：沒有「組不起來」這種結果；--detach 失敗時 Codex 還沒啟動，不寫花費
+    assert.ok(!p.includes('could not be assembled'))
+    assert.match(step(3), /After `--detach failed` leave this line out: Codex was not started/)
+    assert.ok(!/concurrent poll|cannot claim|lock file/.test(p), 'repo 模式的 prompt 仍寫著 codex-call 才有的情形')
+    assert.match(step(2), /run the --abort command of step 4 once \(when it prints nothing and exits 0, poll once more, as step 4 says\), then go to step 3/)
+    // 第 4 步：--abort 沒有輸出、exit 0 是「已經結束」，結果還在，再問一次就拿得到
+    assert.match(step(4), /an empty stdout with exit 0 means the run had already ended.*poll command of step 2 once more with the `<n>` of your last poll/)
+  }
+  // 預設模式的這幾句不變
+  const d = await codexPromptFor({ ...REPO_ARGS, codexMode: undefined })
+  assert.ok(d.includes('1. Start the run. This returns immediately and prints ONE line: a 32-character run id.') && d.includes('After the "could not be assembled" result leave this line out') && d.includes('already finalized by a concurrent poll'))
+})
+
 test('#125 repo 模式的報告：一則 INFO 寫明模式與讀到的 commit；本機停在別的版本、讀到一半變動、沒有回報都照實說', async () => {
   const noteOf = async (codexResult, args = {}) => {
     const out = await runEnsemble({ ...REPO_ARGS, ...args }, repoSeat(codexResult))
@@ -4481,8 +4518,12 @@ test('#125 repo 模式的報告：一則 INFO 寫明模式與讀到的 commit；
   assert.deepEqual(ok.out.stats.codexRepo, { path: null, tree: { codex: '0.180.0', commit: 'a'.repeat(40), branch: 'topic/x', changed: '2', diff: 'applied', moved: 'no', tier: 'requested' } })
   assert.equal(ok.out.stats.codexMode, 'repo')
   const other = await noteOf({ findings: [], repoTree: REPO_LINE.replace('diff=applied moved=no', 'diff=not-applied moved=yes') }, { codexRepoPath: '/wt/pr' })
-  assert.match(other.body, /codexRepoPath \(\/wt\/pr\).*does NOT hold the changed version.*another branch.*The checkout changed while Codex was reading/)
+  assert.match(other.body, /codexRepoPath \(` \/wt\/pr `\).*does NOT hold the changed version.*another branch.*The checkout changed while Codex was reading/)
   assert.equal(other.out.stats.codexRepo.path, '/wt/pr')
+  // 路徑和其他附註的外部文字同一種處理：帳號名遮掉，| 不會切開報告的表格列
+  const named = await noteOf({ findings: [], repoTree: REPO_LINE }, { codexRepoPath: '/home/localuser01/a|b' })
+  assert.ok(!named.body.includes('localuser01') && !/(?<!\\)\|/.test(named.body), named.body)
+  assert.equal(named.out.stats.codexRepo.path, '/home/localuser01/a|b')
   assert.match((await noteOf({ findings: [], repoTree: `PAI-CODEX-REPO: codex=0.180.0 commit=none branch=none changed=unknown diff=none moved=unknown tier=requested` })).body, /not a git commit/)
   // CLI 沒有送出要求的 service tier 時，執行行上的那個值不是實際送出的
   assert.ok(!ok.body.includes('service tier'))
@@ -4506,6 +4547,19 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   assert.match(own[0].body, /not on PATH/)
   assert.ok(!own[0].body.includes('codex-call'))
   assert.deepEqual(fail.stats.codexRepo, { path: null, tree: null })
+  // 標題換了寫法的失敗回報也是失敗：不說 Codex 讀過 repo
+  const readNote = (out) => out.findings.some((f) => f.title === 'codex: read the repository itself')
+  for (const [title, body] of [
+    ['Cross-model pass incomplete: HTTP 429', 'x'], ['cross-model pass failed', 'x'], ['cross-model pass incomplete - TIMEOUT', 'TIMEOUT (exit code 3)'],
+    ['Codex leg failed', '--detach failed (exit code 1)\npai-codex-repo: the Codex CLI (codex) is not on PATH'],
+  ]) {
+    const out = await runEnsemble(REPO_ARGS, repoSeat({ findings: [{ severity: 'INFO', title, file: null, body }], repoTree: REPO_LINE }))
+    assert.ok(!readNote(out), `「${title}」是失敗回報，報告卻說 Codex 讀過 repo`)
+  }
+  // 反過來，正常結束的審閱裡有一則談這個標題的發現時，附註還在
+  for (const real of [{ severity: 'HIGH', title: 'cross-model pass incomplete', file: 'a.js', body: 'b' }, { severity: 'HIGH', title: 'Quota errors are retried', file: null, body: 'FAILED 429 x (exit code 2)' }]) {
+    assert.ok(readNote(await runEnsemble(REPO_ARGS, repoSeat({ findings: [real], repoTree: REPO_LINE }))), real.title)
+  }
   const gone = await runEnsemble(REPO_ARGS, skip('codex'))
   const g = gone.findings.filter((f) => f.lens === 'codex')
   assert.equal(g.length, 1)
@@ -4522,6 +4576,17 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   for (const contextBlock of [undefined, `artifact sha256: ${'0'.repeat(64)} inputs: --diff\n\n`]) {
     const nothing = await runEnsemble({ ...REPO_ARGS, diffFile: undefined, contextBlock }, repoSeat({ findings: [] }))
     assert.ok(!nothing.findings.some((f) => f.lens === 'codex'))
+  }
+})
+
+test('#125 log 尾段每行有「codex| 」前綴：憑證的 key 與值分在兩行時照樣遮罩', async () => {
+  const secret = 'sekrit' + '125'
+  for (const lines of [['mail_password:', `  "${secret}"`], ['"api_key"', `: "${secret}"`], [`db_password=${secret}`]]) {
+    const body = `FAILED codex exec ended with status 1 (exit code 2)\nspent unknown: x\n${lines.map((l) => `codex| ${l}`).join('\n')}\ncodex| after`
+    const out = await runEnsemble(REPO_ARGS, repoSeat({ findings: [{ severity: 'INFO', title: 'cross-model pass incomplete', file: null, body }] }))
+    const [f] = out.findings.filter((x) => x.lens === 'codex')
+    assert.ok(!f.body.includes(secret), f.body)
+    assert.ok(f.body.includes('codex| after'), f.body)
   }
 })
 

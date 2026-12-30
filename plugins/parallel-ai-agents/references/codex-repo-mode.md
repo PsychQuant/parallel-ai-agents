@@ -32,7 +32,7 @@
 | **不能做** | 寫檔、連網（指令在 sandbox 裡沒有網路；Codex 本身仍要連 OpenAI） |
 | **仍會送給 Codex 的指令** | 使用者自己的 `~/.codex/AGENTS.md`。repo 裡的 `AGENTS.md` 與 skill 不當成指令載入，但 Codex 可以把它們當一般檔案讀；`.codex/` 整個讀不到，要審的是它就不要用這個模式 |
 | **Codex CLI 自己會送的** | origin 的 URL（帳密已去掉）與 HEAD 的 hash |
-| **本機路徑** | 工作目錄與本次輸入的完整路徑，含你的帳號名；`contextFile` 照原樣交出去，不像 `"prompt"` 模式會把帳號名換成 `[REDACTED-USER]` |
+| **本機路徑** | 工作目錄與本次輸入的完整路徑，含你的帳號名。`contextFile` 照原樣交出去，`contextBlock` 只拿掉 artifact 指紋那一行；兩者裡的帳號名都不像 `"prompt"` 模式那樣換成 `[REDACTED-USER]`，因為 Codex 要照這些路徑開檔 |
 
 樹裡有不能送出去的內容時，不要開這個模式，或用 `codexRepoPath` 指到一份乾淨的 checkout。
 
@@ -63,7 +63,7 @@ pai-codex-repo --poll ID [--wait 1-120]
 pai-codex-repo --abort ID
 ```
 
-- `--detach`：stdout 一行 32 碼的 run id。`--poll`：`RUNNING`、`DONE <path>`、`FAILED <reason>`、`TIMEOUT`。`--abort`：`ABORTED`，已經結束時沒有輸出。
+- `--detach`：stdout 一行 32 碼的 run id。`--poll`：`RUNNING`、`DONE <path>`、`FAILED <reason>`、`TIMEOUT`。`--abort`：`ABORTED`，已經結束時沒有輸出（結果還在，再 `--poll` 一次就拿得到）。
 - `FAILED` 時 stderr 另附 codex 的 stderr 尾段，每行開頭是 `codex| `、沒有控制字元。它可能含 Codex 讀過的檔案內容；`TIMEOUT` 不附。
 - exit：`0`（id、`RUNNING`、`DONE`、`ABORTED`）、`2`（`FAILED`）、`3`（`TIMEOUT`）、`1`（這次呼叫沒有答案：stdout 空，stderr 一行原因）。
 - stderr 一行 `PAI-CODEX-REPO: codex=<版本> commit=<sha|none> branch=<名稱> changed=<n|unknown> diff=<none|applied|not-applied|unknown> moved=<no|yes|unknown> tier=<requested|omitted>`，啟動時與終態各一次；`omitted` 是 CLI 自己說它沒送出那個 service tier。engine 只認這個格式。
@@ -88,6 +88,8 @@ pai-codex-repo --abort ID
 - **沒試過**：真的登入與真的模型；macOS（用的是另一套 sandbox；啟動前的實測在那裡照樣會跑，擋不住就不啟動）；公司管理的設定（`requirements.toml`）；兩者之間的其他版本。
 - sub-agent：CLI 認得 `--no-subagents`（0.180.0 有）時用它關掉；舊版沒有這個旗標，只在 prompt 裡寫了不要用。
 - 已知限制：
+  - 中斷後接回時，codex 席次沿用的是先前啟動的那次 run，它讀的是當時的樹：席次的雜湊只涵蓋 `diffFile`、`file` 與 `contextFile`，不涵蓋整棵樹。
+    先中斷、換了 checkout 再接回時，報告的那則 INFO 寫的仍是舊的 commit。換過 checkout 就給新的 `checkpointRun`。
   - 啟動前的實測不是逐檔檢查；名單不是祕密偵測。
   - `/etc/codex/config.toml` 是系統層的設定，不受 `--ignore-user-config` 影響：裡面設的 MCP server 仍會啟動，而且不在 sandbox 裡。
   - prompt（含 `codexInstructions`，不含 diff 與 context）在命令列上，同一台機器的其他使用者用 `ps` 看得到。
