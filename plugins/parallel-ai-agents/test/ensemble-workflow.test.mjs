@@ -3213,9 +3213,9 @@ test('#41 collector 的撞名提示與 harness 實際的疊加結果一致', asy
   }
 })
 
-// collector 只看得到 profile。下面三種情形照印它的提示會說錯，由各 skill 的報表段處理；
+// collector 只看得到 profile。下面幾種情形照印它的提示會說錯或漏說，由各 skill 的報表段處理；
 // 每一種先用 harness 證明例外真的存在，再看 SKILL.md 有沒有寫。
-test('#41 報表段的三個例外：--include 佔掉 key、disableLenses、minutes 的「built-in 被取代」警告', async () => {
+test('#41 報表段的例外：compose 的 --include 與 --lens-file、disableLenses、minutes 的「built-in 被取代」警告', async () => {
   const run = async (args) => {
     const { seen, impl } = captureLenses()
     const out = await runEnsemble({ file: '/x', codexEnabled: false, ...args }, impl)
@@ -3229,7 +3229,17 @@ test('#41 報表段的三個例外：--include 佔掉 key、disableLenses、minu
   const include = { profile: 'code', includeLenses: ['academic.methodology'] }
   assert.equal((await run({ ...include, customLenses: [pack, { ...pack, override: true }] })).focus('methodology'), 'PACK')
   assert.notEqual((await run({ ...include, customLenses: [pack] })).focus('methodology'), 'PACK')
-  assert.match(skill('ensemble-compose'), /與某個 `--include` 的 lens 同名時，不印那條提示/)
+  // compose：提示說「docs 照跑」，但 --lens-file 標了 override 的 docs 取代了它，刪掉個人那條就沒有人跑這份內容；沒標的不影響
+  const twin = [{ key: 'docs', focus: 'PACK-DOCS' }, { key: 'my-docs', focus: 'PACK-DOCS' }]
+  const lensFile = { key: 'docs', focus: 'LENSFILE' }
+  assert.equal((await run({ profile: 'code', customLenses: [...twin, { ...lensFile, override: true }] })).focus('docs'), 'LENSFILE')
+  assert.equal((await run({ profile: 'code', customLenses: [...twin, lensFile] })).focus('docs'), 'PACK-DOCS')
+  assert.match(skill('ensemble-compose'), /與某個 `--include` 的 lens、或 `--lens-file` 裡標了 `override` 的列同名時，不印那條提示/)
+  // compose：include 佔著 key，個人那條沒跑而 collector 沒有提示可印 → 只有 lensProvenance 看得到
+  const blocked = await run({ ...include, customLenses: [{ key: 'methodology', focus: 'MINE' }] })
+  assert.notEqual(blocked.focus('methodology'), 'MINE')
+  assert.deepEqual(blocked.provenance, [{ key: 'methodology', origin: 'custom', action: 'ignored' }])
+  assert.match(skill('ensemble-compose'), /`origin: "custom"`、`action: "ignored"` 的條目[^。]*逐條印/)
 
   // academic：停用的 key 標了 override 也不跑、不留 provenance，所以「要取代請標 override」沒有用
   const off = await run({ profile: 'academic', disableLenses: ['number-verifier'], customLenses: [{ key: 'number-verifier', focus: 'MINE', override: true }] })

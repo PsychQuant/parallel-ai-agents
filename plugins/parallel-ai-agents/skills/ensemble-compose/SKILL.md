@@ -165,7 +165,9 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 **先印 provenance 行**（#29）：lens 來源一行 + `warnings` 逐條（含個人 lens 撞名的「提示：」，#41），格式與資料來源見 [`references/lens-layers.md`](../../references/lens-layers.md) §4/§5。
 
-**用了 `--include` 時先核對「提示：」**（#41）：collector 不知道 `--include`，而 include 的 lens 排在層 ②③ 之前、會佔掉同名的 key。提示提到的 key（個人那條，或「名字不同的 lens」點名的那條）與某個 `--include` 的 lens 同名時，不印那條提示，改印 `個人 lens「<key>」和 --include 的 lens 同名，這一輪沒有比對`。照原本的提示刪掉它，跑的 lens 可能會變。
+**用了 `--include` 或 `--lens-file` 時先核對「提示：」**（#41）：collector 不知道這兩個旗標。include 的 lens 排在層 ②③ 之前、會佔掉同名的 key；`--lens-file` 標了 `override` 的列排在之後、會取代同名的 lens。提示提到的 key（個人那條，或「名字不同的 lens」點名的那條）與某個 `--include` 的 lens、或 `--lens-file` 裡標了 `override` 的列同名時，不印那條提示，改印 `個人 lens「<key>」這一輪沒有比對：提示提到的「<同名的 key>」和 <--include 的 lens｜--lens-file 標了 override 的列> 同名`。照原本的提示刪掉它，跑的 lens 可能會變。
+
+**再列出沒生效的 lens**（#41）：`stats.lensProvenance` 裡 `origin: "custom"`、`action: "ignored"` 的條目一個 agent 都沒派（例如個人 lens 和 `--include` 的同名，collector 對它沒有提示），逐條印 `<pack｜user｜--lens｜--lens-file> lens「<key>」沒生效：排在前面的 lens 已經用了這個名字`；來源依 lens-layers.md §4 的順序配對。上面印出來的「提示：」已經點名的個人 lens 不重複列。
 
 接著依 `lens` 分組 render（同其他 ensemble skill 的比較表：# / 嚴重性 / title—body / lens·file:line）。**不要**再 dedup。附 `stats`（實際 agent 數、被砍掉的 lens 若有）。
 

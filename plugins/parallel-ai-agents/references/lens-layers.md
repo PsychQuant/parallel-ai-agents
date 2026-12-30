@@ -185,7 +185,9 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
   同一個個人檔裡這個 key 不只一條時，提示寫出是第幾條（不算標題列與缺 `key`／`focus` 的列），只指那一條。
 - **沒有比的**：collector 只知道 profile，不知道這一輪的其他參數，所以下面兩種情形上一條不保證成立，由 skill 的報表段處理：
   - `ensemble-compose` 的 `--include`、`--lens`、`--lens-file`。include 的 lens 排在層 ②③ 之前，會佔掉同名的 key；
-    提示提到的 key 與它同名時不印那條提示。
+    `--lens-file` 標了 `override` 的列排在之後，會取代同名的 lens。提示提到的 key 與它們同名時不印那條提示。
+    `--lens` 與沒標 `override` 的列不會動到層 ②③。被 include 擋下的個人 lens 沒有提示，所以 compose 另外逐條列出
+    `lensProvenance` 裡 `ignored` 的條目。
   - `disableLenses`（`ensemble-academic-review` 的 `--no-numeric`／`--no-references`）。被停用的 key 每一層都不跑，標了
     `override` 也一樣，而且不留 provenance；提示提到的 key 被停用時不印那條提示，改印「本輪停用」。
 
