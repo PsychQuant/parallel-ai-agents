@@ -125,7 +125,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 
 **選了需要逐字稿的 lens 卻沒給 `--srt`**：先問使用者逐字稿在哪裡，不要直接派發。沒有逐字稿時這些 lens 只看得出結構問題，結果卻可能是 PASS，看起來像對過逐字稿。使用者說沒有逐字稿時照跑，報告寫明哪些 lens 沒有逐字稿可對。
 
-**給了 `--srt` 卻沒有 lens 會用到**：逐字稿只交給上表標「需要 `srtFile`」的 lens 與標了 `needsSrt` 的自訂 lens。組出來的 lens 一個都不是時（`--lens 'key: focus'` 的寫法沒有地方標），engine 不會警告，結果照樣可能是 PASS。先問使用者哪一條自訂 lens 要對照逐字稿，替那一條加上 `needsSrt: true` 再派發。不要每一條都加：engine 會要求這些席次逐段對照逐字稿、沒寫到就標 HIGH，不相干的 lens 會報出錯的問題。
+**給了 `--srt` 卻沒有 lens 會用到**：逐字稿只交給上表標「需要 `srtFile`」的 lens 與標了 `needsSrt` 的自訂 lens。組出來的 lens 一個都不是時（`--lens 'key: focus'` 的寫法沒有地方標），engine 不會警告，結果照樣可能是 PASS。先問使用者哪一條自訂 lens 要對照逐字稿，替那一條加上 `needsSrt: true` 再派發。不要每一條都加：engine 會要求這些席次逐段對照逐字稿，不相干的 lens 會報出錯的問題。漏掉的內容算多嚴重，engine 不替自訂 lens 規定，要寫在那條 lens 自己的 focus 裡。
 
 ### Phase 1: 讀取 + 準備 context
 
@@ -190,7 +190,7 @@ workflow backend 不可用（`Workflow` tool 不存在，或開新的 run 被拒
 
 這條路不支援 `--codex-repo`：停下來告訴使用者，不要改用預設模式照跑。
 
-`--srt` 在這條路要自己交給席次：每個需要逐字稿的 lens（上表標「需要 `srtFile`」的，與標了 `needsSrt` 的自訂 lens），prompt 都加上「逐字稿路徑：<絕對路徑>。用 Read 分段讀取（每次約 200 行），逐段對照。」；其他 lens 與 devil's-advocate 不加。沒給 `--srt` 時，這些 lens 的 prompt 寫「這次沒有逐字稿，只檢查結構」，報告也寫明哪些 lens 沒有逐字稿可對。
+`--srt` 在這條路要自己交給席次：每個需要逐字稿的 lens（上表標「需要 `srtFile`」的，與標了 `needsSrt` 的自訂 lens），prompt 都加上「逐字稿路徑：<絕對路徑>。用 Read 分段讀取（每次約 200 行），逐段對照。」；`lecture.completeness` 再加一句「逐字稿裡有教學重點但講義沒寫到 → 標記為 HIGH。」（engine 也只替這一條加）；其他 lens 與 devil's-advocate 不加。沒給 `--srt` 時，這些 lens 的 prompt 寫「這次沒有逐字稿，只檢查結構」，報告也寫明哪些 lens 沒有逐字稿可對。
 
 用 TeamCreate 把組裝後的 lens 各開一個 `general-purpose` Agent（role prompt = lens focus）、一個 devil's-advocate、可選 Codex Bash，同其他 skill 的 legacy 流程（`--codex` 時派發之前一樣先解析治理，失敗就停；啟動命令照 `ensemble-code-review` Backend B 的 2b，經 `pai-codex-bundle` 交給 `codex-call`，目錄不能直接當 `--prompt-file`；artifact 不是程式碼時在 bundler 那一段加 `--profile '<profile>'`；`--base academic` 時改用 `ensemble-academic-review` Backend B 的 2b，那裡是 `--max-time 900`、最多輪詢 34 次）。每個 lens 與 devil's-advocate 的 prompt 都要帶 `ensemble-code-review` Backend B 模板裡那段 SAFETY 段落（逐字，#113），以及緊接其後的 CLEANUP 段落（逐字，#137）。所有 tool calls 同一 message 送出（沒有 `TeamCreate` 時例外，見 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)）。每個 spawn 的 Agent 都帶顯式 `model: $PAI_AGENT_MODEL`（預設 `opus`，#20——不繼承 session 主迴圈模型）。
 

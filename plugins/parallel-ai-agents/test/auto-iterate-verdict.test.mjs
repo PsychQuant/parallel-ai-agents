@@ -48,14 +48,14 @@ const noop = () => {}
 
 const parse = (file) => spawnSync('bash', [join(ROOT, 'bin', 'pai-parse-verdict'), file], { encoding: 'utf8' })
 // 主迴圈那一條 jq … | node … 命令從 SKILL.md 抽出來執行，變數照虛擬碼的名字給
-const decide = (verdict, { unresolvedHigh = 0, convergeOn = 'PERMANENT_CONVERGENCE', round = 3, history = [] } = {}) => {
+const decide = (verdict, { unresolvedHigh = 0, convergeOn = 'PERMANENT_CONVERGENCE', round = 3, history = [], focus = 'proofs' } = {}) => {
   const m = section('#### 主迴圈', '#### Verdict 解析 protocol').match(/action = \( (jq -nc [\s\S]*?pai-iterate-decide") \)/)
   assert.ok(m, '主迴圈裡找不到 jq … | pai-iterate-decide 那條命令')
   const r = spawnSync('bash', ['-c', m[1]], {
     encoding: 'utf8',
     env: {
       ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, N: String(round), max_rounds: '12', verdict, converge_on: convergeOn,
-      unresolved_high: String(unresolvedHigh), current_focus: 'proofs', focus_history: JSON.stringify(history),
+      unresolved_high: String(unresolvedHigh), current_focus: focus, focus_history: JSON.stringify(history),
     },
   })
   assert.equal(r.status, 0, r.stderr)
@@ -134,7 +134,11 @@ test('SKILL.md 說明「沒處理的 HIGH」怎麼數、略過的記在哪裡、
   assert.match(count, /所有席次[^\n]*Codex/)
   assert.match(count, /分不出來[^\n]*沒處理/)
   assert.match(section('#### Apply-fixes protocol', '#### Backup / rollback'), /審閱識別碼[^\n]*原因/)
-  assert.match(section('#### 停下時的報告', '#### Backup / rollback'), /skipped_fixes\.log/)
+  assert.match(count, /did not complete[^\n]*每一輪都算[^\n]*不記進 `skipped_fixes\.log`/)
+  const report = section('#### 停下時的報告', '#### Backup / rollback')
+  assert.match(report, /skipped_fixes\.log/)
+  assert.match(report, /MEDIUM 與 LOW 也列出來/)
+  assert.ok(!/MEDIUM\/LOW 累積到最後一輪/.test(SKILL), '迴圈沒有哪一步會套 MEDIUM、LOW 的修正')
   assert.ok(!SKILL.includes('直至 reviewer 全綠'), '收斂只看 Codex 的標記與 HIGH，不是全部席次都沒有問題')
 })
 
@@ -150,6 +154,18 @@ test('Codex 一直沒給標記：連續兩輪就停下來問，額度用完或�
 test('Backend B 的 Codex 收不到 context：這一輪的重點寫進 --instructions，否則 CONVERGED 沒有對象', () => {
   const b = section('#### 2b. Codex', '### Phase 3')
   assert.match(b, /這一輪的審閱重點：<current_focus>/)
+})
+
+test('第一輪的重點是使用者的 --focus，沒給就不設；空的連續三輪 CONVERGED 才換到 pool 的第一個', () => {
+  const loop = section('#### 主迴圈', '#### Verdict 解析 protocol')
+  assert.match(loop, /current_focus=<--focus 的值；沒給就是空字串>/)
+  assert.match(loop, /用 current_focus，空的就不寫/)
+  assert.match(section('#### 2b. Codex', '### Phase 3'), /<current_focus> 是空的[^\n]*不加這一行/)
+  assert.match(instructions(), /CONVERGED<\/verdict>：[^\n]*沒有指定重點時/)
+  const h = { focus: '', verdict: 'CONVERGED' }
+  assert.equal(decide('CONVERGED', { focus: '', history: [h] }).nextFocus, '')
+  assert.equal(decide('CONVERGED', { focus: '', round: 4, history: [h, h] }).nextFocus, 'method-section')
+  assert.equal(decide('NEEDS_ITER_3', { focus: '內生性' }).nextFocus, '內生性')
 })
 
 test('.docx 與 .pdf 配 --auto-iterate：Phase 0 與啟動條件都說不開始，並請使用者先轉成文字檔', () => {

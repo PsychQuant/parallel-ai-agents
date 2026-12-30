@@ -5,7 +5,7 @@ description: |
   cross-document（佐證文件對照）、devils-advocate。以會議錄音逐字稿為唯一權威來源，
   逐條檢查記錄的每一項陳述是否站得住，並比對來函、開會通知、前次記錄等佐證文件。
   Use when: 會議記錄定稿前的事實核對、對外行文前的查核、記錄與逐字稿的一致性驗證。
-argument-hint: "MINUTES_FILE --srt TRANSCRIPT [--docs 'path1,path2'] [--replicas N] [--model sonnet|opus]"
+argument-hint: "MINUTES_FILE --srt TRANSCRIPT [--docs 'path1,path2'] [--replicas N] [--model sonnet|opus|haiku|fable]"
 allowed-tools:
   - Read
   - Bash
@@ -56,7 +56,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 - `--srt`：**必要**。逐字稿路徑。沒有逐字稿就沒有權威來源，此時應拒絕執行而非降級——
   無來源的「審閱」只會產生看起來合理的臆測
 - `--docs`：佐證文件路徑，逗號分隔（來函、開會通知、議程、前次會議的記錄或溯源檔）
-- `--replicas`：每個 lens 複製幾份，預設 1
+- `--replicas`：每個 lens 複製幾份，預設 1，最多 3：engine 一次最多派 16 個 agent，超過就自動減少。實際份數看 `stats.replicas`，比使用者要的少時在報告寫明
 - `--model`：沒給時用 `PAI_AGENT_MODEL`，也沒設時用 `sonnet`；值不在 `sonnet|opus|haiku|fable` 就停下來報用法錯
 
 ### Phase 1：組 contextBlock
