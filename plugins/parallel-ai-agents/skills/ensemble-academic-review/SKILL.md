@@ -225,7 +225,7 @@ TaskCreate: "Final: merge all rounds"
    ```
 
    - **`--no-codex`**：改傳 `"codexEnabled": false`，省略 `codexCallPath`、`codexModel`、`codexEffort`。只有使用者給了這個旗標才這樣傳，不自己決定。報告照 [`references/codex-governance.md`](../../references/codex-governance.md) 印「Codex：沒有派」那一行。
-   - **`--auto-iterate` 時另傳 `codexInstructions`**：Phase 5b「Verdict 解析 protocol」那一段文字，`{N}` 換成這一輪的數字。少了它，Codex 不會輸出收斂標記，迴圈一定跑滿 `--max-rounds`。
+   - **`--auto-iterate` 時另傳 `codexInstructions`**：Phase 5b「Verdict 解析 protocol」那一段文字，`{N}` 換成這一輪的數字。少了它，Codex 不會輸出收斂標記，迴圈不會收斂。
    - **`checkpointRun`（#103）**：`<審閱識別碼>-round-{N}`。審閱識別碼在這一次審閱開始時決定一次（例如開始時的臺北時間 `YYYYMMDD-HHMM`），記在這次審閱的工作筆記裡，之後每一輪與接回都沿用（session 中斷而筆記不在時，從 checkpoint 目錄的 `args.json` 讀回 `checkpointRun`，找法見協定的呼叫端契約）；對同一份稿子重新開一次獨立審閱時換一個新的。輪次部分每一輪不同（`round-1`、`round-2`…）：mix 的第 1 輪與第 3 輪 args 完全相同，不分開的話，第 1 輪中斷在一半的席次會把部分結果交給第 3 輪。審閱識別碼則讓上一次審閱中斷在一半的席次，不會被新的審閱接著做。單輪模式照樣給 `<審閱識別碼>-round-1`；接回中斷的那一輪時沿用同一個值。
 
    - **`daFocus`**：devil's-advocate 收不到 `contextBlock`（#116），帶 `--focus` 時要把審閱重點也寫進 `daFocus`。它會取代預設的工作內容，寫法照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)「devil's-advocate 收得到什麼」。前輪結果仍走 `priors.da`，不寫在這裡。

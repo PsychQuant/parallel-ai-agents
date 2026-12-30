@@ -649,10 +649,10 @@ test('文件：五個審閱 skill 的指紋命令照抄就能跑，選填的輸�
   const d = scratch()
   const [a, b, c] = ['main', 'with space', 'third'].map((n) => { const p = join(d, n); writeFileSync(p, n + '\n'); return p })
   // 每個情形：殼層變數、預期等於直接給哪些檔
-  const none = { FILE: a, FILE_OR_DIR: a, SRT_FILE: '', GROUND_TRUTH: [], DOCS: [], CONTEXT_FILE: '' }
+  const none = { FILE: a, FILE_OR_DIR: a, SOURCE_FILE: '', SRT_FILE: '', GROUND_TRUTH: [], DOCS: [], CONTEXT_FILE: '' }
   // 變數根本沒設定也要能跑：zsh 對沒設定的變數，"${X[@]}" 會給一個空字串參數
   const table = {
-    'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]], [{ ...none, GROUND_TRUTH: [b], CONTEXT_FILE: c }, [a, b, c]]],
+    'academic-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, GROUND_TRUTH: [b, c] }, [a, b, c]], [{ ...none, GROUND_TRUTH: [b], CONTEXT_FILE: c }, [a, b, c]], [{ ...none, SOURCE_FILE: b }, [a, b]]], // SOURCE_FILE：.docx 與 .pdf 的原檔
     'code-review': [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, CONTEXT_FILE: b }, [a, b]]],
     compose: [[{ ...none }, [a]], [{ FILE_OR_DIR: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],
     'lecture-review': [[{ ...none }, [a]], [{ FILE: a }, [a]], [{ ...none, SRT_FILE: b }, [a, b]]],

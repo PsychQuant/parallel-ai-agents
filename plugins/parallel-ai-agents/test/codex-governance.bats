@@ -76,7 +76,8 @@ profile() {
     a="$(awk '/^#### Backend A/ {f=1; next} /^#### Backend B/ {exit} f' "$f")"
     b="$(awk '/^#### Backend B/ {f=1; next} f && /^### Phase / {exit} f' "$f")"
     [[ "$a" == *'`--no-codex`'*'"codexEnabled": false'* ]]
-    [[ "$b" == *'`--no-codex`'* ]]
+    # 另一句「Codex 除非 --no-codex 都跑」不算：要寫的是不解析、不跑 2b，否則沒有 codex-pro 的人仍卡在解析
+    grep -qE '`--no-codex` 時不解析，也不跑 2b' <<<"$b" || { echo "Backend B 沒有寫不解析、不跑 2b"; return 1; }
   done
   [ "$n" -ge 2 ]
 }

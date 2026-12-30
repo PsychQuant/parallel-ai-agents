@@ -2,12 +2,13 @@
 // ensemble-academic-review 的 --auto-iterate：Codex 的 verdict 標記走得到主迴圈的決策嗎？
 // 跑法：node test/auto-iterate-verdict.test.mjs
 //
-// 標記的路徑有四段，斷一段迴圈就永遠跑滿 --max-rounds：
+// 標記的路徑有四段，斷一段迴圈就永遠不會收斂：
 //   SKILL.md 的說明文字 → args.codexInstructions → codex-call 的 --instructions →
 //   Codex 席次把標記帶回成一則 finding → skill 寫成 review-round-{N}.md 的最後一行 →
 //   pai-parse-verdict → pai-iterate-decide。
 // 這裡從 SKILL.md 抽出真的文字，跑真的 engine（agent 是 mock）與兩支真的 script。
-// 沒有測的：真的 Codex 會不會照說明輸出，席次會不會照抄。
+// 「寫成最後一行」由主 session 照文件做，這裡只查 SKILL.md 有沒有寫怎麼取、寫在哪裡。
+// 沒有測的：真的 Codex 會不會照說明輸出，席次與主 session 會不會照做。
 
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -99,6 +100,14 @@ test('engine：說明文字原樣進 codex-call 的命令，verdict 那一則 fi
   assert.ok(prompt.includes(`'--instructions' '${text}'`) || prompt.includes(`--instructions '${text}'`), '命令裡沒有整段說明文字')
   const v = out.findings.filter((f) => f.lens === 'codex' && f.title === 'verdict')
   assert.deepEqual(v.map((f) => [f.severity, f.file, f.body]), [['INFO', null, tag]])
+})
+
+test('SKILL.md 寫出怎麼從 findings 取出標記、寫成 review-round-{N}.md 的最後一行（兩條路徑與 Phase 4）', () => {
+  const s = section('#### Verdict 解析 protocol', '#### 還沒處理的 HIGH')
+  assert.match(s, /`review-round-\{N\}\.md`[^\n]*最後一行/)
+  assert.match(s, /^- Backend A：[^\n]*`lens` 是 `codex`[^\n]*標題是 `verdict`[^\n]*`body`[^\n]*照抄/m)
+  assert.match(s, /^- Backend B：[^\n]*最後一則/m)
+  assert.match(section('#### 寫入本輪結果', '### Phase 5'), /`--auto-iterate`：最後一行固定是收斂標記/)
 })
 
 test('寫成最後一行之後：PERMANENT_CONVERGENCE 停下，其餘繼續', () => {
