@@ -14,7 +14,7 @@
 //   currentFocus:Str, focusHistory:[{focus,verdict}](本輪之前的歷史),
 //   focusPool:[Str](optional, default 見下)
 // }
-// action = { halt:Bool, reason:'converged'|'max-rounds'|null, applyFixes:Bool,
+// action = { halt:Bool, reason:'converged'|'max-rounds'|'no-verdict'|null, applyFixes:Bool,
 //            nextRound:Int, nextMode:'independent'|'hybrid', nextFocus:Str, rotated:Bool }
 //
 // 語意忠實對應 SKILL.md 主迴圈：
@@ -26,6 +26,8 @@
 //     末 3 筆同 focus 且皆 CONVERGED → focus 輪替到 pool 下一個（繞回）。
 //   - 迴圈 N+=1 後 while N<=max_rounds：故 nextRound>maxRounds → halt(reason max-rounds)，
 //     但該輪 fix 仍照套（break 只在 converge）。
+//   - 這一輪與上一輪 Codex 都沒給收斂判斷（NONE 或空）→ halt(reason no-verdict)，該輪 fix 照套。收斂只有它能
+//     判定，再跑也停不下來；要不要繼續由使用者決定，nextRound／nextMode／nextFocus 照給。
 //   - mode：奇數輪 independent、偶數輪 hybrid。
 //   - maxRounds 防呆 clamp [1,30]（對齊 SKILL 的 --max-rounds clamp）。
 
@@ -51,6 +53,8 @@ function lastNSameFocusConverged(history, n, focus) {
 function meets(verdict, convergeOn) {
   return verdict === convergeOn || (convergeOn === 'CONVERGED' && verdict === 'PERMANENT_CONVERGENCE')
 }
+
+const noVerdict = (v) => v == null || v === '' || v === 'NONE'
 
 function decide(state) {
   const round = Math.floor(Number(state.round))
@@ -84,10 +88,11 @@ function decide(state) {
   const rotated = lastNSameFocusConverged(newHistory, 3, currentFocus)
   const nextFocus = rotated ? nextInPool(pool, currentFocus) : currentFocus
   const nextRound = round + 1
-  const halt = nextRound > maxRounds // N+=1 後越界 → 迴圈結束（但本輪 fix 已套）
+  const overrun = nextRound > maxRounds // N+=1 後越界 → 迴圈結束（但本輪 fix 已套）
+  const silent = history.length > 0 && noVerdict(verdict) && noVerdict(history[history.length - 1].verdict)
   return {
-    halt,
-    reason: halt ? 'max-rounds' : null,
+    halt: overrun || silent,
+    reason: overrun ? 'max-rounds' : silent ? 'no-verdict' : null,
     applyFixes: true,
     nextRound,
     nextMode: modeFor(nextRound),

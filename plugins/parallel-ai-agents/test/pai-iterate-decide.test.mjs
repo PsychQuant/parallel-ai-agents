@@ -81,6 +81,22 @@ test('收斂標記到了卻沒給 unresolvedHigh（或不是非負整數）→ e
   }
 })
 
+test('連續兩輪 Codex 都沒給收斂判斷 → halt no-verdict（這一輪的 fix 照套，nextRound 給想繼續的人）', () => {
+  for (const [prev, verdict] of [['NONE', 'NONE'], ['', 'NONE'], ['NONE', '']]) {
+    const { action } = run({ ...base, round: 4, verdict, focusHistory: [{ focus: 'method-section', verdict: 'CONVERGED' }, { focus: 'method-section', verdict: prev }] })
+    assert.deepEqual([action.halt, action.reason, action.applyFixes, action.nextRound], [true, 'no-verdict', true, 5], `${prev}→${verdict}`)
+  }
+})
+
+test('只有一輪沒給、或中間有給過 → 繼續；最後一輪仍是 max-rounds', () => {
+  const none = { focus: 'method-section', verdict: 'NONE' }
+  const some = { focus: 'method-section', verdict: 'NEEDS_ITER_2' }
+  assert.equal(run({ ...base, round: 1, verdict: 'NONE' }).action.halt, false)
+  assert.equal(run({ ...base, round: 3, verdict: 'NONE', focusHistory: [none, some] }).action.halt, false)
+  assert.equal(run({ ...base, round: 3, verdict: 'NEEDS_ITER_3', focusHistory: [some, none] }).action.halt, false)
+  assert.equal(run({ ...base, round: 12, verdict: 'NONE', focusHistory: [some, none] }).action.reason, 'max-rounds')
+})
+
 test('沒有收斂標記時不看 unresolvedHigh', () => {
   const { action } = run({ ...base, unresolvedHigh: undefined })
   assert.equal(action.applyFixes, true)

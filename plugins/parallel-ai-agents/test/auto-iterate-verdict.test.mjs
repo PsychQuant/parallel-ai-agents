@@ -129,6 +129,20 @@ test('SKILL.md 說明「沒處理的 HIGH」怎麼數、略過的記在哪裡、
   assert.ok(!SKILL.includes('直至 reviewer 全綠'), '收斂只看 Codex 的標記與 HIGH，不是全部席次都沒有問題')
 })
 
+test('Codex 一直沒給標記：連續兩輪就停下來問，額度用完或登入失效時不等第二輪', () => {
+  const again = decide('NONE', { round: 4, history: [{ focus: 'proofs', verdict: 'NEEDS_ITER_2' }, { focus: 'proofs', verdict: 'NONE' }] })
+  assert.deepEqual([again.halt, again.reason], [true, 'no-verdict'])
+  const line = section('#### Verdict 解析 protocol', '#### 還沒處理的 HIGH').split('\n').find((l) => l.includes('`no-verdict`'))
+  assert.ok(line, 'SKILL.md 沒有寫 no-verdict 停下之後怎麼做')
+  assert.match(line, /429[^。]*401|401[^。]*429/)
+  assert.match(line, /使用者決定/)
+})
+
+test('Backend B 的 Codex 收不到 context：這一輪的重點寫進 --instructions，否則 CONVERGED 沒有對象', () => {
+  const b = section('#### 2b. Codex', '### Phase 3')
+  assert.match(b, /這一輪的審閱重點：<current_focus>/)
+})
+
 test('.docx 與 .pdf 配 --auto-iterate：Phase 0 與啟動條件都說不開始，並請使用者先轉成文字檔', () => {
   // 這兩種格式審的是轉出的暫存檔，每一輪重轉：修正套在暫存檔上，下一輪就消失，原稿沒改，commit 卻寫已套用
   const p0 = section('### Phase 0: 解析輸入', '#### Auto-detect reviewer')

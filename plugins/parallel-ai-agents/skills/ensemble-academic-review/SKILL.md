@@ -172,7 +172,7 @@ TaskCreate: "Final: merge all rounds"
 
 ### Phase 1: 讀取文件 + 準備 context
 
-1. 讀取論文全文。`.docx` 與 `.pdf` 先存成文字檔：跑 `mktemp -d`，把取出的全文寫成 `<印出的目錄>/<原檔名>.md`。之後的 `file`、`$FILE` 與 Codex 的 `$ARTIFACT` 都用這個文字檔（Codex 讀不了這兩種格式），原檔也列進指紋的輸入。要改稿時改原檔，改文字檔不會改到稿子；mix 模式每一輪開始前重新轉一次（`--auto-iterate` 不收這兩種格式，見 Phase 0）；整個審閱結束、不接回時刪掉那個目錄。報告寫明行號指的是轉出的文字檔
+1. 讀取論文全文。`.docx` 與 `.pdf` 先存成文字檔：跑 `mktemp -d`，把取出的全文寫成 `<印出的目錄>/<原檔名>.md`。之後的 `file`、`$FILE` 與 2b 命令的 `<ARTIFACT>` 都用這個文字檔（Codex 讀不了這兩種格式），原檔也列進指紋的輸入。要改稿時改原檔，改文字檔不會改到稿子；mix 模式每一輪開始前重新轉一次（`--auto-iterate` 不收這兩種格式，見 Phase 0）；整個審閱結束、不接回時刪掉那個目錄。報告寫明行號指的是轉出的文字檔
 2. 提取所有引用文獻（References / Bibliography 區塊）
 3. 準備 context 字串，包含：檔案路徑（稿件是轉出的文字檔時，也寫原檔的路徑）、文獻列表、ground-truth artifact 清單、focus 指示。**不放全文**：每個席次自己從 `file` 讀。`contextBlock` 超過 8,000 字元時 Codex 整塊收不到，連 focus 也收不到；文獻列表之類較長的內容寫成一個檔、以 `contextFile` 給路徑（#117），`contextBlock` 只留指紋那一行、檔案路徑與 focus
    - **context 檔放在哪裡、何時刪**：跑 `mktemp -d`，寫成 `<印出的目錄>/context.md`，`contextFile` 與指紋命令的 `$CONTEXT_FILE` 都用這個絕對路徑。不要放在被審的目錄或 repo 裡：會被當成 artifact 一起審、一起送給 Codex，也可能被 commit。中斷之後要接回還需要它，所以報告印出來、確定不接回之後才刪；刪的時候填印出的那個目錄，不靠前一次 Bash 的變數。
@@ -618,7 +618,9 @@ Agent:
   --model '<CODEX_MODEL>' --effort '<CODEX_EFFORT>' \
   --service-tier fast --max-time 900 \
   --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。"
-# --auto-iterate 時 --instructions 改用 Phase 5b「Verdict 解析 protocol」那一段文字（{N} 換成這一輪的數字，整段放進單引號）。
+# --auto-iterate 時 --instructions 改用 Phase 5b「Verdict 解析 protocol」那一段文字（{N} 換成這一輪的數字，整段放進單引號），
+# 最前面另加一行「這一輪的審閱重點：<current_focus>」：這條路的 Codex 收不到 context，少了它，CONVERGED 說的重點沒有對象。
+# 重點裡有單引號就先改寫成沒有單引號的說法。
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
 #   substitution 會吃掉 stdout，你在 tool output 裡看不到 id。
@@ -701,7 +703,7 @@ pai_id='<id>'; case "$pai_id" in ''|*[!A-Za-z0-9]*) echo PAI_CODEX_RM_REFUSED ;;
 > **OAuth token**：wrapper 自動讀 `~/.codex/auth.json`（codex CLI 的同一份），到期前 5 分鐘自動 refresh，用 file lock 避免 ensemble 平行 race。
 
 Codex prompt 應包含：
-- 論文全文：由 `$ARTIFACT` 的路徑給，不寫進命令
+- 論文全文：由 `<ARTIFACT>` 填的路徑給，不寫進命令
 - 要求從 methodology、writing、reference 三個角度審閱
 - 用中文回答
 - **不提及 Claude team 的存在**（確保獨立性）
@@ -783,7 +785,7 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 N=1; verdict=""; mode=independent; current_focus=method-section; focus_history=[]
 
 loop:
-    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；傳 codexInstructions）
+    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；focus 指示用 current_focus；傳 codexInstructions）
     run Phase 1-4 with mode  → review-round-{N}.md（最後一行是收斂標記）
 
     # 2. 抓 verdict（取 last-match；查無 → "" 視為未收斂）
@@ -808,9 +810,9 @@ loop:
     # 6. 追加歷史（供下一輪 rotation 判定）
     focus_history += [ {focus: current_focus, verdict: verdict} ]
 
-    # 7. halt？（converged 或 max-rounds，由 decider 判）
+    # 7. halt？（converged、max-rounds 或 no-verdict，由 decider 判）
     if action.halt:
-        log("Halted: " + action.reason)   # 'converged' | 'max-rounds'
+        log("Halted: " + action.reason)   # 'converged' | 'max-rounds' | 'no-verdict'
         break
 
     # 8. 前進（mode / focus 全由 decider 給；max_rounds 由 decider clamp 到 [1,30]）
@@ -837,6 +839,7 @@ loop:
 - Backend A：取 `findings` 裡 `lens` 是 `codex`、標題是 `verdict`（不分大小寫）的那一則，它的 `body` 去掉頭尾空白後恰好是一個標記，就照抄。這一則不放進比較表。
 - Backend B：Codex 輸出的最後一則就是它，做法相同。
 - 沒有這一則，或 `body` 不是恰好一個標記（Codex 失敗、被略過，或沒有照做）：最後一行寫 `<verdict>NONE</verdict>`，當作未收斂，並在報告裡寫明這一輪 Codex 沒有給收斂判斷。一定要寫這一行：少了它，前面引用論文內容時帶到的標記會被當成 Codex 的判斷。
+- 連續兩輪沒有判斷時，`pai-iterate-decide` 以 `no-verdict` 停下；失敗原因是額度用完（429）或登入失效（401）時不等第二輪，這一輪的修正套完、commit 之後就停。收斂只有 Codex 能判定，再跑也停不下來。停下時說明原因，由使用者決定要不要繼續；要繼續就從 `nextRound` 接著跑，`focus_history` 從空的開始。
 
 再用 `bin/pai-parse-verdict` 從那個檔取出標記（bash + grep，version-pinned、bats 覆蓋的單一真相源）：
 
@@ -870,7 +873,7 @@ For each finding with severity=HIGH:
 
 #### 停下時的報告
 
-寫出停下的原因（`converged` 或 `max-rounds`）與 Codex 最後給的標記，再列出還沒修的 HIGH：這次審閱記在 `skipped_fixes.log` 的每一則與略過的原因。`max-rounds` 停下時，另外寫明最後一輪套的修正沒有再審過。
+寫出停下的原因（`converged`、`max-rounds` 或 `no-verdict`）與 Codex 最後給的標記，再列出還沒修的 HIGH：這次審閱記在 `skipped_fixes.log` 的每一則與略過的原因。不是因為 `converged` 停下時，另外寫明最後一輪套的修正沒有再審過。
 
 #### Backup / rollback
 
