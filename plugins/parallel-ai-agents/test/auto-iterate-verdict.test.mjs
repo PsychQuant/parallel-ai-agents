@@ -129,6 +129,18 @@ test('SKILL.md 說明「沒處理的 HIGH」怎麼數、略過的記在哪裡、
   assert.ok(!SKILL.includes('直至 reviewer 全綠'), '收斂只看 Codex 的標記與 HIGH，不是全部席次都沒有問題')
 })
 
+test('.docx 與 .pdf 配 --auto-iterate：Phase 0 與啟動條件都說不開始，並請使用者先轉成文字檔', () => {
+  // 這兩種格式審的是轉出的暫存檔，每一輪重轉：修正套在暫存檔上，下一輪就消失，原稿沒改，commit 卻寫已套用
+  const p0 = section('### Phase 0: 解析輸入', '#### Auto-detect reviewer')
+  const start = section('#### 啟動條件', '#### 主迴圈')
+  for (const [where, s] of [['Phase 0', p0], ['啟動條件', start]]) {
+    const line = s.split('\n').find((l) => l.includes('.docx') && l.includes('.pdf') && l.includes('--auto-iterate'))
+    assert.ok(line, `${where} 沒有提到這個組合`)
+    assert.match(line, /不開始/, where)
+    assert.match(line, /先轉成[^\n]*\.md[^\n]*\.tex/, where)
+  }
+})
+
 test('Codex 沒給標記的那一輪：最後一行寫 NONE，前面引用論文裡的標記也不會被當成收斂', () => {
   const s = section('#### Verdict 解析 protocol', '#### Apply-fixes protocol')
   assert.ok(s.includes('<verdict>NONE</verdict>'), 'SKILL.md 沒有寫缺標記時最後一行寫什麼')

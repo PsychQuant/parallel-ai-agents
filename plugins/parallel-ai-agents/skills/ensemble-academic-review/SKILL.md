@@ -142,6 +142,8 @@ Arguments:
 如果是 .docx，用 che-word-mcp 的 get_document_text 取出文字。
 如果是 .pdf，用 macdoc convert --to md 轉換。
 這兩種要先存成文字檔再審，見 Phase 1。
+如果 FILE 是 .docx 或 .pdf 而且給了 --auto-iterate，不開始，也不派發任何席次：請使用者先轉成 .md 或 .tex、
+存在自己的目錄，再以那個檔當 FILE（理由見 Phase 5b「啟動條件」）。單輪與 mix 不受影響。
 
 #### Auto-detect reviewer 啟用
 
@@ -170,7 +172,7 @@ TaskCreate: "Final: merge all rounds"
 
 ### Phase 1: 讀取文件 + 準備 context
 
-1. 讀取論文全文。`.docx` 與 `.pdf` 先存成文字檔：跑 `mktemp -d`，把取出的全文寫成 `<印出的目錄>/<原檔名>.md`。之後的 `file`、`$FILE` 與 Codex 的 `$ARTIFACT` 都用這個文字檔（Codex 讀不了這兩種格式），原檔也列進指紋的輸入。要改稿時改原檔，改文字檔不會改到稿子；多輪時每一輪開始前重新轉一次；整個審閱結束、不接回時刪掉那個目錄。報告寫明行號指的是轉出的文字檔
+1. 讀取論文全文。`.docx` 與 `.pdf` 先存成文字檔：跑 `mktemp -d`，把取出的全文寫成 `<印出的目錄>/<原檔名>.md`。之後的 `file`、`$FILE` 與 Codex 的 `$ARTIFACT` 都用這個文字檔（Codex 讀不了這兩種格式），原檔也列進指紋的輸入。要改稿時改原檔，改文字檔不會改到稿子；mix 模式每一輪開始前重新轉一次（`--auto-iterate` 不收這兩種格式，見 Phase 0）；整個審閱結束、不接回時刪掉那個目錄。報告寫明行號指的是轉出的文字檔
 2. 提取所有引用文獻（References / Bibliography 區塊）
 3. 準備 context 字串，包含：檔案路徑（稿件是轉出的文字檔時，也寫原檔的路徑）、文獻列表、ground-truth artifact 清單、focus 指示。**不放全文**：每個席次自己從 `file` 讀。`contextBlock` 超過 8,000 字元時 Codex 整塊收不到，連 focus 也收不到；文獻列表之類較長的內容寫成一個檔、以 `contextFile` 給路徑（#117），`contextBlock` 只留指紋那一行、檔案路徑與 focus
    - **context 檔放在哪裡、何時刪**：跑 `mktemp -d`，寫成 `<印出的目錄>/context.md`，`contextFile` 與指紋命令的 `$CONTEXT_FILE` 都用這個絕對路徑。不要放在被審的目錄或 repo 裡：會被當成 artifact 一起審、一起送給 Codex，也可能被 commit。中斷之後要接回還需要它，所以報告印出來、確定不接回之後才刪；刪的時候填印出的那個目錄，不靠前一次 Bash 的變數。
@@ -769,6 +771,7 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 
 - User 傳 `--auto-iterate` flag
 - 不可與 `--mode independent` 或 `--mode hybrid` 同時使用 (auto-iterate 自含 mode 邏輯,內部沿用 mix 的 alternating independent/hybrid pattern)
+- FILE 是 `.docx` 或 `.pdf` 時不開始 `--auto-iterate`，請使用者先轉成 `.md` 或 `.tex` 存在自己的目錄，再以那個檔當 FILE。這兩種格式審的是 Phase 1 轉出的暫存檔：修正會套在暫存檔上，下一輪重新轉檔就消失，原稿一個字都沒改，`iter-{N}` 的 commit 卻寫著已套用
 
 #### 主迴圈
 
