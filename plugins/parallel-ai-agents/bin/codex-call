@@ -855,12 +855,11 @@ func loadImageInput(_ path: String) -> [String: Any] {
     let fm = FileManager.default
     var isDir: ObjCBool = false
     guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue, fm.isReadableFile(atPath: path),
-          let size = (try? fm.attributesOfItem(atPath: path))?[.size] as? NSNumber
+          let data = readAtMost(IMAGE_MAX_BYTES + 1, from: path)
     else { die("--image \(path): cannot read image (missing, unreadable, or a directory)") }
-    if size.intValue > IMAGE_MAX_BYTES {
-        die("--image \(path): \(size.intValue) bytes exceeds the 20 MB limit (\(IMAGE_MAX_BYTES) bytes)")
+    if data.count > IMAGE_MAX_BYTES {
+        die("--image \(path): larger than the 20 MB limit (\(IMAGE_MAX_BYTES) bytes)")
     }
-    guard let data = fm.contents(atPath: path) else { die("--image \(path): cannot read image") }
     guard let mime = imageMime(Array(data.prefix(12))) else {
         die("--image \(path): not a PNG, JPEG, WebP or GIF file (judged by the file header, not the extension)")
     }
