@@ -159,8 +159,8 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
   本身就來自 harness 的回傳，拿它們算出的預期值永遠對得上）。
 - `0 < C ≠ N` → harness 丟掉了一部分（見下方配對前提），provenance 行改印合計（見下）。
 
-`stats.agents` 數的是**派出去**的 agent（harness 在派發時算，不看誰回來；失敗後的重派、`checkpoint-init`、`scratch-cleanup` 不算在內）；`agents: 0` 見上方 ⚠️。
-**agent 死掉不會讓 `stats.agents` 變少** —— 解讀 findings 之前先看 `stats.reviewers` 每一席的 `ok` 與 `stats.daOk`，
+`stats.agents` 是派出的席次數（harness 在派發時算；失敗後的重派、`checkpoint-init`、`scratch-cleanup` 不算在內），席次失敗時不會變少；`agents: 0` 見上方 ⚠️。
+解讀 findings 之前先確認每一席都跑完了：看 `stats.reviewers` 每一席的 `ok` 與 `stats.daOk`，
 有 `false` 就在報告裡寫出是哪個 lens 的幾席沒跑完，原因查 `journal.jsonl`。不能只看 findings 或 `stats.integrity`：`replicas` 大於 1 時，
 一個 lens 只要有一席跑完就不會有 HIGH「… lens did not complete」，`verdict` 照樣可以是 `PASS`。
 
