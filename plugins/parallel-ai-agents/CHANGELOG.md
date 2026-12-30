@@ -186,7 +186,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   它只證明指令寫在對的位置、以可執行的形狀，**不證明模型照做**；跨句否定（fence 旁寫「下面這段已停用，
   不要執行」）與表外否定寫法看不出來；不涵蓋 `ensemble-compose`。
   `validate.py` 的 `collector_wiring` 只在該 profile 有 pack CSV 時才看、只印 warning 且自承啟發式。
-- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。（這一條與下一條的靶數、項數是動工時的；同一版的 #83、#96、#97 之後是 207 靶、128 項。）
+- **`mutation_check.py` 的 `oracle-inverted` 靶先只跑說明點名的項目，紅了就判殺（#119）**。這個守備單位（162 靶）的驗證指令是整套 `test/oracle_selfcheck.py`，117 項跑完才停，被殺的靶也要全部跑完；而每一靶的說明多半已經寫了是哪一項殺它。（這一條與下一條的靶數、項數是動工時的；同一版的 #83、#96、#97、#163 之後是 210 靶、129 項。）
   - **做法**：`oracle_selfcheck.py` 加 `--only 代號,…`（只跑那幾項：項次，或編號之前六組檢查的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`；認不得的代號 rc=2、什麼都不跑）與 `--list`（代號、稱呼、說明，JSON 一行）；有項目紅時最後一行列出**全部**紅的代號。`mutation_check.py` 從說明第一個 `→` 之後讀出點名的項目（「selfcheck 77」「第 1 項」、探針檔名、`--selftest-aud`、「…」裡的說明片段），先只跑它們。162 靶每一靶都點得出至少一項（五個靶的說明補了探針檔名）。
   - **判定不變**：點名的項目是整套的子集，它紅整套一定紅；它沒紅就跑整套，由整套決定。說明點錯、點漏、點到在這個平台被跳過的項目，代價只是慢，不會變成存活；那時證據會寫「點名的 N 沒有殺掉它，跑了整套」。
   - **取的預設，待維護者裁決**：(1) 發版前的量測（`--no-cache`）**不**先跑點名的項目，每一靶都跑整套，證據與先前一樣是整套的；要比對開著與關著的判定，關著用 `--no-cache`，開著用 `--cache <新檔>`。(2) 範圍只有 `oracle-inverted`，`oracle`（24 靶，每靶跑全部 fixture）沒有做。
@@ -1085,6 +1085,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **測試**：`test_validate.py` 加一條，涵蓋：對照與重跑只跑那一項、只有環境造成的紅、點名的項目因環境而紅、環境的紅旁邊有真的殺手、紅過一次重跑就綠、對照被跳過、整套沒跑完；分不出來的不進快取、舊的快取也刪掉、存活的靶在摘要裡寫出原因。沒有這個改動時不過。沒有新的突變靶：改的是 `mutation_check.py` 自己，它不在任何守備單位裡。
   - **合併後要重量的範圍**：和 #119 相同，`mutation-cache.json` 沒有動。
 
+- **長時間的突變測試不再撐大 macOS 的 `xcrun_db`，磁碟滿了造成的紅也不再記成殺掉**（#163）。
+  - **`xcrun_db`**：macOS 的 `/usr/bin/python3` 是 xcode-select 的轉接程式，每次啟動查一份快取，鍵跟 `HOME` 的字串有關；`test/oracle.py` 每個 step 換一個 `HOME`，所以每次都多一筆、把整個檔重寫一次。
+    現在在 macOS 上，run 文字與 `env:` 的值都沒有提到家目錄（`HOME`、`~`、`cd`）的 step 共用 `/var/empty`；提到的照舊用自己的暫存目錄，仍會各多一筆。別的平台不變。
+    **待 macOS 驗證**：規則本身以突變版在 Linux 上測過（`oracle_selfcheck.py` 第 129 項，三個突變靶），整套 fixture 與 selfcheck 強制走共用目錄時判定也都相同；`xcrun_db` 真的不再長大，要在 macOS 上跑一輪、比前後的大小才算數。
+  - **磁碟滿了**：`mutation_check.py` 的驗證指令紅的時候，輸出裡有「沒有空間」的錯誤（`Errno 28`、`ENOSPC`、超過配額），或跑完時可用空間低於 1 GiB，就報「靶壞」：rc=1、不寫進快取，快取裡同一個鍵的舊結果也刪掉。適用所有守備單位。
+    `--jobs` 的 worker 沒有回報結果時（當掉、被砍），它的副本下次用之前重新複製：先前留著一個突變過或截斷的檔，下一個拿到這份副本的靶會因為它而紅、記成殺掉。
+  - **看不出來的**：中途滿過、跑完前又空出來，而錯誤訊息被測試吞掉。
+  - **測試**：`test_validate.py` 加兩條，沒有這個改動時都不過。
+  - **沒有做**：用 `xcrun_nocache=1`（每次要 1.1 秒）；「一分鐘少 6 GB」的直接原因 issue 裡沒有查出來，這裡也沒有查。
+
 - **神諭：lint 不算宣告的 `# LOG-FILTER:` 位置，`test/oracle.py` 也不再算**（#96）。run 區塊之後、`env:` 值與 `name:` 的行尾、`run: |` 標頭、跨行引號純量裡、`env:` 裡名叫 `run` 的鍵、job 層最後一個鍵與下一個 job 的鍵行尾的註解，神諭以前算成宣告，真外流因此被判『一致』（預設模式的漏報）。現在 step 的行範圍照 lint 修掉尾端的空白行與註解行，最後一個 step 的終點是序列自己的最後一行（檔案沒有結尾換行、dash 後面空幾格、字串裡有 U+2028 都一樣），行尾註解只認 step 自己的 `run:` 值之後。
 
 - **神諭：命令沒有執行不再判『一致』**（#97）。`test/oracle.py` 給 step 的環境比真 runner 窄，以前命令根本沒跑也判『一致』。五類各自的處理：
@@ -1292,8 +1302,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   對新邏輯跑了 10 個 mutation（只比單一 profile、部分相同就放行、跟著 symlink 的檔、跟著 symlink 的 `lenses/`、忽略多出來的檔、
   拿掉 OSError 處理、證明不了當成相同、取最後一份、空的不算相同、整個比對拿掉），每個都至少讓一條測試紅；兩條護欄各自
   有 mutation 讓它紅（忽略多出來的檔；拿掉 symlink 版本目錄的略過）。
-  本檔現為 65 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`）；其中 16 個是 #41 加的、3 個是上面讀不到／損壞那幾項的。
-  本檔現為 63 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`；其中 18 個是 #41 加的）。
+  本檔現為 67 個 case（`grep -c "^@test" test/pai-collect-lens-layers.bats`），含 #41 加的與上面讀不到／損壞那幾項的。
 
 ### Fixed（#56 —— `bin/pai-collect-lens-layers` 的 semver 與 `<profile>` 參數對齊 validator）
 

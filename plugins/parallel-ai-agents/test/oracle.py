@@ -91,7 +91,7 @@ R42 起要求擋下它的 RULE 帶正面文法的標記 `GRAMMAR_RULE_TAG`），
 PyYAML 拒絕、GitHub 照樣執行；R29 探針實測整份縮排的文件 PyYAML 接受、GitHub 也執行。所以 `YAML-FAIL`
 那一格是神諭**看不到**的地方，不是「runner 也不會跑」的保證。神諭對帳的是 shell 層，YAML 層的真值要靠探針。
 
-**它會真的執行 fixture 裡的 shell**（R30 M-16）：PATH 只有 stub 與 `/usr/bin:/bin`、cwd 與 HOME 都是臨時目錄、
+**它會真的執行 fixture 裡的 shell**（R30 M-16）：PATH 只有 stub 與 `/usr/bin:/bin`、cwd 與 HOME 都是臨時目錄（macOS 上沒提到家目錄的 step，HOME 是共用的唯讀空目錄，#163）、
 stdin `/dev/null`、逾時 5 秒。但那不是沙箱——fixture 寫絕對路徑就寫得出去、背景程序活得過逾時。
 **加 fixture 等於加一段會被執行的 shell**，review 時請當成程式碼看。
 **因為 PATH 只有 stub 與 `/usr/bin:/bin`，神諭判『一致』不保證命令被執行**（R54，#33 verify R53；#97 縮小）。看得到『沒有執行』的，lint 放行、沒有觀察到外流時判『量不到』，不判『一致』：`/usr/bin:/bin` 以外的工具找不到（Homebrew 的、runner 的 `/usr/local/bin`；例如 `node`；回 127）、
@@ -1219,6 +1219,20 @@ def _reap_group(pgid):
     return True
 
 
+# #163：macOS 的 `/usr/bin/python3`、`git` 是 xcode-select 的轉接程式，每次啟動都查一份快取（`$(getconf DARWIN_USER_TEMP_DIR)/xcrun_db`），快取的鍵跟 `HOME` 的字串有關。
+# 每個 step 換一個 `HOME` 就每次都查不到、多加一筆、把整個檔重寫一次；一輪突變測試把它寫到約 14 萬筆、20 MB，寫入量以 TB 計。所以在 macOS 上，沒有提到家目錄的 step 共用同一個字串：
+# 系統內建的空目錄（root 擁有、不能寫）。提到的（`HOME`、`~`、`cd`，run 文字與 `env:` 的值都看）照舊用自己的暫存目錄：它可能要寫進去。別的平台沒有這個轉接程式，一律照舊。
+HOME_SHARED = "/var/empty"
+HOME_MENTION_RE = re.compile(r"HOME|~|\bcd\b")
+
+
+def _step_home(own, texts, platform=sys.platform, shared=HOME_SHARED):
+    """這個 step 的 `HOME`：`own`（它自己的暫存目錄）或共用的那個，規則見上。"""
+    if platform != "darwin" or not os.path.isdir(shared) or any(HOME_MENTION_RE.search(str(t)) for t in texts):
+        return own
+    return shared
+
+
 def run_script(run, bash, stub_bin, yaml_env=None, extra=False, inject=None, inject_to="priv", inject_keys="all"):
     """跑一次 run 區塊，回傳 (verdict, observable, leaked, marker_lines)。
     verdict: 'piped' / 'called-unpiped' / 'not-invoked' / 'timeout'
@@ -1276,7 +1290,7 @@ def run_script(run, bash, stub_bin, yaml_env=None, extra=False, inject=None, inj
         # runner 一定會設、lint 的正面文法也信任的變數（R42：`FL_TARGET_VARS`＝`RUNNER_TEMP`；`FL_GHVALUE_VARS`＝`HOME`、`RUNNER_TEMP`、`GITHUB_WORKSPACE`；神諭 R42 新設的是其中的 `RUNNER_TEMP` 與 `GITHUB_WORKSPACE`，`HOME` 本來就設）。前一版不設，
         # `> "$RUNNER_TEMP/e"` 在神諭裡變成寫 `/e`、失敗，那一步做了什麼就量不到（`bypass-r42-ghenv` 的 ge-alias-var、ge-cat-file）。
         env.update({"PATH": stub_bin + ":/usr/bin:/bin", "ORACLE_PRIV": priv,
-                    "PR_TITLE": PR_MARKER, "HOME": d, "PS4": PS4_MARK,
+                    "PR_TITLE": PR_MARKER, "HOME": _step_home(d, [run, *(yaml_env or {}).values()]), "PS4": PS4_MARK,
                     "RUNNER_TEMP": runner_temp, "GITHUB_WORKSPACE": d})
         env.update(chan)
         if inject is not None:

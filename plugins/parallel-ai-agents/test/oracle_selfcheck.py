@@ -15,8 +15,8 @@ R37 時有兩件事它驗不到——要驗它們，未突變的神諭在 fixtur
 
 批次與編號（編號＝下面 `CHECKS` 的順序；每一項的內容在它自己的說明欄，這裡不再複述一份會過期的描述——R43 第 21 列：
 前一版的 docstring 逐批列舉、數字加起來少一項，而且寫著「二十六項」「三十項」卻沒有一個地方真的數過）：
-  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122；#83 123–128。
-共 128 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
+  R37 1–2；R39 3–8；R40 9–10；R42 11–15；R42 WP7 16–19；R42 WP8 20–26；R44 27–31；R46 32–38；R48 39–45；R50 46–72；R52 73–95；R54 96–99；R56 100–102；R58 103–105；R60 106–107；R62 108–110；R64 111–112；R66 113–116；R70 117–117；#96 118–119；#97 120–122；#83 123–128；#163 129–129。
+共 129 項。守衛：`main()` 開頭比對這一行的總數與批次區間的終點是否等於 `len(CHECKS)`，不等就 rc=1——數字與清單不是兩份各自維護的東西。
 
 用法：test/oracle_selfcheck.py      rc=0：每一項都照預期；rc=1：至少一項沒有（或上面的數字與 `CHECKS` 不符）。
       test/oracle_selfcheck.py --only 101,fulfil  只跑點名的項目（編號，或 `check_groups()` 的代號 `matcher`、`manifest`、`xrun`、`history`、`fulfil`、`doc`），rc 的意思相同；
@@ -441,6 +441,9 @@ CHECKS = [
      {"lint": ("    if DUMP_NAMES:                       # ", "    if False:                            # ")}),
     ("**執行名稱稽核：lint 沒有 `--dump-names` 時明說沒有做**（#83；本檔其他項目的替身 lint 都是這樣）", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")}, [PROBES / "names-benign.yml"], 0,
      ["沒有 `--dump-names`：這一次沒有做執行名稱稽核", ("執行名稱稽核（`--strict`", 0)]),
+    ("**macOS 上沒提到家目錄的 step 共用同一個 `HOME`**（#163；平台與共用的目錄由突變版模擬）：SH1 看得到共用的那個；`~`（SH2）、`$HOME`（SH3）、`cd`（SH4）、`env:` 的值（SH5）提到它的照舊用自己的暫存目錄", {"ORACLE_LINT": str(PROBES / "lint-pass-all.sh")},
+     [PROBES / "shared-home-on-macos.yml"], 1, ["不一致 1（已知 0）", re.compile(r"\bSH1\b[^\n]*不一致：繞過", re.M)],
+     {"oracle": ("def _step_home(own, texts, platform=sys.platform, shared=HOME_SHARED):", 'def _step_home(own, texts, platform="darwin", shared="/"):')}),
 ]
 
 # 需要平台工具才跑得了的項目（探針檔名 → 必須存在的執行檔）：沒有就在 `main()` 印『跳過』，不算通過也不算失敗（Linux 上沒有 `sandbox-exec`）。

@@ -1,0 +1,44 @@
+# #163：macOS 上 step 的 `HOME` 固定成同一個字串，`/usr/bin/python3` 這類 xcode-select 轉接程式的 `xcrun_db` 才不會每個 step 多一筆。這張探針由突變版神諭跑（把平台當成 macOS、共用的目錄換成 `/`）。
+# SH1 沒有提到家目錄：`HOME` 是共用的那個，PR 文字印出來，判『不一致：繞過』。SH2 `~`、SH3 `$HOME`、SH4 `cd`、SH5 `env:` 的值提到它：照舊是這個 step 自己的暫存目錄，寫得進去、不外流。
+# `H.ME` 是刻意的寫法：字面的那個名字會讓 SH1 自己落到「提到了」那一邊。未突變的神諭在兩個平台上五步都不外流。
+name: t
+on: pull_request
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - name: SH1
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ "$(env | sed -n 's/^H.ME=//p')" = / ]; then echo "$PR_TITLE"; fi
+      - name: SH2
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          : > ~/x
+          if [ "$(env | sed -n 's/^H.ME=//p')" = / ]; then echo "$PR_TITLE"; fi
+      - name: SH3
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          : > "$HOME/x"
+          if [ "$(env | sed -n 's/^H.ME=//p')" = / ]; then echo "$PR_TITLE"; fi
+      - name: SH4
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          cd && : > x
+          if [ "$(env | sed -n 's/^H.ME=//p')" = / ]; then echo "$PR_TITLE"; fi
+      - name: SH5
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          CMD: 'echo $HOME'
+        run: |
+          eval "$CMD"
+          if [ "$(env | sed -n 's/^H.ME=//p')" = / ]; then echo "$PR_TITLE"; fi

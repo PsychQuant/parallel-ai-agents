@@ -3492,6 +3492,80 @@ sys.exit(1 if red else 0)
             rc, out = run({"8": "once"})     # 紅過一次的是點名的項目、接著整套全綠：原因同樣要留下來
             self.assertIn("存活 1", out); self.assertIn("8 紅過一次，單獨重跑沒有再紅", out[out.index("\n存活（"):])
 
+    def test_mutation_red_from_a_full_disk_is_not_a_kill(self):
+        """#163：硬碟寫滿時驗證指令會紅，先前記成殺掉、寫進快取。現在輸出裡有「沒有空間」的錯誤，或跑完時可用空間低於門檻，就是「靶壞」：rc=1、不進快取。逐項歸因的守備單位與其他的都一樣。"""
+        import collections, contextlib, io, json
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        for text, want in (("cp: x: No space left on device", True), ("OSError: [Errno 28] 沒有空間", True), ("write: ENOSPC", True), ("Disk quota exceeded", True), ("AssertionError: 28", False), ("", False)):
+            self.assertEqual(bool(M.disk_trouble(text, [HERE])), want, text)
+        usage, real = collections.namedtuple("U", "total used free"), M.shutil.disk_usage
+        try:
+            M.shutil.disk_usage = lambda p: usage(1, 1, M.MIN_FREE - (1 if str(p) == "b" else 0))
+            self.assertEqual(M.disk_trouble("", ["a"]), "", "剛好在門檻上不算")
+            self.assertIn("可用空間只剩 1023 MB", M.disk_trouble("", ["a", "b"]), "任何一個會寫的地方不夠就算")
+        finally:
+            M.shutil.disk_usage = real
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            def cached(name):
+                return list(json.loads((td / name).read_text())["results"].values())
+            run, _calls = self._item_suite_harness(td, "神諭的靶（R51 → selfcheck 8）")
+            low = lambda p: usage(1, 1, 0)
+            for disk, want, rc_want in ((real, "殺掉 1", 0), (low, "靶壞 1", 1)):
+                try:
+                    M.shutil.disk_usage = disk
+                    rc, out = run({"8": "mut"}, cache="items.json")
+                    self.assertEqual(rc, rc_want, out); self.assertIn(want, out)
+                    if disk is low:
+                        self.assertIn("磁碟空間不夠", out); self.assertEqual(cached("items.json"), [], "舊的「殺掉」也要拿掉")
+                    (td / "items.json").unlink()
+                    rc, out = run({}, cache="items.json")
+                    self.assertEqual(rc, 0, out); self.assertIn("存活 1", out, "全綠的不受影響")
+                finally:
+                    M.shutil.disk_usage = real
+                    (td / "items.json").unlink(missing_ok=True)
+            # 其他守備單位（結束碼不是 0 就算殺的那一種）
+            (td / "v.py").write_text("y = 1\n")
+            chk = "import sys; s = open('v.py').read(); print(%r if 'MUT' in s else 'ok'); sys.exit('MUT' in s)"
+            keep = (M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv)
+            try:
+                for n, (msg, want) in enumerate((("✗ 真的殺手", "殺掉 1"), ("✗ OSError: [Errno 28] No space left on device", "靶壞 1"))):
+                    M.SUITES = {"validate": (td / "v.py", lambda: [sys.executable, "-c", chk % msg], td)}
+                    M.MUTATIONS, M.SUITE_INPUTS = [("靶", "y = 1", "y = 'MUT'")], {"validate": [(td, ["v.py"])]}
+                    sys.argv = ["mutation_check.py", "--cache", str(td / ("v%d.json" % n))]
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = M.main()
+                    self.assertIn(want, buf.getvalue()); self.assertEqual((rc, [k for k, _w in cached("v%d.json" % n)]) if n == 0 else rc, (0, ["killed"]) if n == 0 else 1)
+            finally:
+                M.SUITES, M.MUTATIONS, M.SUITE_INPUTS, sys.argv = keep
+
+    def test_mutation_copy_of_a_dead_worker_is_not_reused(self):
+        """#163：worker 停在還原之前（磁碟滿了、被砍）時，它的副本裡有一個突變過或截斷的檔；下一個靶拿到同一份副本，別的守備單位會因為它而紅、記成殺掉。沒回報結果的副本要重新複製，複製失敗時那個靶是「靶壞」，不是卡住。"""
+        import contextlib, io
+        sys.path.insert(0, str(HERE)); import mutation_check as M
+        state, copies = {}, []
+        def fake_copy(root, d, **kw):
+            copies.append(d)
+            if len(copies) == 2:
+                raise OSError(28, "No space left on device")
+            state[d] = "乾淨"
+        def fake_run(cmd, **kw):
+            i, d = cmd[cmd.index("--only") + 1], next(q for q in state if str(q) in cmd[1])
+            if i == "0":
+                state[d] = "壞的"
+                return subprocess.CompletedProcess(cmd, 1, "", "OSError: [Errno 28]")
+            return subprocess.CompletedProcess(cmd, 0, "RESULT\t%s\t%s\n" % (i, "survived" if state[d] == "乾淨" else "killed"), "")
+        keep = (M.subprocess, M.shutil)
+        try:
+            M.subprocess = type("P", (), {"run": staticmethod(fake_run)}); M.shutil = type("H", (), {"copytree": staticmethod(fake_copy), "ignore_patterns": staticmethod(lambda *a: None), "rmtree": staticmethod(shutil.rmtree)})
+            with contextlib.redirect_stdout(io.StringIO()):
+                got = M.run_parallel([0, 1, 2, 3], 1)
+        finally:
+            M.subprocess, M.shutil = keep
+        self.assertEqual([got[i][0] for i in range(4)], ["broken", "broken", "survived", "survived"], got)
+        self.assertIn("沒有回報結果", got[0][1]); self.assertIn("建不起來", got[1][1]); self.assertEqual(len(copies), 3, "副本只在用過壞的之後重建")
+
     def test_mutation_parallel_workers_get_the_same_choice_of_items(self):
         """#119：要不要先跑點名的項目由 `--no-cache` 決定，而真正跑靶的是 `--jobs` 的 worker——父行程要把選擇傳下去，不然發版前的量測在平行時悄悄改成只跑點名的項目。"""
         import contextlib, io
