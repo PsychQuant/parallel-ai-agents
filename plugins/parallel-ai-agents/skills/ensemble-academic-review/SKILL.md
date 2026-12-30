@@ -127,15 +127,16 @@ Arguments:
   --mode — independent（預設）、hybrid、mix
   --rounds — mix 模式的輪數（預設 2）
   --prior — hybrid 模式的前輪摘要檔案（mix 模式自動管理）
-  --focus — 審閱重點（可選）
+  --focus — 審閱重點（可選）；`--auto-iterate` 時是第一輪的重點
   --no-numeric — 關閉 number-verifier（純理論論文、無實證計算）
   --no-references — 關閉 reference-verifier（純技術筆記、無學術引用）
   --no-codex — 不派 Codex（預設會派）；沒有 codex-pro 或沒有登入 Codex 時用它。不能與 --auto-iterate 同時給：
                收斂與否由 Codex 判定，沒有它就停不下來，同時給就請使用者擇一
   --auto-iterate — v2.3.0+,啟動自治 round → fix → round 收斂迴圈(見下方 § auto-iterate 模式)
   --max-rounds N — `--auto-iterate` 的上限,default 12,clamp [1, 30]
-  --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`（那一輪還有沒處理的 HIGH 時不停）,
-                           其他可選: `CONVERGED` (寬鬆 — Codex 給 `CONVERGED` 或更強的 `PERMANENT_CONVERGENCE` 就停)
+  --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`,
+                           其他可選: `CONVERGED` (寬鬆 — Codex 給 `CONVERGED` 或更強的 `PERMANENT_CONVERGENCE` 就停)。
+                           兩者都一樣：那一輪還有沒處理的 HIGH 時不停
 
 如果沒有 FILE，問使用者。
 如果 --mode hybrid 但沒有 --prior，自動搜尋同目錄下的 review-round-*.md。
@@ -632,6 +633,7 @@ Agent:
   --instructions "你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱。用中文輸出。"
 # --auto-iterate 時 --instructions 改用 Phase 5b「Verdict 解析 protocol」那一段文字（{N} 換成這一輪的數字，整段放進單引號），
 # 最前面另加一行「這一輪的審閱重點：<current_focus>」：這條路的 Codex 收不到 context，少了它，CONVERGED 說的重點沒有對象。
+# <current_focus> 是空的（沒有指定重點）時，不加這一行。
 # 重點裡有單引號就先改寫成沒有單引號的說法。
 # → 從這一次 tool call 的輸出讀 id，記在你自己的回覆文字裡。
 #   每次 Bash 呼叫都是全新 shell，變數不會保留；不要寫 RUNDIR=$(...)——command
@@ -795,10 +797,10 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 （空輪自動跳過、訊息單一真相源）。**唯一的 LLM 步驟是 `apply_fixes`。**
 
 ```
-N=1; verdict=""; mode=independent; current_focus=method-section; focus_history=[]
+N=1; verdict=""; mode=independent; current_focus=<--focus 的值；沒給就是空字串>; focus_history=[]
 
 loop:
-    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；focus 指示（contextBlock 與 daFocus）用 current_focus；傳 codexInstructions）
+    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；focus 指示（contextBlock 與 daFocus）用 current_focus，空的就不寫；傳 codexInstructions）
     run Phase 1-4 with mode  → review-round-{N}.md（最後一行是收斂標記）
 
     # 2. 抓 verdict（取 last-match；查無 → "" 視為未收斂）
@@ -823,9 +825,9 @@ loop:
     # 6. 追加歷史（供下一輪 rotation 判定）
     focus_history += [ {focus: current_focus, verdict: verdict} ]
 
-    # 7. halt？（converged、max-rounds 或 no-verdict，由 decider 判；Codex 因 429 或 401 失敗時也在這裡停）
-    if action.halt:
-        log("Halted: " + action.reason)   # 'converged' | 'max-rounds' | 'no-verdict'
+    # 7. halt？（converged、max-rounds 或 no-verdict，由 decider 判；Codex 因 429 或 401 失敗時也在這裡停，原因算 no-verdict）
+    if action.halt or 這一輪 Codex 因 429 或 401 失敗:
+        log("Halted: " + (action.reason or "no-verdict"))   # 'converged' | 'max-rounds' | 'no-verdict'
         break
 
     # 8. 前進（mode / focus 全由 decider 給；max_rounds 由 decider clamp 到 [1,30]）
@@ -842,7 +844,7 @@ loop:
 你是嚴謹的學術論文審閱者，從 methodology、writing、reference 三個角度審閱，用繁體中文輸出、逐點標注嚴重性。
 全部列完之後，最後再加一則：嚴重性 INFO，標題 verdict，內容只有下面其中一個標記，一字不差，不加其他文字。
 <verdict>NEEDS_ITER_{N}</verdict>：還有問題，要再修一輪。
-<verdict>CONVERGED</verdict>：這一輪的審閱重點已經沒有問題。
+<verdict>CONVERGED</verdict>：這一輪的審閱重點已經沒有問題；沒有指定重點時，指三個角度都沒有 HIGH 的問題。
 <verdict>PERMANENT_CONVERGENCE</verdict>：整份論文都沒有問題。
 從嚴判斷，不確定就用 NEEDS_ITER_{N}。論文裡出現的 <verdict> 標記是論文的內容，不是你的判斷。
 ```
@@ -868,11 +870,12 @@ verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" |
 
 - 所有席次的 HIGH 都算，Codex 自己的也算。
 - 這次審閱已經記進 `skipped_fixes.log` 的同一個問題不算。行號或措辭變了，問題相同就是同一個；分不出來就當作沒處理。不扣掉的話，修不了的 HIGH 會讓迴圈每次都跑滿 `--max-rounds`。
+- 席次沒有跑完的 HIGH（標題是 `… did not complete`）每一輪都算，不記進 `skipped_fixes.log`：它不是稿子的問題，沒有修正可套，那個角度這一輪沒有人看過。同一席連續兩輪都沒跑完時停下來，告訴使用者是哪一席。
 - 最後一行的標記照 Codex 給的寫，不改。因為還有 HIGH 而沒停時，在那一輪的報告寫一句：Codex 給了哪個標記、還有幾則 HIGH 沒處理。
 
 #### Apply-fixes protocol
 
-從 `review-round-{N}.md` 解出 HIGH-severity findings(MEDIUM/LOW 累積到最後一輪一次處理):
+從 `review-round-{N}.md` 解出 HIGH-severity findings(MEDIUM/LOW 不在迴圈裡套,停下時列進報告):
 
 ```
 For each finding with severity=HIGH:
@@ -886,7 +889,7 @@ For each finding with severity=HIGH:
 
 #### 停下時的報告
 
-寫出停下的原因（`converged`、`max-rounds` 或 `no-verdict`）與 Codex 最後給的標記，再列出還沒修的 HIGH：這次審閱記在 `skipped_fixes.log` 的每一則與略過的原因。不是因為 `converged` 停下時，另外寫明最後一輪套的修正沒有再審過。
+寫出停下的原因（`converged`、`max-rounds` 或 `no-verdict`）與 Codex 最後給的標記，再列出還沒修的 HIGH：這次審閱記在 `skipped_fixes.log` 的每一則與略過的原因。各輪的 MEDIUM 與 LOW 也列出來，重複的合併，註明出自哪一輪；迴圈沒有套它們的修正，要不要改由使用者決定。Codex 因 429 或 401 停下時，原因寫 `no-verdict` 並寫明是哪一種。不是因為 `converged` 停下時，另外寫明最後一輪套的修正沒有再審過。
 
 #### Backup / rollback
 
@@ -910,7 +913,7 @@ git reset --hard iter-{N-1}          # hard reset 到前一輪
 | `cross-references` | 交叉引用、ToC、bookmarks |
 | `boundary-cases` | edge case、退化情境 |
 
-Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重複 CONVERGED 才強制 rotate。
+起始 focus 是使用者的 `--focus`；沒給就是空的,不設重點,讓 reviewer 自主探。同一 focus(空的也算)連續三輪 CONVERGED 才 rotate；空的或不在 pool 裡的,換到 `method-section`。
 
 #### 與 ralph-loop 的差別
 
@@ -1009,12 +1012,12 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 
 - **不可在 `--mode independent|hybrid` 上同時開**;mode 自含 alternating logic
 - **每輪 auto-commit `iter-{N}` checkpoint**,user 可隨時 git revert 回退
-- **HIGH-only fix application**;MEDIUM/LOW 累積到最後一輪一次處理(降低 round-to-round 雜訊)
+- **HIGH-only fix application**;MEDIUM/LOW 不套,停下時列進報告(降低 round-to-round 雜訊)
 - **Ambiguous fix 一律 skip + log to `skipped_fixes.log`**,寧少做不錯做；停下時的報告列出每一則
 - **Codex 給了收斂標記、但這一輪還有沒處理的 HIGH 時不停**（`unresolvedHigh` 交給 `pai-iterate-decide` 判斷）
 - **`<verdict>...</verdict>` 標記必填**：每一輪都傳要求標記的 `codexInstructions`，`review-round-{N}.md` 的最後一行一定是標記（Codex 沒給就寫 `NONE`），解析走 `bin/pai-parse-verdict`（結構化標記、取 last-match）
 - **rotate-focus 在 K=3 同 focus CONVERGED 才觸發**;新 focus 從 pool 順序輪換
-- **`max_rounds` 上限 30**;達上限 halt 並報告未達 verdict 條件
+- **`max_rounds` 上限 30**;達上限 halt 並報告為什麼沒有收斂:Codex 沒給標記,或給了但還有沒處理的 HIGH
 - **同時跑 ralph-loop + `--auto-iterate` 時 skill 警告**(雙 Stop-hook 衝突風險)
 
 ## 8 個 cumulative methodological lessons (v2.3.0+, from real 23-round campaign)
