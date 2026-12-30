@@ -81,6 +81,30 @@ profile() {
   [ "$n" -ge 2 ]
 }
 
+# 文件與錯誤訊息叫人加或拿掉 --codex 的，只能是真的有這個旗標的 skill
+@test "#49 --codex 的說法只點名有這個旗標的 skill：何時解析、CLAUDE.md、錯誤訊息" {
+  local f s n=0 when msg claude nl=$'\n'
+  # 以標點切成一句一行（tr 在 Linux 上以位元組計，切不了全形標點）
+  when="$(awk '/^## 何時解析/ {f=1; next} /^## / {f=0} f' "$PLUGIN/references/codex-governance.md")"
+  when="$(grep -F -- '`--codex` 才開' <<<"${when//；/$nl}")"
+  claude="$(grep -F -- '以 --codex 開' "$PLUGIN/CLAUDE.md")"
+  claude="$(grep -F -- '以 --codex 開' <<<"${claude//，/$nl}")"
+  run --separate-stderr resolve
+  msg="$(grep -F -- '拿掉 --codex' <<<"${stderr//，/$nl}")"
+  [ -n "$when" ] && [ -n "$claude" ] && [ -n "$msg" ]
+  for f in "$PLUGIN"/skills/ensemble-*/SKILL.md; do
+    s="$(basename "$(dirname "$f")")"; s="${s#ensemble-}"
+    if grep -m1 '^argument-hint:' "$f" | grep -qE -- '\[--codex\]'; then
+      n=$((n + 1))
+      [[ "$when" == *"ensemble-$s"* && "$claude" == *"$s"* && "$msg" == *"$s"* ]] || { echo "沒有點名 $s"; return 1; }
+    else
+      [[ "$when" != *"ensemble-$s"* && "$claude" != *"$s"* && "$msg" != *"$s"* ]] || { echo "$s 沒有 --codex"; return 1; }
+    fi
+  done
+  [ "$n" -ge 2 ]
+  [[ "$when$claude$msg" != *"其他 skill"* ]]
+}
+
 @test "#49 README 寫出用到 Codex 的前置需求：codex-pro 的兩步安裝、Codex 登入，以及 --no-codex" {
   local r="$PLUGIN/../../README.md"
   grep -qE '^ *\/plugin marketplace add PsychQuant\/codex-pro$' "$r"

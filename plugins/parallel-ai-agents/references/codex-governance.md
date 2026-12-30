@@ -4,7 +4,7 @@ pai 自家 skills 的 codex leg（cross-model lens）**深度整合 codex-pro �
 
 ## 何時解析
 
-**僅當該次呼叫 `codexEnabled: true`**：`ensemble-code-review` 與 `ensemble-academic-review` 預設就開，`--no-codex` 關掉；其他 skill 預設不開，`--codex` 才開。codexEnabled=false 的路徑不查 codex-pro、無此依賴。
+**僅當該次呼叫 `codexEnabled: true`**：`ensemble-code-review` 與 `ensemble-academic-review` 預設就開，`--no-codex` 關掉；`ensemble-compose` 與 `ensemble-eval` 預設不開，`--codex` 才開；`ensemble-minutes-review` 沒有旗標，使用者要求時才把 `codexEnabled` 改成 `true`；`ensemble-lecture-review` 不派 Codex。codexEnabled=false 的路徑不查 codex-pro、無此依賴。
 
 ## 解析流程
 
@@ -23,7 +23,7 @@ if [ ! -f "$CP_DEFAULTS" ] || [ "$(printf '%s\n%s\n' "$MIN_CODEX_PRO" "$CP_VER" 
   echo "  已經裝了但太舊，也是兩步（先更新 marketplace 目錄，否則會說已經是最新版）：" >&2
   echo "    claude plugin marketplace update codex-pro" >&2
   echo "    claude plugin update codex-pro@codex-pro" >&2
-  echo "  或不用 Codex：code-review、academic-review 加 --no-codex，其他 skill 拿掉 --codex（codexEnabled=false，不需要 codex-pro）" >&2
+  echo "  或不用 Codex：code-review、academic-review 加 --no-codex，compose、eval 拿掉 --codex，minutes-review 不加 Codex 那一席（codexEnabled=false，不需要 codex-pro）" >&2
   exit 1
 fi
 
@@ -88,7 +88,7 @@ printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 
 > **連動點**：`test/codex-governance.bats` 與 `test/codex-profile.bats` 都從本檔抽出上面這段實際執行，沒有另抄一份。改了這一段，再看兩支 bats 的期望值。
 
-> **兩種 codex-pro**：0.11.0 起附有契約 2.0.0 的解析器 `references/resolve_profile.py`（codex-pro#18、#19），上面的命令直接用它，所以從子目錄跑也讀得到 repo root 的 `profile.yaml`，key 重複、不認得或值加了引號時會停下並指出行號，與 codex-pro 自己的 skill 解析出同一個值。看的是那個檔在不在，不是版本號。後半段只留給沒有它的 codex-pro（契約 1.x），那裡的 project 層只看目前目錄，重複的 key 取第一個。
+> **兩種 codex-pro**：契約 2.0.0 起附有解析器 `references/resolve_profile.py`（codex-pro#18、#19），上面的命令直接用它，所以從子目錄跑也讀得到 repo root 的 `profile.yaml`，key 重複、不認得或值加了引號時會停下並指出行號，與 codex-pro 自己的 skill 解析出同一個值。看的是那個檔在不在，不是 plugin 版本：同樣是 0.11.0，2026-11-12 發行的那一份還是契約 1.2.0，沒有解析器（契約版本寫在它的 `references/defaults.json` 的 `contract_version`）。後半段只留給沒有它的 codex-pro（契約 1.x），那裡的 project 層只看目前目錄，重複的 key 取第一個。
 
 成功時 stdout 恰好兩行：`CODEX_MODEL=<值>`、`CODEX_EFFORT=<值>`。每次 Bash 呼叫都是新的 shell，變數不會留到下一次，所以把印出的**字面值**寫進 Workflow args `codexModel` / `codexEffort`（#22 契約），或寫進直呼 `bin/codex-call` 的 `--model` / `--effort`。
 

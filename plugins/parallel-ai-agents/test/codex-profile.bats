@@ -8,7 +8,7 @@
 # 斷言解析出來的字面恰好是 wire 要的值，把格式漂移擋在 CI。
 #
 # 作用半徑（verify PR #51 finding #2）：沒有附解析器的 codex-pro（契約 1.x），project 層只看目前目錄的
-# `./.codex-pro/profile.yaml`，只有 cwd = repo root 時那個 profile 才生效；0.11.0 起由 codex-pro 自己的解析器往上找。
+# `./.codex-pro/profile.yaml`，只有 cwd = repo root 時那個 profile 才生效；契約 2.0.0 起由 codex-pro 自己的解析器往上找。
 # 本檔測的是 1.x 那一段，用 codex-pro 解析器的那一段在 codex-governance.bats。
 # 本檔用 git toplevel 定位 profile，是刻意比解析器寬：測的是「檔案內容合規」，不是「任何 cwd 都讀得到」。
 #
