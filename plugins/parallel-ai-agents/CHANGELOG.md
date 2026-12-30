@@ -324,6 +324,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 欄位數沒有超過 header 時（focus 只多一個逗號，或左引號前多一個空白），後半句會掉進 `needsSrt`／`override`。這兩欄現在只收
     `1`／`true`／`yes`、`0`／`false`／`no` 與空白，其他值 exit 1 並點名第幾列、哪一欄；原本當成 false 照收，`validate.py` 只印警告。
     **原本在這兩欄寫 `on`、`y`、`x` 之類的個人 CSV 會整份載不進來**，照訊息改掉就好。
+    訊息只印值的前 40 字與前五處：認不得的多半是整段後半句，而五個 skill 會把這則訊息原文印進報表。
     仍然看不出來的：後半句剛好是這幾個值之一，例如 `key,看 A, true`。
   - 含 NUL 的檔一律 exit 1。`csv` 模組從 Python 3.11 起照收，之前拒收。
 - **報表不再印出帳號名（#41）**。collector 的警告與「本機可刪」提示寫的是個人 CSV 的完整路徑，skill 會原文印進報表，貼到 issue 或 PR 就公開了。

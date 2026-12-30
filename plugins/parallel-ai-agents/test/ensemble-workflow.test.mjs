@@ -4778,6 +4778,15 @@ test('#41 報表段的例外：compose 的 --include 與 --lens-file、maxAgents
   const twice = await runEnsemble({ file: '/x', codexEnabled: false, profile: 'custom', includeLenses: ['lecture.completeness', 'minutes.completeness'] }, captureLenses().impl)
   assert.deepEqual(twice.stats.lensProvenance.filter((p) => p.action === 'ignored'), [{ key: 'completeness', origin: 'include', action: 'ignored' }])
   assert.match(layers, /沒派出的 lens 要列出來[\s\S]*`origin` 是 `include` 的（只有 `ensemble-compose` 有）/)
+  // 兩條都要時換一個 key 重派：同名的內建 lens 只有兩條 completeness，都要逐字稿。`--lens` 的寫法帶不出 needsSrt，派出的那條不會對照逐字稿
+  const renamed = async (extra) => {
+    const { seen, impl } = captureLenses()
+    await runEnsemble({ file: '/x', srtFile: '/s.srt', codexEnabled: false, profile: 'lecture', customLenses: [{ key: 'minutes-completeness', focus: 'F', ...extra }] }, impl)
+    return seen.find((s) => s.key === 'minutes-completeness').prompt
+  }
+  assert.doesNotMatch(await renamed({}), /\/s\.srt/)
+  assert.match(await renamed({ needsSrt: true }), /\/s\.srt/)
+  assert.match(layers, /⚠️ --include 的 lens[^\n]*focus 與 needsSrt 抄進 --lens-file 的 CSV/)
 
   // maxAgents：個人那條標了 override、佔內建的位置，內容相同的 pack 那條排在尾端先被切掉 → 提示說的「它照跑」不成立，
   // 照著刪掉個人那條，這份內容就沒有人審

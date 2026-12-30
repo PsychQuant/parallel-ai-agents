@@ -865,6 +865,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_hidden_characters_are_the_same_set_everywhere(self):
         """「看不見、但 `isprintable()` 說可以印」的字元寫在三支工具裡；engine 遮外部文字時去掉的，key 檢查也要全部擋得到。"""
+        import unicodedata
         import validate as V
         main = REPO / "plugins/parallel-ai-agents"
         lines = {p.name: re.findall(r"^HIDDEN = .+$", p.read_text(encoding="utf-8"), re.M)
@@ -872,7 +873,7 @@ class ValidateTest(unittest.TestCase):
         self.assertEqual({len(v) for v in lines.values()}, {1}, lines)
         self.assertEqual(len({v[0] for v in lines.values()}), 1, lines)
         for c in map(chr, range(0x110000)):
-            if V.HIDDEN.match(c):
+            if V.HIDDEN.match(c) and unicodedata.category(c) != "Cn":     # Cn：這一版 Python 還沒收錄（U+180F 到 3.11 才有），本來就印不出來
                 self.assertTrue(c.isprintable(), f"U+{ord(c):04X} 由 isprintable() 擋，不用列")
         js = (main / "workflows/ensemble-workflow.js").read_text(encoding="utf-8")
         classes = re.findall(r"\.replace\(/(\[\\u(?:00AD|\{E0000\}).*?\])/gu?, ''\)", js)

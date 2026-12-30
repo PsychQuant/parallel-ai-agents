@@ -133,7 +133,8 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 配對的前提 —— harness 在下列情況**不留** provenance 條目，配對會錯位：
 (a) 該 key 在 `disableLenses` 裡；(b) 該條的 `key` 或 `focus` 不是字串、或 `trim()` 後為空
 （`workflows/ensemble-workflow.js` 的 `customs` 過濾，安靜丟掉、不警告）。
-因此先拿掉 `action === "dropped"` 的條目（見下），再比條數：令 `N` = `customLenses` 條數、`C` = `origin === "custom"` 的條目數。
+因此先拿掉 `action === "dropped"` 的條目（見下），`customLenses` 也先拿掉 key 在本輪 `disableLenses` 裡的那幾條（`ensemble-academic-review` 的停用旗標），
+再比條數：令 `N` = `customLenses` 剩下的條數、`C` = `origin === "custom"` 的條目數。
 
 - `C === N` → 依序配對。
 - `N > 0` 且 `C === 0` → 這**不是**歸屬問題，是層 ②③ 整批沒進 harness（典型成因：`customLenses` 被傳成
@@ -154,9 +155,12 @@ pack 與 user 的拆分**不能**直接從 `stats.lensProvenance` 讀：harness 
 **沒派出的 lens 要列出來。** `action === "ignored"` 的條目（和排在前面的 lens 撞名，一個 agent 都沒派）在 `warnings` 之後逐條印，句尾寫做得到的辦法：
 
 - `origin === "custom"`：`⚠️ <來源> 的 lens「<key>」與既有 lens 撞名且沒標 override，本次沒有派出；<怎麼辦>`。來源依上面的配對
-  （`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key、不寫怎麼辦。來自 CSV 的（`pack`、`user`、`--lens-file`）寫
-  `要取代它就在 CSV 那一列標 override`；以 `--lens` 給的沒有地方標，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
-- `origin` 是 `include` 的（只有 `ensemble-compose` 有）：`⚠️ --include 的 lens「<key>」與排在前面的 lens 撞名，本次沒有派出；要跑這一條就拿掉先到的那條同名 lens，兩條都要就用 --lens 換一個 key`。
+  （`pack`／`user`；沒有 `_layer` 的是 `--lens`／`--lens-file`），配不了對就只印 key、不寫怎麼辦。`user` 與 `--lens-file` 的寫
+  `要取代它就在 CSV 那一列標 override`；`pack` 的 CSV 是安裝出來的副本，改了也留不住，寫 `要取代它就把那一列抄進 --lens-file 的 CSV 並標 override`
+  （沒有這個旗標的 skill 寫 `抄進 ~/.claude/pai-lenses/<profile>.csv 並標 override`）；
+  以 `--lens` 給的沒有地方標，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
+- `origin` 是 `include` 的（只有 `ensemble-compose` 有）：`⚠️ --include 的 lens「<key>」與排在前面的 lens 撞名，本次沒有派出；要跑這一條就拿掉先到的那條，或把這一條的 focus 與 needsSrt 抄進 --lens-file 的 CSV（同一個 key 標 override 是取代，換一個 key 是兩條都跑）`。
+  不要叫人改用 `--lens`：它沒有地方標 `needsSrt`，會派出一條不對照逐字稿的 `completeness`。抄過去的那條不帶 `lecture.completeness` 另有的「講義沒寫到就標 HIGH」，要的話一併寫進 focus。
   先到的就是同一條內建 lens 時（例如 `--base code --include code.security`）它已經跑了，不印。這些條目不參與上面 `customLenses` 的配對，也不算進 `C`。
 
 報表上**實際印出來**的「提示：」（§5）已經點名的個人 lens 不重複列。照 §5 不印的提示不算，那條照列。

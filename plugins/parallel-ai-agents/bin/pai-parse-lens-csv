@@ -40,6 +40,11 @@ def _flag(value):
     return FLAGS.get(str(value or "").strip().lower())
 
 
+def _shown(value):
+    """訊息裡的值只取開頭：認不得的多半是 focus 的後半句，可以很長，而這則訊息會整段進報表。"""
+    return repr(value if len(value) <= 40 else value[:40] + "…")
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):      # 輸出固定是 UTF-8，不跟著語系變
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -61,7 +66,7 @@ def main():
                 overflow.append(str(n))
                 continue
             flags = {name: _flag(row.get(name)) for name in ("needsSrt", "override")}
-            odd += [f"第 {n} 列的 {name} 是 {row[name]!r}" for name, on in flags.items() if on is None]
+            odd += [f"第 {n} 列的 {name} 是 {_shown(row[name])}" for name, on in flags.items() if on is None]
             key = (row.get("key") or "").strip(_BLANK)
             focus = (row.get("focus") or "").strip(_BLANK)
             if key and focus:
@@ -76,7 +81,8 @@ def main():
         print(f"第 {'、'.join(overflow)} 列（header 是第 1 列）的欄位數多於 header —— 多半是 focus 裡的逗號"
               "沒有用雙引號包起來，那會讓 focus 被截斷、後面的欄位錯位", file=sys.stderr)
     if odd:
-        print(f"{'、'.join(odd)}（header 是第 1 列），不是可辨識的真假值（1／true／yes 或 0／false／no、空白）—— "
+        more = f" 等 {len(odd)} 處" if len(odd) > 5 else ""
+        print(f"{'、'.join(odd[:5])}{more}（header 是第 1 列），不是可辨識的真假值（1／true／yes 或 0／false／no、空白）—— "
               "多半是 focus 裡有逗號：focus 要整段用雙引號包住，逗號與雙引號之間不留空白", file=sys.stderr)
     if overflow or odd:
         return 1

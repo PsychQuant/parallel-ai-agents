@@ -187,6 +187,21 @@ assert d=={"a":(True,None),"b":(None,True)}, d
   [[ "$output" == *"override 是 'maybe'"* ]]
 }
 
+@test "認不得的值很長或很多列時，訊息只取開頭與前五處（訊息會整段進報表）（#41）" {
+  python3 - "$CSV" <<'PY'
+import sys
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    f.write("key,focus,needsSrt,override\n")
+    for i in range(9):
+        f.write(f"k{i},看熱路徑,{'後' * 3000}尾,\n")
+PY
+  run "$BIN" "$CSV"
+  [ "$status" -eq 1 ]
+  [ "$(printf '%s' "$output" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8")))')" -lt 700 ]
+  [[ "$output" == *'第 2 列的 needsSrt'*'第 6 列的 needsSrt'*'等 9 處'*'focus 要整段用雙引號包住'* ]]
+  [[ "$output" != *'第 7 列'* && "$output" != *尾* ]]
+}
+
 @test "含 NUL → exit 1（各版 Python 的 csv 模組不一致，這裡一律拒收）" {
   printf 'key,focus\nperf,"查\0效能"\n' > "$CSV"
   run "$BIN" "$CSV"
