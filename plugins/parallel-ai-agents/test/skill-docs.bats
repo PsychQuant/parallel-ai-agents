@@ -157,7 +157,8 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
     [[ "${p%%背書*}" == *"\`$k\`"* ]] || { echo "沒寫到 $k"; return 1; }
   done
   [ "$n" -ge 3 ]
-  grep -F '**要加 Codex 那一席**' "$f" | grep -qE '\.docx.*文字檔.*`file`.*原檔'
+  grep -F '**要加 Codex 那一席**' "$f" | grep -qE '`\.docx` 要照 Phase 0 給轉出的文字檔'
+  grep -E '^- `MINUTES_FILE`' "$f" | grep -qE '原檔.*指紋命令的 `DOCS`'
 }
 
 @test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {

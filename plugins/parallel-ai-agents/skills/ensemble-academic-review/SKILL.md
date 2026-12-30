@@ -785,7 +785,7 @@ TaskUpdate: "Final: merge all rounds" → in_progress
 N=1; verdict=""; mode=independent; current_focus=method-section; focus_history=[]
 
 loop:
-    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；focus 指示用 current_focus；傳 codexInstructions）
+    # 1. 跑一輪（mode 首輪 independent，之後用上一輪 decider 的 nextMode；focus 指示（contextBlock 與 daFocus）用 current_focus；傳 codexInstructions）
     run Phase 1-4 with mode  → review-round-{N}.md（最後一行是收斂標記）
 
     # 2. 抓 verdict（取 last-match；查無 → "" 視為未收斂）
