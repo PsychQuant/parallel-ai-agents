@@ -52,7 +52,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 
 ### Phase 0：解析輸入
 
-- `MINUTES_FILE`：會議記錄（`.tex` / `.md` / `.docx`）
+- `MINUTES_FILE`：會議記錄（`.tex` / `.md` / `.docx`）。`.docx` 先取出文字，逐字存成 `mktemp -d` 目錄裡的 UTF-8 `<原檔名>.md`，指紋的 `$FILE` 與 args 的 `file` 都用這個檔：codex-call 只收 UTF-8 的文字檔，開 Codex 時給原檔，那一席一定失敗。要改的仍是原檔；審完、不接回時刪掉這個目錄
 - `--srt`：**必要**。逐字稿路徑。沒有逐字稿就沒有權威來源，此時應拒絕執行而非降級——
   無來源的「審閱」只會產生看起來合理的臆測
 - `--docs`：佐證文件路徑，逗號分隔（來函、開會通知、議程、前次會議的記錄或溯源檔）
@@ -74,7 +74,7 @@ DA 專門盯三種安靜的偏移：把個別發言寫成全體共識、把條�
 >
 > **暫存檔（#137）**：席次要執行或重現東西時，暫存檔放在 engine 指定的 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，回報前自己刪掉；run 結束時另外多派一個 `scratch-cleanup` agent 再清一次（不算在 `maxAgents` 與 `stats.agents`）。沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO、`stats.scratch.cleaned` 為 false，照那則 INFO 寫的位置手動刪。位置、規則與清不到的情形見 `references/scratch-directory.md`。
 >
-> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE" "$SRT_FILE" ${DOCS[@]+"${DOCS[@]}"}` 的輸出，輸入是 `file`（會議記錄）、`srtFile`（逐字稿）與 `contextBlock` 列出的每一個佐證文件。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
+> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE" "$SRT_FILE" ${DOCS[@]+"${DOCS[@]}"}` 的輸出，輸入是 `file`（會議記錄）、`srtFile`（逐字稿）與 `contextBlock` 列出的每一個佐證文件。命令裡的變數都換成路徑的字面值（照 `shlex.quote` 加引號），沒有的選填輸入就不寫：每次 Bash 呼叫都是新的 shell，上一次設的變數已經不在，而選填的輸入沒設時工具照樣以 0 結束，hash 默默少算那個檔。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 ```javascript
@@ -104,8 +104,10 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 
 ### Phase 3：讀結果
 
-回傳 `{ findings, verdict, stats }`。`stats.agents` 應等於 lens 數 × replicas + DA；
-**明顯偏少就是有 agent 死掉或 profile 沒吃到**，先查 `journal.jsonl` 再解讀 findings。
+回傳 `{ findings, verdict, stats }`。解讀 findings 之前，先確認每一席都跑完了：
+
+- 看 `stats.reviewers` 每一席的 `ok` 與 `stats.daOk`。有 `false` 就在報告裡寫出是哪個 lens 的幾席沒跑完，原因查 `journal.jsonl`。`replicas` 大於 1 時，一個 lens 只要有一席跑完就不會有 HIGH「… lens did not complete」，`verdict` 照樣可以是 `PASS`，所以不能只看 findings。
+- **`stats.agents` 是派出的席次數**（lens 數 × replicas + DA，開 Codex 時再加 1），席次失敗時不會變少，不能拿來判斷有沒有席次沒跑完。它是 0 才表示 profile 沒吃到。
 
 ### Phase 4：處置
 

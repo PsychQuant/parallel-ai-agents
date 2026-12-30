@@ -296,6 +296,22 @@ test('#124 重派救回的席次，它的 finding 進最終結果，也進 devil
   }
 })
 
+test('#124 stats.agents 是派出的席次數，席次失敗時不變；minutes 的 SKILL 叫人看 stats.reviewers 與 stats.daOk，不看它', async () => {
+  const args = { profile: 'minutes', file: '/tmp/m.md', srtFile: '/tmp/s.srt', codexEnabled: false, replicas: 2 }
+  const ok = (await runEnsemble(args, allPass)).stats
+  const dead = await runEnsemble(args, async (_p, o) => (/#1$/.test(o.label) ? null : { findings: [] }))
+  assert.equal(ok.agents, 4 * 2 + 1)
+  assert.equal(dead.stats.agents, ok.agents, 'stats.agents 會因為席次失敗而變少了：minutes 的 SKILL 要跟著改')
+  assert.equal(dead.verdict, 'PASS', '前提不成立：每個 lens 還有一席完成，不該擋 verdict')
+  assert.equal(dead.stats.reviewers.filter((r) => !r.ok).length, 4)
+  assert.equal((await runEnsemble(args, skip('devils-advocate'))).stats.daOk, false)
+  const md = readFileSync(join(__dirname, '..', 'skills', 'ensemble-minutes-review', 'SKILL.md'), 'utf8')
+  const phase3 = md.slice(md.indexOf('### Phase 3'), md.indexOf('### Phase 4'))
+  assert.match(phase3, /看 `stats\.reviewers` 每一席的 `ok` 與 `stats\.daOk`/)
+  assert.match(phase3, /`stats\.agents` 是派出的席次數[^。]*席次失敗時不會變少/)
+  assert.ok(!phase3.includes('明顯偏少'), 'SKILL 仍叫人用 stats.agents 判斷有沒有席次沒跑完')
+})
+
 test('#124 lens 連續失敗兩次（reject、null 或各一次）：維持 HIGH integrity（fail-closed），只重派一次，retriedSeats 標 recovered:false', async () => {
   const boom2 = new Error('ECONNRESET')
   for (const errs of [[boom2, boom2], [null, null], [boom2, null], [null, boom2]]) {
@@ -1152,6 +1168,32 @@ test('#116 contextBlock 只給 reviewer 與 codex 席次，devil\'s-advocate 收
   assert.ok(mixed.seen.get('review:terms').includes(srt) && !mixed.seen.get('review:terms').includes('標記為 HIGH'))
   assert.ok(!m.seen.get('devils-advocate').includes(srt), "devil's-advocate 收到了逐字稿路徑：參數說明要跟著改")
   assert.match(header, /not srtFile, not contextBlock, not contextFile/, '參數說明沒有寫 devil\'s-advocate 拿不到 srtFile 與 contextFile')
+})
+
+test('#116 devil\'s-advocate 只看得到 finding 的嚴重度與標題，daFocus 取代預設；skill 與 engine-dispatch.md 照這樣寫', async () => {
+  const reply = (label) => (label.startsWith('review:') ? { findings: [{ severity: 'HIGH', title: '標題-116', file: '/檔-116', line: 7, body: '內文-116' }] } : { findings: [] })
+  const da = (await promptsFor(BASE, reply)).seen.get('devils-advocate')
+  assert.ok(da.includes('[HIGH] 標題-116'), "devil's-advocate 沒有看到標題")
+  assert.ok(!da.includes('內文-116') && !da.includes('/檔-116'), "devil's-advocate 看得到內文了：文件寫「沒有內文」，兩邊要一起改")
+  const dflt = '反駁前三個 reviewer'
+  assert.ok(da.includes(dflt), '前提不成立：預設的 daFocus 換了文字')
+  const own = (await promptsFor({ ...BASE, daFocus: '自己的-116' })).seen.get('devils-advocate')
+  assert.ok(own.includes('自己的-116') && !own.includes(dflt), 'daFocus 不再取代預設：文件叫人先照抄預設的文字，要一起改')
+  const root = join(__dirname, '..')
+  const md = (p) => readFileSync(join(root, p), 'utf8')
+  const heading = "devil's-advocate 收得到什麼"
+  const section = md('references/engine-dispatch.md').split('\n## ').find((s) => s.startsWith(heading))
+  assert.ok(section && section.includes('`PROFILES.<profile>.daFocus`') && /`contextBlock`、`contextFile` 的內容與逐字稿都不給它/.test(section), 'engine-dispatch.md 沒有寫 devil\'s-advocate 收得到什麼')
+  for (const [skill, what] of [['code-review', /帶 `--pr` 時[^。]*帶 `--focus` 時[^。]*`daFocus`/], ['academic-review', /帶 `--focus` 時[^。]*`daFocus`/], ['lecture-review', /學生的程度與目標也寫進 `daFocus`/]]) {
+    const text = md(`skills/ensemble-${skill}/SKILL.md`)
+    assert.match(text, /^ *"daFocus": /m, `${skill} 的 args 範本沒有 daFocus`)
+    const line = text.split('\n').find((l) => l.startsWith('   - **`daFocus`**'))
+    assert.ok(line && line.includes('收不到 `contextBlock`（#116）') && line.includes(`「${heading}」`), `${skill} 沒有寫 devil's-advocate 收不到 contextBlock、該怎麼做`)
+    assert.match(line, what, `${skill} 沒有寫什麼時候要寫進 daFocus`)
+  }
+  for (const p of ['CLAUDE.md', ...['code', 'academic', 'lecture', 'minutes'].map((s) => `skills/ensemble-${s}-review/SKILL.md`), 'skills/ensemble-compose/SKILL.md']) {
+    assert.ok(!md(p).includes('完稿'), `${p} 仍寫 devil's-advocate 讀「完稿」，它只拿到標題`)
+  }
 })
 
 test('#116 checkpoint 開啟時 devil\'s-advocate 的 checkpoint 命令含 contextFile 的路徑：提示交代那只用來雜湊、不在 artifact 清單裡的不要打開', async () => {

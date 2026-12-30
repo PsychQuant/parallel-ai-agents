@@ -86,6 +86,24 @@ copy_docs() {
   [ "$bad" -eq 0 ]
 }
 
+@test "CHANGELOG：同一條底下沒有兩個開頭 40 字相同的子項（合併時新舊兩版都留下來就會這樣）" {
+  run python3 -I -c 'import re, sys
+stack, seen, bad = [], {}, 0
+for n, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
+    if line.startswith("#"): stack = [(-1, n)]
+    m = re.match(r"( *)- (.{40})", line)
+    if not m: continue
+    depth = len(m[1])
+    while stack and stack[-1][0] >= depth: stack.pop()
+    key = (stack[-1][1] if stack else 0, m[2])
+    if key in seen: print("第", seen[key], "行與第", n, "行：", m[2]); bad = 1
+    seen[key] = n
+    stack.append((depth, n))
+sys.exit(bad or len(seen) < 100)' "$PLUGIN/CHANGELOG.md"
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
 @test "ensemble-compose 的內建 lens 表與 references/builtin-lenses.csv 逐條相同（#85）" {
   python3 -I -c 'import csv, sys
 for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
@@ -95,7 +113,7 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   diff "$BATS_TEST_TMPDIR/catalog" "$BATS_TEST_TMPDIR/table"
 }
 
-@test "ensemble-academic-review：全文由 file 給，不放進 contextBlock；.docx 與 .pdf 先轉成文字檔（#117）" {
+@test "ensemble-academic-review：全文由 file 給，不放進 contextBlock；.docx 與 .pdf 先轉成文字檔，minutes 也一樣（#117）" {
   # 超過 8,000 字元的 contextBlock 整塊不送 Codex，連 focus 都收不到；全文放進去幾乎一定超過
   local f="$SKILLS/ensemble-academic-review/SKILL.md" args phase1
   args="$(grep -m1 '"contextBlock":' "$f")"
@@ -106,6 +124,9 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [[ "$phase1" == *"不放全文"* ]]
   # 這兩種格式沒有席次讀得到的文字，全文拿掉之後要另有來源
   [[ "$phase1" == *".docx"*".pdf"*"文字檔"*"\`file\`"* ]]
+  [[ "$phase1" == *"要改稿時改原檔"* ]]
+  # ensemble-minutes-review 也收 .docx：開 Codex 時給原檔，codex-call 讀不了
+  grep -qE '^- `MINUTES_FILE`.*`\.docx` 先取出文字.*args 的 `file` 都用這個檔.*要改的仍是原檔' "$SKILLS/ensemble-minutes-review/SKILL.md"
 }
 
 @test "ensemble-compose：表裡需要逐字稿的內建 lens 有地方給逐字稿，沒給就先問，不空跑（#20）" {
