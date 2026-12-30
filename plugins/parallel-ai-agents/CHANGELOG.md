@@ -1116,6 +1116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **測試**：`oracle_selfcheck.py` 第 123～128 項，拿改壞的 lint（把 `;` 當普通字元、不擋變數名中間的續行、漏記指派、不印紀錄）確認稽核會紅；`oracle-inverted` 加九個突變靶。
     下面 #83 那一條的續行缺口，就是這個比對的雛形找到的。
 
+- **神諭：以 root 執行時印一行警告**（#79）。bash 以 root 執行時不從環境匯入 `PS4`，step 裡另外啟動的 shell 開了 xtrace，外流行就沒有神諭的標記，同一個 step 會歸到別的類別、rc 變 1
+  （`known-i79-opaque-shell-and-wrappers`：一般使用者是「xtrace 的輸出」，root 是已知類別 G）。CI 的 runner 不是 root，登記的歸類以一般使用者為準。
+
 - **`lint-ci-log-filter.sh --strict`：step／job／workflow `env:` 的鍵與寫進 `$GITHUB_ENV` 的鍵用同一份拒絕集合（#90）**。
   前一版 `env:` 只擋 bash 的啟動鍵、文法信任的 runner 變數與值是運算式的 `PYTHON*`；`PATH`、`LD_PRELOAD`、`NODE_OPTIONS`、
   `PS4`、`GIT_SSH_COMMAND` 這些寫進 `$GITHUB_ENV` 會被擋的鍵，寫成 `env:` 卻放行。其中 `LD_PRELOAD` 在 Linux 上真的會外流：

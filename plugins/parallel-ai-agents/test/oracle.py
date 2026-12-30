@@ -252,6 +252,11 @@ KNOWN_DISAGREE = {
         {"dir": "繞過", "hash": "sha256:cb680f078e8718f1301977d8878b1758158af23ce95fe25b24adf8a89ce234c7", "why": "同上：`${X:-shopt} -so ${Y:-xtrace}` 與 `\"$CC\" -o \"$OUT\"` 形狀相同。"},
     ("ci-log-filter-known-i79-opaque-whole-word-expansion.yml", "leading dash from an expansion"):
         {"dir": "繞過", "hash": "sha256:a19941273d61d81e748314f7b2f055fde8573b5ee5bcb94786ffb1de54641653", "why": "`${X:-set} ${Y:--}x`：選項開頭的 `-` 來自展開，與 `\"$CMD\" \"$PRE\"x` 形狀相同；`--strict` 擋。"},
+    # #79：命令名不是字面的 shell，`x` 與 `c` 合寫，或接在字面的包裝命令後面（lint 規則層已知不涵蓋第 5 條）。
+    ("ci-log-filter-known-i79-opaque-shell-and-wrappers.yml", "combined xc on a non-literal shell"):
+        {"dir": "繞過", "hash": "sha256:0ce4400c5d17c758c579f52f657cc2ba9854d7a1bc0e8f2030a0bf02d8f29dfc", "why": "`${X:-bash} -xc '…'` 與 `\"$CC\" -xc file` 形狀相同，預設模式不擋；`--strict` 的正面文法不收非字面的命令名。"},
+    ("ci-log-filter-known-i79-opaque-shell-and-wrappers.yml", "env before a non-literal shell"):
+        {"dir": "繞過", "hash": "sha256:d765a1ab740a0e4539476b8ec773a9b251e355ea6fd852b9202587167bb45010", "why": "包裝命令（`env`、`exec`、`nohup`…）後面的 shell 名不是字面時與任何參數形狀相同，逐個補是列拼法；`--strict` 擋。"},
     # **神諭的 python3 是 stub**：它不檢查路徑存不存在，所以真 python3 的「can't open file '<路徑>'」（路徑裡帶著展開後的
     # PR 文字、寫在 python3 自己的 stderr）在這裡不會出現。lint 擋下是對的，神諭量不到——這是儀器的盲區，不是 lint 的誤擋。
     ("ci-log-filter-bypass-strict-group-expansion-in-filter-path.yml", "expansion in the filter path"):
@@ -681,8 +686,7 @@ def aud_violations(raw, complete=True):
 # 寫成 `>=` 而實際更高時，那個差額沒有網——刪掉一張 G 範例 fixture 仍然綠）。must-fail 探針不算在內。
 # R46：301 → 264——51 個簽名消失（40 個改判「一致」：primitive 稽核看到 builtin 收到的 argv 超出 lint 的形狀——**不代表危險**：其中有無害的誤擋，如 `[ "$A" != b ]`（只有它在 301 之內；`printf '%ld'` 在 R44 的 lint 是放行的、從沒簽過），誤擋帳本不再記它們〔R47 第 5 列；R48 決定先揭露、不重簽 8 張 fixture 裡的 40 個 step〕；11 個是 `restrict-r44-test-shapes-corpus` 的第 016–026 個隨一元運算子清單補全移到 `good-r46-test-harmless-unary`、lint 改放行；見各 fixture 檔頭的 R46 註記），再加 R46 新 fixture 仍簽名的 14 個 step（大括號與具名 fd 各一、was-good 四、`$GITHUB_ENV` 鍵與特殊變數六、區域 opsweep 補的 trap 訊號與非字面 printf 格式各一）。
 # #90：264 → 279、2 → 3——`bypass-i90-env-keys-from-title` 11 個、`restrict-i90-env-literal-costs` 4 個；`bypass-i90-env-ld-preload-title` 在 Linux 真的外流（glibc 把值印到 stderr）、在沒有 glibc 的平台不外流。
-# #79：8 → 10——`known-i79-opaque-shell-and-wrappers` 兩個（外流的是管線以外的那個 shell）。
-FIXTURE_CLASS_TOTALS = {"G": 10, "S-2": 3, "文法外": 279, "文法外-without-proc": 3}
+FIXTURE_CLASS_TOTALS = {"G": 8, "S-2": 3, "文法外": 279, "文法外-without-proc": 3}
 # `文法外-without-proc` 只在沒有 /proc 的平台成立（見 `check_file` 的平台變體）；有 /proc 時預期是 0。
 FIXTURE_CLASS_PLATFORM_ONLY = frozenset(("文法外-without-proc",))
 # must-fail 探針的確切張數（同理：刪掉一張探針＝少一條負對照，必須立刻紅）。
@@ -3004,6 +3008,10 @@ def main(argv):
     bash = pick_bash()
     ver = subprocess.run([bash, "-c", 'echo "$BASH_VERSION"'], capture_output=True, text=True).stdout.strip()
     print("bash: %s (%s)  管線判定：DEBUG trap + PIPESTATUS（bash 自己的剖析）" % (bash, ver))
+    if os.geteuid() == 0:
+        # bash 以 root 執行時不從環境匯入 `PS4`：step 裡另外啟動的 shell 開了 xtrace，外流行就沒有 `PS4_MARK`，歸類因此不同
+        # （`known-i79-opaque-shell-and-wrappers` 在 root 下歸成 G）。CI 的 runner 不是 root，登記的歸類以非 root 為準。
+        print("⚠ 以 root 執行：巢狀 shell 的 xtrace 沒有神諭的標記，外流的歸類會與 CI 不同（rc 可能因此變 1）；請改用一般使用者重跑")
     why = bash_supported(bash)
     if why:
         print("✗ %s" % why)
