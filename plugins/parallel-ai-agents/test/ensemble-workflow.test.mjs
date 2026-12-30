@@ -3453,7 +3453,7 @@ test('#108 artifact 不是可讀、非空的一般檔 → 不啟動 codex-call�
       const r = runC(shell, startCommand(p).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: dir })
       assert.notEqual(r.code, 0, `${shell}/${name}: exit 0`)
       assert.equal(r.out, '', `${shell}/${name}: stdout 有東西（agent 會把它當成 run id）`)
-      assert.match(r.err, /^PAI_CODEX_ARTIFACT_UNREADABLE: /, `${shell}/${name}: stderr 沒有說明原因`)
+      assert.match(r.err, /^PAI_CODEX_ARTIFACT_UNREADABLE: /, `${shell}/${name}: stderr 沒有說明原因（exit ${r.code}，stderr ${JSON.stringify(r.err)}）`)
       assert.ok(!existsSync(join(dir, 'args')), `${shell}/${name}: codex-call 仍被啟動`)
     }
     assert.match(p, /If that command exits non-zero, do NOT poll/)

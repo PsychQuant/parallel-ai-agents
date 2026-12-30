@@ -159,7 +159,8 @@ gone() {   # pid 不在了（被收養而沒有人回收的 zombie 也算）
   [ "$output" = 1 ]
   # 呼叫端的 stdin 是一條不會關的 pipe 時，detach 照樣馬上回來（沒給 --context-stdin 就不讀它）
   mkfifo "$T/open"; exec 7<>"$T/open"
-  run --separate-stderr timeout 20 "$BIN" --detach --diff "$T/change.diff" --model m --effort high \
+  # macOS 沒有 `timeout`；perl 的 alarm 是內建的
+  run --separate-stderr perl -e 'alarm 20; exec @ARGV' -- "$BIN" --detach --diff "$T/change.diff" --model m --effort high \
     --service-tier fast --max-time 60 --instructions x <&7
   exec 7>&-
   [ "$status" -eq 0 ]; id="$output"

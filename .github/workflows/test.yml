@@ -109,56 +109,17 @@ jobs:
         run: bash test/lint-contract-enumerations.sh --selftest && bash test/lint-contract-enumerations.sh
 
       - name: Assert swift toolchain is usable (the real gate — a present shim is not enough)
+        id: swift
         run: swift --version
-
-      # Glob rather than an explicit list, so a future macOS-only bats file is picked up
-      # instead of silently reverting to zero coverage. Then assert on the run's OUTPUT,
-      # not on the guard's inputs: `bats` exits 0 when every test SKIPS, which is exactly
-      # the vacuous green this job exists to prevent (#25 verify).
-      - name: bats (codex-call, macOS-only) — fail on failure OR on skip
-        # `shell: bash` is load-bearing: Actions' DEFAULT shell is `bash -e {0}`
-        # — errexit WITHOUT pipefail — so `bats | tee` would report tee's status
-        # (always 0) and a failing test would exit the step green. Naming the shell
-        # explicitly gets `-eo pipefail`. Belt-and-braces: also assert no `not ok`,
-        # since `grep -q '^ok'` alone is satisfied by any single passing sibling.
-        shell: bash
-        run: |
-          set -o pipefail
-          TAP="${RUNNER_TEMP:-/tmp}/codex-call-bats.tap"
-          # Capture bats' status instead of letting errexit abort here: with pipefail
-          # active a failing run would kill the step before any check below could emit
-          # its `::error::` line, so the three checks would be decorative and only the
-          # generic "Process completed with exit code 1" would surface.
-          rc=0
-          bats --formatter tap test/codex-call-*.bats | tee "$TAP" || rc=$?
-          if grep -q '^not ok' "$TAP"; then
-            echo "::error::a codex-call test failed"; exit 1
-          fi
-          # -i because the TAP directive's casing is bats' choice and bats is unpinned
-          # (`brew install bats-core`); a casing change must not silently reopen the
-          # vacuous-green hole this check exists to close.
-          if grep -qi '# skip' "$TAP"; then
-            echo "::error::tests skipped on the macOS job — the regression anchor is vacuous"; exit 1
-          fi
-          grep -q '^ok' "$TAP" || { echo "::error::no tests ran (empty glob or bats bail-out)"; exit 1; }
-          # Round 6 RC7: the plan line must match what actually ran. bats only WARNS
-          # ("Executed 13 instead of expected 76") when test names fail to decode.
-          plan="$(grep -m1 -oE '^1\.\.[0-9]+' "$TAP" | sed 's/^1\.\.//')"
-          ran="$(grep -cE '^(ok|not ok) ' "$TAP" || true)"
-          if [ -z "$plan" ] || [ "$ran" -ne "$plan" ]; then
-            echo "::error::TAP plan announces $plan tests but $ran executed — cases were skipped or unknown to bats"; exit 1
-          fi
-          echo "TAP plan $plan == executed $ran"
-          exit "$rc"
 
       # #45 verify R1: the Codex-leg bundler silently dropped valid multi-byte files on macOS (BSD iconv
       # returns rc=1 when writing to /dev/null) and the suite only ran on ubuntu. Run it here too, with
       # the SUT under the SYSTEM bash 3.2 (PAI_TEST_BASH) — brew's bash 5 is first on PATH for bats
       # itself, so without this the 3.2 compatibility of bin/pai-codex-bundle would never be exercised.
       # Skips are allowed (e.g. no /dev/full on macOS); failures, a short run, or missing anchor cases are not.
-      # #45 verify round 2 #12: this step comes AFTER the codex-call step and runs even when an earlier
-      # step failed (but not when bats itself failed to install), so a bundler failure never hides the
-      # codex-call results and vice versa.
+      # #45 verify round 2 #12: this step runs even when an earlier step failed (but not when bats itself
+      # failed to install), and the codex-call step below runs even when this one failed, so a bundler failure
+      # never hides the codex-call results and vice versa.
       - name: bats (pai-codex-bundle under /bin/bash 3.2 + BSD userland)
         if: ${{ !cancelled() && steps.install-bats.outcome == 'success' }}
         shell: bash
@@ -192,4 +153,47 @@ jobs:
           rc=0
           node test/ensemble-workflow.test.mjs || rc=1
           bats --formatter tap test/pai-codex-repo.bats || rc=1
+          exit "$rc"
+
+      # Glob rather than an explicit list, so a future macOS-only bats file is picked up
+      # instead of silently reverting to zero coverage. Then assert on the run's OUTPUT,
+      # not on the guard's inputs: `bats` exits 0 when every test SKIPS, which is exactly
+      # the vacuous green this job exists to prevent (#25 verify).
+      # Last, because it takes about 50 minutes: the two steps above answer in under 3. It runs whatever they
+      # said, but not when the lints or the swift toolchain check failed (the `swift` step is then not a success).
+      - name: bats (codex-call, macOS-only) — fail on failure OR on skip
+        if: ${{ !cancelled() && steps.swift.outcome == 'success' }}
+        # `shell: bash` is load-bearing: Actions' DEFAULT shell is `bash -e {0}`
+        # — errexit WITHOUT pipefail — so `bats | tee` would report tee's status
+        # (always 0) and a failing test would exit the step green. Naming the shell
+        # explicitly gets `-eo pipefail`. Belt-and-braces: also assert no `not ok`,
+        # since `grep -q '^ok'` alone is satisfied by any single passing sibling.
+        shell: bash
+        run: |
+          set -o pipefail
+          TAP="${RUNNER_TEMP:-/tmp}/codex-call-bats.tap"
+          # Capture bats' status instead of letting errexit abort here: with pipefail
+          # active a failing run would kill the step before any check below could emit
+          # its `::error::` line, so the three checks would be decorative and only the
+          # generic "Process completed with exit code 1" would surface.
+          rc=0
+          bats --formatter tap test/codex-call-*.bats | tee "$TAP" || rc=$?
+          if grep -q '^not ok' "$TAP"; then
+            echo "::error::a codex-call test failed"; exit 1
+          fi
+          # -i because the TAP directive's casing is bats' choice and bats is unpinned
+          # (`brew install bats-core`); a casing change must not silently reopen the
+          # vacuous-green hole this check exists to close.
+          if grep -qi '# skip' "$TAP"; then
+            echo "::error::tests skipped on the macOS job — the regression anchor is vacuous"; exit 1
+          fi
+          grep -q '^ok' "$TAP" || { echo "::error::no tests ran (empty glob or bats bail-out)"; exit 1; }
+          # Round 6 RC7: the plan line must match what actually ran. bats only WARNS
+          # ("Executed 13 instead of expected 76") when test names fail to decode.
+          plan="$(grep -m1 -oE '^1\.\.[0-9]+' "$TAP" | sed 's/^1\.\.//')"
+          ran="$(grep -cE '^(ok|not ok) ' "$TAP" || true)"
+          if [ -z "$plan" ] || [ "$ran" -ne "$plan" ]; then
+            echo "::error::TAP plan announces $plan tests but $ran executed — cases were skipped or unknown to bats"; exit 1
+          fi
+          echo "TAP plan $plan == executed $ran"
           exit "$rc"
