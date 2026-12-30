@@ -124,7 +124,7 @@ python3 test/codex-protocol-conformance.py check; echo "exit $?"   # 0 沒有差
 
 ```bash
 # 前置（一次性）
-brew install bats-core shellcheck
+brew install bats-core shellcheck jq
 
 # 一鍵：shellcheck + py_compile + 三支 lint（各含 selftest）+ bats + node
 ./test/run.sh

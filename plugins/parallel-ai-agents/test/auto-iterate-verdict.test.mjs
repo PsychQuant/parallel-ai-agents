@@ -48,13 +48,14 @@ const noop = () => {}
 
 const parse = (file) => spawnSync('bash', [join(ROOT, 'bin', 'pai-parse-verdict'), file], { encoding: 'utf8' })
 // 主迴圈那一條 jq … | node … 命令從 SKILL.md 抽出來執行，變數照虛擬碼的名字給
-const decide = (verdict, { unresolvedHigh = 0, convergeOn = 'PERMANENT_CONVERGENCE', round = 3, history = [], focus = 'proofs' } = {}) => {
+const decide = (verdict, { unresolvedHigh = 0, convergeOn = 'PERMANENT_CONVERGENCE', round = 3, maxRounds = 12, history = [], focus = 'proofs' } = {}) => {
   const m = section('#### 主迴圈', '#### Verdict 解析 protocol').match(/action = \( (jq -nc [\s\S]*?pai-iterate-decide") \)/)
   assert.ok(m, '主迴圈裡找不到 jq … | pai-iterate-decide 那條命令')
+  assert.ok(!spawnSync('jq', ['--version']).error, '這一檔要有 jq（skill 的主迴圈也用它）')
   const r = spawnSync('bash', ['-c', m[1]], {
     encoding: 'utf8',
     env: {
-      ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, N: String(round), max_rounds: '12', verdict, converge_on: convergeOn,
+      ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, N: String(round), max_rounds: String(maxRounds), verdict, converge_on: convergeOn,
       unresolved_high: String(unresolvedHigh), current_focus: focus, focus_history: JSON.stringify(history),
     },
   })
@@ -127,13 +128,26 @@ test('Codex 說整份沒有問題，其他席次這一輪還有沒處理的 HIGH
   assert.deepEqual([stop.halt, stop.reason], [true, 'converged'])
 })
 
+test('主迴圈的命令把 converge_on、max_rounds、current_focus 都交給決策程式', () => {
+  for (const v of ['CONVERGED', 'PERMANENT_CONVERGENCE']) {
+    const a = decide(v, { convergeOn: 'CONVERGED' })
+    assert.deepEqual([a.halt, a.reason], [true, 'converged'], v)
+  }
+  const last = decide('NEEDS_ITER_3', { maxRounds: 3 })
+  assert.deepEqual([last.halt, last.reason], [true, 'max-rounds'])
+  assert.equal(decide('NEEDS_ITER_3').nextFocus, 'proofs')
+})
+
 test('SKILL.md 說明「沒處理的 HIGH」怎麼數、略過的記在哪裡、停下時要列出來', () => {
   const s = section('#### 主迴圈', '#### Backup / rollback')
   assert.match(s, /unresolved_high = [^\n]*HIGH[^\n]*skipped_fixes\.log/)
   const count = section('#### 還沒處理的 HIGH', '#### Apply-fixes protocol')
-  assert.match(count, /所有席次[^\n]*Codex/)
+  assert.match(count, /所有席次[^\n]*Codex 自己的也算/)
+  assert.match(count, /`skipped_fixes\.log` 的同一個問題不算/)
   assert.match(count, /分不出來[^\n]*沒處理/)
-  assert.match(section('#### Apply-fixes protocol', '#### Backup / rollback'), /審閱識別碼[^\n]*原因/)
+  const fixes = section('#### Apply-fixes protocol', '#### Backup / rollback')
+  assert.match(fixes, /審閱識別碼[^\n]*原因/)
+  assert.match(fixes, /只看這次審閱的行，上一次審閱留下的不算/)
   assert.match(count, /did not complete[^\n]*每一輪都算[^\n]*不記進 `skipped_fixes\.log`/)
   const report = section('#### 停下時的報告', '#### Backup / rollback')
   assert.match(report, /skipped_fixes\.log/)
@@ -147,7 +161,8 @@ test('Codex 一直沒給標記：連續兩輪就停下來問，額度用完或�
   assert.deepEqual([again.halt, again.reason], [true, 'no-verdict'])
   const line = section('#### Verdict 解析 protocol', '#### 還沒處理的 HIGH').split('\n').find((l) => l.includes('`no-verdict`'))
   assert.ok(line, 'SKILL.md 沒有寫 no-verdict 停下之後怎麼做')
-  assert.match(line, /429[^。]*401|401[^。]*429/)
+  assert.match(line, /(?:429[^。]*401|401[^。]*429)[^。]*不等第二輪[^。]*就停/)
+  assert.match(line, /`focus_history` 從空的開始/)
   assert.match(line, /使用者決定/)
 })
 
