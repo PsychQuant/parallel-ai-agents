@@ -10,6 +10,7 @@
 // state = {
 //   round:Int(≥1), maxRounds:Int, verdict:Str(""=無),
 //   convergeOn:Str(default PERMANENT_CONVERGENCE),
+//   unresolvedHigh:Int(≥0；verdict 達到停止條件時必填。本輪所有席次的 HIGH 裡還沒處理的件數),
 //   currentFocus:Str, focusHistory:[{focus,verdict}](本輪之前的歷史),
 //   focusPool:[Str](optional, default 見下)
 // }
@@ -19,6 +20,8 @@
 // 語意忠實對應 SKILL.md 主迴圈：
 //   - 收斂 → break（halt，本輪「不」套 fix）。收斂 = verdict 等於 convergeOn，或 convergeOn 是 CONVERGED 而
 //     verdict 是更強的 PERMANENT_CONVERGENCE（整份都沒有問題，當然也包括這一輪的重點）。
+//   - 達到停止條件、但 unresolvedHigh > 0 → 不算收斂，照「否則」走。標記只由 Codex 一席給，它看不到其他
+//     席次的發現，也沒有查文獻與重算數字的工具。這時沒給件數就以 exit 2 結束，不當成 0 件。
 //   - 否則本輪套 HIGH fix + commit；focus_history 追加 (currentFocus,verdict)；
 //     末 3 筆同 focus 且皆 CONVERGED → focus 輪替到 pool 下一個（繞回）。
 //   - 迴圈 N+=1 後 while N<=max_rounds：故 nextRound>maxRounds → halt(reason max-rounds)，
@@ -64,7 +67,15 @@ function decide(state) {
   }
 
   // 1. 收斂 → break，本輪不套 fix、不前進
-  if (meets(verdict, convergeOn)) {
+  let converged = meets(verdict, convergeOn)
+  if (converged) {
+    const high = state.unresolvedHigh
+    if (!Number.isInteger(high) || high < 0) {
+      throw new Error(`verdict ${verdict} 達到停止條件，但 unresolvedHigh 不是非負整數: ${high}（本輪所有席次的 HIGH 裡還沒處理的件數）`)
+    }
+    if (high > 0) converged = false
+  }
+  if (converged) {
     return { halt: true, reason: 'converged', applyFixes: false, nextRound: round, nextMode: modeFor(round), nextFocus: currentFocus, rotated: false }
   }
 

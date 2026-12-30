@@ -58,7 +58,7 @@ allowed-tools:
 | **independent**（預設） | 所有審閱者從零開始，不知道前輪結果 | 第一輪審閱、或想要完全獨立的第二意見 |
 | **hybrid** | 3 reviewer + Codex 獨立審閱，**只有 devil's advocate 看得到前輪結果** | 在前一輪基礎上挖更深，同時避免 anchoring bias |
 | **mix N** | 自動交替 independent → hybrid → independent → hybrid... 共 N 輪 | 最完整的審閱，每輪都是完整 ensemble，用 tasks 追蹤進度 |
-| **`--auto-iterate`**(v2.3.0+,#34) | round → fix → round 自治收斂迴圈,直到 Codex 標 `<verdict>PERMANENT_CONVERGENCE</verdict>` 或 `--max-rounds` 到上限 | 反覆審閱 + 修正直至 reviewer 全綠;適用稿件最終 polish |
+| **`--auto-iterate`**(v2.3.0+,#34) | round → fix → round 自治收斂迴圈,直到 Codex 標 `<verdict>PERMANENT_CONVERGENCE</verdict>` 而且那一輪沒有還沒處理的 HIGH，或 `--max-rounds` 到上限 | 反覆審閱 + 修正 HIGH；停下時仍可能有 MEDIUM、LOW 與略過的 HIGH，報告會列出來;適用稿件最終 polish |
 
 ### mix N 的運作邏輯
 
@@ -134,7 +134,7 @@ Arguments:
                收斂與否由 Codex 判定，沒有它就停不下來，同時給就請使用者擇一
   --auto-iterate — v2.3.0+,啟動自治 round → fix → round 收斂迴圈(見下方 § auto-iterate 模式)
   --max-rounds N — `--auto-iterate` 的上限,default 12,clamp [1, 30]
-  --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`,
+  --converge-on VERDICT — `--auto-iterate` 的停止條件,default `PERMANENT_CONVERGENCE`（那一輪還有沒處理的 HIGH 時不停）,
                            其他可選: `CONVERGED` (寬鬆 — Codex 給 `CONVERGED` 或更強的 `PERMANENT_CONVERGENCE` 就停)
 
 如果沒有 FILE，問使用者。
@@ -786,27 +786,31 @@ loop:
     # 2. 抓 verdict（取 last-match；查無 → "" 視為未收斂）
     verdict = $(bin/pai-parse-verdict review-round-{N}.md) || verdict=""
 
-    # 3. 決策（halt / applyFixes / nextMode / focus-rotation —— 純狀態機、窮舉測過）
+    # 3. 數還沒處理的 HIGH（數法見下方「還沒處理的 HIGH」）
+    unresolved_high = 這一輪所有席次的 HIGH 裡，沒有記進 skipped_fixes.log 的件數
+
+    # 4. 決策（halt / applyFixes / nextMode / focus-rotation —— 純狀態機、窮舉測過）
     #    state JSON 用 jq 組（focus_history 傳本輪「之前」的歷史，decider 內部會 append 當輪做 rotation 判定）
     action = ( jq -nc --argjson r "$N" --argjson m "$max_rounds" --arg v "$verdict" \
-                       --arg co "$converge_on" --arg f "$current_focus" --argjson h "$focus_history" \
-                       '{round:$r,maxRounds:$m,verdict:$v,convergeOn:$co,currentFocus:$f,focusHistory:$h}' \
+                       --arg co "$converge_on" --argjson u "$unresolved_high" \
+                       --arg f "$current_focus" --argjson h "$focus_history" \
+                       '{round:$r,maxRounds:$m,verdict:$v,convergeOn:$co,unresolvedHigh:$u,currentFocus:$f,focusHistory:$h}' \
                | node "${CLAUDE_PLUGIN_ROOT}/bin/pai-iterate-decide" )
 
-    # 4. 套 HIGH fix（若 action.applyFixes）+ checkpoint commit（pai-iter-commit 空輪自動跳過、不留空 commit）
+    # 5. 套 HIGH fix（若 action.applyFixes）+ checkpoint commit（pai-iter-commit 空輪自動跳過、不留空 commit）
     if action.applyFixes:
         apply_fixes(parse_findings(review-round-{N}.md, severity='HIGH'))   # ← 唯一非確定性步驟（Edit）
         "${CLAUDE_PLUGIN_ROOT}/bin/pai-iter-commit" {N}
 
-    # 5. 追加歷史（供下一輪 rotation 判定）
+    # 6. 追加歷史（供下一輪 rotation 判定）
     focus_history += [ {focus: current_focus, verdict: verdict} ]
 
-    # 6. halt？（converged 或 max-rounds，由 decider 判）
+    # 7. halt？（converged 或 max-rounds，由 decider 判）
     if action.halt:
         log("Halted: " + action.reason)   # 'converged' | 'max-rounds'
         break
 
-    # 7. 前進（mode / focus 全由 decider 給；max_rounds 由 decider clamp 到 [1,30]）
+    # 8. 前進（mode / focus 全由 decider 給；max_rounds 由 decider clamp 到 [1,30]）
     N = action.nextRound; mode = action.nextMode; current_focus = action.nextFocus
 ```
 
@@ -839,6 +843,14 @@ verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" |
 
 **取最後一個** `<verdict>TAG</verdict>` match（TAG ∈ `[A-Z_0-9]+`）—— 標記在檔案最末，前面的 finding 可能引用到同樣寫法的文字，first-match 會誤抓成**假收斂**而提前 halt。查無 tag → 非零退出 → caller 視為「未收斂、繼續迭代」（保守，對齊 "If unsure, NEEDS_ITER"）。結構化 tag 對 phrasing 變異 robust（不靠語意近義詞）。**改解析改 `bin/pai-parse-verdict` + `test/pai-parse-verdict.bats`，不要 inline 重寫 regex。**
 
+#### 還沒處理的 HIGH
+
+收斂標記只由 Codex 一席給。它看不到其他席次的發現，也沒有查文獻與重算數字的工具，所以光有標記不夠：同一輪還有沒處理的 HIGH 時，`pai-iterate-decide` 不停，照常套修正、進下一輪。`unresolved_high` 這樣數：
+
+- 所有席次的 HIGH 都算，Codex 自己的也算。
+- 這次審閱已經記進 `skipped_fixes.log` 的同一個問題不算。行號或措辭變了，問題相同就是同一個；分不出來就當作沒處理。不扣掉的話，修不了的 HIGH 會讓迴圈每次都跑滿 `--max-rounds`。
+- 最後一行的標記照 Codex 給的寫，不改。因為還有 HIGH 而沒停時，在那一輪的報告寫一句：Codex 給了哪個標記、還有幾則 HIGH 沒處理。
+
 #### Apply-fixes protocol
 
 從 `review-round-{N}.md` 解出 HIGH-severity findings(MEDIUM/LOW 累積到最後一輪一次處理):
@@ -846,10 +858,16 @@ verdict="$("${CLAUDE_PLUGIN_ROOT}/bin/pai-parse-verdict" review-round-{N}.md)" |
 ```
 For each finding with severity=HIGH:
     parse 「file:line — issue description — suggested fix」
-    Apply via Edit tool;若 fix 模糊或 suggestion 帶推測,skip + log to {SESSION}/skipped_fixes.log
+    Apply via Edit tool;若 fix 模糊或 suggestion 帶推測,skip + 記進 skipped_fixes.log
 ```
 
+`skipped_fixes.log` 與 `review-round-{N}.md` 放在同一個目錄，一則一行：`<審閱識別碼>｜round {N}｜<席次>｜<file:line>｜<問題>｜<略過的原因>`。審閱識別碼是這次審閱開始時決定的那一個（`checkpointRun` 的 `-round-{N}` 之前那一段；Backend B 也決定一個）；數 HIGH 時只看這次審閱的行，上一次審閱留下的不算。
+
 跳過 ambiguous fix 而非硬套,避免 reviewer suggestion 自身錯誤被放大。
+
+#### 停下時的報告
+
+寫出停下的原因（`converged` 或 `max-rounds`）與 Codex 最後給的標記，再列出還沒修的 HIGH：這次審閱記在 `skipped_fixes.log` 的每一則與略過的原因。`max-rounds` 停下時，另外寫明最後一輪套的修正沒有再審過。
 
 #### Backup / rollback
 
@@ -973,7 +991,8 @@ Default 起始 focus = (none) — 不設,讓 reviewer 自主探;同一 focus 重
 - **不可在 `--mode independent|hybrid` 上同時開**;mode 自含 alternating logic
 - **每輪 auto-commit `iter-{N}` checkpoint**,user 可隨時 git revert 回退
 - **HIGH-only fix application**;MEDIUM/LOW 累積到最後一輪一次處理(降低 round-to-round 雜訊)
-- **Ambiguous fix 一律 skip + log to `skipped_fixes.log`**,寧少做不錯做
+- **Ambiguous fix 一律 skip + log to `skipped_fixes.log`**,寧少做不錯做；停下時的報告列出每一則
+- **Codex 給了收斂標記、但這一輪還有沒處理的 HIGH 時不停**（`unresolvedHigh` 交給 `pai-iterate-decide` 判斷）
 - **`<verdict>...</verdict>` 標記必填**：每一輪都傳要求標記的 `codexInstructions`，`review-round-{N}.md` 的最後一行一定是標記（Codex 沒給就寫 `NONE`），解析走 `bin/pai-parse-verdict`（結構化標記、取 last-match）
 - **rotate-focus 在 K=3 同 focus CONVERGED 才觸發**;新 focus 從 pool 順序輪換
 - **`max_rounds` 上限 30**;達上限 halt 並報告未達 verdict 條件

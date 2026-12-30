@@ -46,9 +46,16 @@ const parallel = (thunks) => Promise.all(thunks.map((f) => f()))
 const noop = () => {}
 
 const parse = (file) => spawnSync('bash', [join(ROOT, 'bin', 'pai-parse-verdict'), file], { encoding: 'utf8' })
-const decide = (verdict) => {
-  const r = spawnSync('node', [join(ROOT, 'bin', 'pai-iterate-decide')], {
-    input: JSON.stringify({ round: 3, maxRounds: 12, verdict, currentFocus: 'proofs', focusHistory: [] }), encoding: 'utf8',
+// 主迴圈那一條 jq … | node … 命令從 SKILL.md 抽出來執行，變數照虛擬碼的名字給
+const decide = (verdict, { unresolvedHigh = 0, convergeOn = 'PERMANENT_CONVERGENCE', round = 3, history = [] } = {}) => {
+  const m = section('#### 主迴圈', '#### Verdict 解析 protocol').match(/action = \( (jq -nc [\s\S]*?pai-iterate-decide") \)/)
+  assert.ok(m, '主迴圈裡找不到 jq … | pai-iterate-decide 那條命令')
+  const r = spawnSync('bash', ['-c', m[1]], {
+    encoding: 'utf8',
+    env: {
+      ...process.env, CLAUDE_PLUGIN_ROOT: ROOT, N: String(round), max_rounds: '12', verdict, converge_on: convergeOn,
+      unresolved_high: String(unresolvedHigh), current_focus: 'proofs', focus_history: JSON.stringify(history),
+    },
   })
   assert.equal(r.status, 0, r.stderr)
   return JSON.parse(r.stdout)
@@ -102,6 +109,24 @@ test('寫成最後一行之後：PERMANENT_CONVERGENCE 停下，其餘繼續', (
     assert.equal(r.stdout.trim(), tag)
     assert.equal(decide(r.stdout.trim()).halt, halt, tag)
   }
+})
+
+test('Codex 說整份沒有問題，其他席次這一輪還有沒處理的 HIGH：不停，這一輪的修正照套', () => {
+  const go = decide('PERMANENT_CONVERGENCE', { unresolvedHigh: 1 })
+  assert.deepEqual([go.halt, go.applyFixes, go.nextRound], [false, true, 4])
+  const stop = decide('PERMANENT_CONVERGENCE', { unresolvedHigh: 0 })
+  assert.deepEqual([stop.halt, stop.reason], [true, 'converged'])
+})
+
+test('SKILL.md 說明「沒處理的 HIGH」怎麼數、略過的記在哪裡、停下時要列出來', () => {
+  const s = section('#### 主迴圈', '#### Backup / rollback')
+  assert.match(s, /unresolved_high = [^\n]*HIGH[^\n]*skipped_fixes\.log/)
+  const count = section('#### 還沒處理的 HIGH', '#### Apply-fixes protocol')
+  assert.match(count, /所有席次[^\n]*Codex/)
+  assert.match(count, /分不出來[^\n]*沒處理/)
+  assert.match(section('#### Apply-fixes protocol', '#### Backup / rollback'), /審閱識別碼[^\n]*原因/)
+  assert.match(section('#### 停下時的報告', '#### Backup / rollback'), /skipped_fixes\.log/)
+  assert.ok(!SKILL.includes('直至 reviewer 全綠'), '收斂只看 Codex 的標記與 HIGH，不是全部席次都沒有問題')
 })
 
 test('Codex 沒給標記的那一輪：最後一行寫 NONE，前面引用論文裡的標記也不會被當成收斂', () => {
