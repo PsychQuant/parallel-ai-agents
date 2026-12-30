@@ -8,6 +8,9 @@
 # 每一次執行都經 contribute()，它順便釘三件事：沒有 `git push`、沒有任何 `gh`、上游與使用者的 CSV 一個位元都沒變。
 
 setup_file() {
+  # 呼叫者環境裡的 GIT_DIR 等會讓下面每一個 git 改到別的 repo（#121，做法同 pai-iter-commit.bats）
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   local root="${BATS_TEST_DIRNAME}/../../.." seed="${BATS_FILE_TMPDIR}/seed" p=plugins/parallel-ai-agents
   export GIT_CONFIG_GLOBAL="${BATS_FILE_TMPDIR}/gitconfig" GIT_CONFIG_NOSYSTEM=1
   git config --global user.name tester
@@ -40,6 +43,8 @@ PY
 }
 
 setup() {
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   BIN="${BATS_TEST_DIRNAME}/../bin/pai-contribute-lenses"
   SKILL="${BATS_TEST_DIRNAME}/../skills/ensemble-contribute-lenses/SKILL.md"
   UP="${BATS_TEST_TMPDIR}/upstream.git"
