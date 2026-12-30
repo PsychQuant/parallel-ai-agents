@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **啟動前實測兩次**：先對一棵假的樹確認擋得住，再對真正的目錄確認 sandbox 起得來。樹裡有讀不到的子目錄、憑證檔名太多這類情況會寫明原因、不啟動；少了第二次，Codex 一個檔都沒讀到的 run 會照樣正常結束。
   - **監督程序被 `kill -9`**：下一次 `--poll`／`--abort` 找出留下來的 Codex 停掉，才說已經結束；找不出來就回 exit 1。
   - **不用 `--sandbox read-only`**：官方文件寫明帶它時禁讀規則不生效，所以用唯讀的 permission profile。
-  - **報告**：多一則 INFO `codex: read the repository itself`，寫明讀了哪個 commit、本機的 checkout 有沒有改完的內容（可能停在別的 branch）、讀的期間有沒有變動、CLI 有沒有把要求的 service tier 拿掉；`stats` 多 `codexMode` 與 `codexRepo`，`codexVia` 是 `pai-codex-repo`。每份報告的 Codex 執行行（#43）也寫出它是只看得到送去的內容，還是自己讀 repo。
+  - **報告**：多一則 INFO `codex: read the repository itself`，寫明讀了哪個 commit、本機的 checkout 有沒有改完的內容（可能停在別的 branch）、讀的期間有沒有變動、CLI 有沒有把要求的 service tier 拿掉；`stats` 多 `codexMode` 與 `codexRepo`，`codexVia` 是 `pai-codex-repo`。每份報告的 Codex 執行行（#43）也寫出它是只看得到送去的內容，還是自己讀 repo。Codex 說有需要的東西沒讀到時，另有一則 INFO `cross-model coverage partial`。
   - **engine 的註解更正**：原本說 idd-verify 自己跑 `codex exec`，它現在走同一個 engine；`codex exec` 會卡住的條件，重現得到的是 stdin 為沒有關的 pipe（0.138.0 與 0.180.0）。
   - **沒有對真的登入與模型跑過，也沒有在 macOS 跑過**：讀取限制在 Linux 上以官方的 0.138.0 與 0.180.0 程式驗過，模型端點是本機的替身。
   - 測試：`test/pai-codex-repo.bats`，48 個 case（`grep -c "^@test" test/pai-codex-repo.bats`）；`test/ensemble-workflow.test.mjs` 新增 9 個。

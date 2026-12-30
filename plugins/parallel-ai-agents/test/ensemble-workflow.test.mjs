@@ -4516,6 +4516,8 @@ test('#125 repo 模式的步驟只寫 pai-codex-repo 真的會有的結果：啟
     assert.match(step(3), /After `--detach failed` leave this line out: Codex was not started/)
     assert.ok(!/concurrent poll|cannot claim|lock file/.test(p), 'repo 模式的 prompt 仍寫著 codex-call 才有的情形')
     assert.match(step(2), /run the --abort command of step 4 once \(when it prints nothing and exits 0, poll once more, as step 4 says\), then go to step 3/)
+    // Codex 說它讀不到需要的東西時，席次要把那段話帶進報告（與打包目錄時同一個標題）
+    assert.match(p, /could not read something it needed, return one extra finding \{severity:"INFO", title:"cross-model coverage partial"/)
     // 第 4 步：--abort 沒有輸出、exit 0 是「已經結束」，結果還在，再問一次就拿得到
     assert.match(step(4), /an empty stdout with exit 0 means the run had already ended.*poll command of step 2 once more with the `<n>` of your last poll/)
   }
@@ -4579,6 +4581,14 @@ test('#125 repo 模式失敗：只有一則 INFO，寫明是 pai-codex-repo 與�
   // 反過來，正常結束的審閱裡有一則談這個標題的發現時，附註還在
   for (const real of [{ severity: 'HIGH', title: 'cross-model pass incomplete', file: 'a.js', body: 'b' }, { severity: 'HIGH', title: 'Quota errors are retried', file: null, body: 'FAILED 429 x (exit code 2)' }]) {
     assert.ok(readNote(await runEnsemble(REPO_ARGS, repoSeat({ findings: [real], repoTree: REPO_LINE }))), real.title)
+  }
+  // 有真正的發現時，另一則 INFO 引用了 TIMEOUT、或說有東西沒讀到，都不是這一席失敗
+  const real = { severity: 'HIGH', title: 'real', file: 'a.js', body: 'b' }
+  assert.ok(readNote(await runEnsemble(REPO_ARGS, repoSeat({ findings: [real, { severity: 'INFO', title: 'States of the poll', file: null, body: 'The answers are:\n- TIMEOUT' }], repoTree: REPO_LINE }))))
+  for (const rest of [[], [real]]) {
+    const partial = await runEnsemble(REPO_ARGS, repoSeat({ findings: [...rest, { severity: 'INFO', title: 'cross-model coverage partial', file: null, body: 'I could not read .env.example.' }], repoTree: REPO_LINE }))
+    assert.ok(readNote(partial), JSON.stringify(partial.findings))
+    assert.match(partial.findings.find((f) => f.title === 'cross-model coverage partial').body, /could not read \.env\.example/)
   }
   const gone = await runEnsemble(REPO_ARGS, skip('codex'))
   const g = gone.findings.filter((f) => f.lens === 'codex')
