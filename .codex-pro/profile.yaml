@@ -7,9 +7,10 @@
 #   同一 key 只能出現一次**（重複時 first-wins，檔尾追加不會覆蓋）。值只准 [A-Za-z0-9._-]，解析器會 fail-fast。
 #   （test/codex-profile.bats 從那份文件抽出同一段命令執行，把這些鎖在 CI。）
 #
-# 作用半徑：契約的 project 層是 **cwd 相對**的 `./.codex-pro/profile.yaml`——只有在 repo root 當 cwd 跑
-#   ensemble 時本檔才生效；從 plugins/parallel-ai-agents/ 或別的 checkout 跑會靜默落回上一層
-#   （錨定語意見 codex-pro#19）。本檔不隨 plugin 散發，對安裝 plugin 的外部使用者無影響。
+# 作用半徑：pai 的解析器只看目前目錄的 `./.codex-pro/profile.yaml`——只有在 repo root 當 cwd 跑
+#   ensemble 時本檔才生效；從 plugins/parallel-ai-agents/ 或別的 checkout 跑會靜默落回上一層。
+#   codex-pro 自己的 skill 從 0.11.0 起會往上找到 repo root（codex-pro#19），在子目錄也讀得到本檔。
+#   本檔不隨 plugin 散發，對安裝 plugin 的外部使用者無影響。
 #
 # 為什麼 pin 在這裡：codex-pro 的 baseline 是 gpt-5.6-sol / xhigh。本 repo 把跨模型
 # 盲驗 leg 換到 GPT-6-Astra、用它的預設 effort（medium）；取捨理由與 effort 品質追蹤見 #48 / #50。

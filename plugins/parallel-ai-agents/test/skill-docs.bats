@@ -94,3 +94,50 @@ for r in csv.DictReader(open(sys.argv[1], encoding="utf-8")):
   [ "$(wc -l < "$BATS_TEST_TMPDIR/catalog")" -gt 10 ]
   diff "$BATS_TEST_TMPDIR/catalog" "$BATS_TEST_TMPDIR/table"
 }
+
+@test "ensemble-academic-review：全文由 file 給，不放進 contextBlock；.docx 與 .pdf 先轉成文字檔（#117）" {
+  # 超過 8,000 字元的 contextBlock 整塊不送 Codex，連 focus 都收不到；全文放進去幾乎一定超過
+  local f="$SKILLS/ensemble-academic-review/SKILL.md" args phase1
+  args="$(grep -m1 '"contextBlock":' "$f")"
+  [ -n "$args" ]
+  [[ "$args" != *"<全文"* && "$args" == *"不放全文"* ]]
+  grep -q '"contextFile":' "$f"
+  phase1="$(awk '/^### Phase 1/ {f=1; next} f && /^### / {exit} f' "$f")"
+  [[ "$phase1" == *"不放全文"* ]]
+  # 這兩種格式沒有席次讀得到的文字，全文拿掉之後要另有來源
+  [[ "$phase1" == *".docx"*".pdf"*"文字檔"*"\`file\`"* ]]
+}
+
+@test "ensemble-compose：表裡需要逐字稿的內建 lens 有地方給逐字稿，沒給就先問，不空跑（#20）" {
+  local f="$SKILLS/ensemble-compose/SKILL.md" n
+  n="$(grep -cE '^\| `[a-z]+\.[a-z-]+` \|.*`srtFile`' "$f")"
+  [ "$n" -ge 1 ]
+  grep -m1 '^argument-hint:' "$f" | grep -qF '[--srt '
+  grep -qE '^--srt .*' "$f"
+  grep -q '"srtFile":' "$f"
+  grep -q '沒給 `--srt`' "$f"
+}
+
+@test "lens-layers.md 寫到 engine 會給的每一種 lens 處置，撞名與打錯 override 都要印出來（#29）" {
+  local f="$BATS_TEST_DIRNAME/../references/lens-layers.md" a n=0 sec
+  for a in $(grep -oE "action: '[a-z]+'" "$BATS_TEST_DIRNAME/../workflows/ensemble-workflow.js" | sort -u | cut -d"'" -f2); do
+    n=$((n + 1))
+    grep -qF "\`$a\`" "$f" || { echo "沒寫到：$a"; return 1; }
+  done
+  [ "$n" -ge 3 ]
+  sec="$(awk '/^### 5\. / {f=1; next} f && /^#+ / {exit} f' "$f")"
+  [[ "$sec" == *"處置是 \`ignored\`"* ]]
+  [[ "$sec" == *"標了 \`override\`"*"處置卻是 \`added\`"* ]]
+}
+
+@test "叫人把長的 context 寫成檔案的 skill，都寫明放在被審的目錄之外、報告完成後才刪（#117）" {
+  local f p n=0
+  for f in "$SKILLS"/*/SKILL.md; do
+    grep -q 'contextFile' "$f" || continue
+    n=$((n + 1))
+    p="$(grep -F '**context 檔放在哪裡、何時刪**' "$f")" || { echo "沒寫：$f"; return 1; }
+    [[ "$p" == *'`mktemp -d`'*'不要放在被審的目錄'*'接回'*'才刪'* ]] || { echo "$f：$p"; return 1; }
+    grep -q '"contextFile":' "$f" || { echo "args 範本沒有 contextFile：$f"; return 1; }
+  done
+  [ "$n" -ge 2 ]
+}

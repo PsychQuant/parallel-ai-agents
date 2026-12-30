@@ -3,7 +3,7 @@ name: ensemble-compose
 description: |
   自由組合 ensemble 審閱：跨 profile 挑既有 reviewer lens、或自訂任意 reviewer 角色，再用 Workflow 大量 fan-out。
   當用戶要「自己挑審閱角度」「混搭 code/academic/lecture 的 reviewer」「自訂 reviewer 角色」「compose ensemble」「自由組合 agents」時使用。
-argument-hint: "FILE_OR_DIR [--lens-file pack.csv] [--include profile.lens]... [--lens 'key: focus']... [--base profile] [--replicas N] [--max-agents N] [--codex] [--codex-repo[=DIR]] [--focus '...']"
+argument-hint: "FILE_OR_DIR [--lens-file pack.csv] [--include profile.lens]... [--lens 'key: focus']... [--base profile] [--replicas N] [--max-agents N] [--srt TRANSCRIPT] [--codex] [--codex-repo[=DIR]] [--focus '...']"
 allowed-tools:
   - Read
   - Write
@@ -115,12 +115,15 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 --base profile   — 基底 profile（預設 custom = 無內建 lens）；給 code/academic/lecture/minutes/general 則先帶入該 profile 全部 lens 再加 include/custom
 --replicas N     — 每個 lens 複製 N 份獨立實例（預設 1）
 --max-agents N   — agent 上限（預設 16，硬上限 30）
+--srt FILE       — 逐字稿；上表標「需要 `srtFile`」的 lens（含 `--base minutes`）與 `needsSrt` 的自訂 lens 用它
 --codex          — 加 Codex 跨模型盲驗（預設關）
 --codex-repo[=DIR] — 加 Codex，而且讓它以唯讀 sandbox 自己讀檔（預設關，隱含 --codex；#125）。沒給 DIR 讀目前的工作目錄（整個 git 工作樹）；FILE_OR_DIR 必須在那棵樹裡
 --focus '...'    — 全域審閱重點（注入每個 lens 的 context；devil's-advocate 收不到 context，#116）
 ```
 
 **至少要有一個 lens**（`--include` 或 `--lens`，或 `--base` 帶內建 lens），否則 harness 會回 HIGH integrity finding。
+
+**選了需要逐字稿的 lens 卻沒給 `--srt`**：先問使用者逐字稿在哪裡，不要直接派發。沒有逐字稿時這些 lens 只看得出結構問題，結果卻可能是 PASS，看起來像對過逐字稿。使用者說沒有逐字稿時照跑，報告寫明哪些 lens 沒有逐字稿可對。
 
 ### Phase 1: 讀取 + 準備 context
 
@@ -132,7 +135,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
 >
 > **暫存檔（#137）**：席次要執行或重現東西時，暫存檔放在 engine 指定的 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，回報前自己刪掉；run 結束時另外多派一個 `scratch-cleanup` agent 再清一次（不算在 `maxAgents` 與 `stats.agents`）。沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO、`stats.scratch.cleaned` 為 false，照那則 INFO 寫的位置手動刪。位置、規則與清不到的情形見 `references/scratch-directory.md`。
 >
-> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR"` 的輸出。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
+> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE_OR_DIR" ${SRT_FILE:+"$SRT_FILE"}` 的輸出，輸入是 `file` 與 `--srt` 的逐字稿（有給時）。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
 > - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。解析 wrapper 絕對路徑 `${CLAUDE_PLUGIN_ROOT}/bin/codex-call`。
@@ -142,6 +145,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
    - `--lens 'perf: 檢查每個迴圈的時間複雜度...'` → `customLenses: [{key:"perf", focus:"檢查每個迴圈的時間複雜度..."}]`
    - `--lens-file pack.csv` → **用 python3 csv 模組解析**（見 § CSV lens 包；focus 含逗號/中文標點，**不可** naive split）→ 每列轉 `{key, focus, needsSrt?, override?}` append 到 `customLenses`（與 `--lens` 合併；撞名 first-wins，標 `override` 者取代）
    - `--base <profile>` 帶入時，先跑 `bin/pai-collect-lens-layers "$BASE_PROFILE"`，其 `lenses` 排在 `--lens` / `--lens-file` 之前（見 § 三層 lens 疊加）
+   - `--srt` → `srtFile`
    - `--replicas` / `--max-agents` / `--codex` → `replicas` / `maxAgents` / `codexEnabled`（`--codex` 生效時另依 [`references/codex-governance.md`](../../references/codex-governance.md) 解析並傳 `codexModel`/`codexEffort`，#23；解析失敗就停在這裡，照該檔「解析失敗時」辦，不派發、不自己改成不跑 Codex。engine 沒有內建預設，少傳任一個會在派發前 throw，#49）
    - `--codex-repo[=DIR]` → `codexEnabled: true`、`codexMode: "repo"`，有 DIR 時加 `codexRepoPath`（絕對路徑）
 3. 解析 dispatch model（#20）：`PAI_AGENT_MODEL` 未設 → `opus`；設了但不在 `sonnet|opus|haiku|fable` → **abort with usage error**（fail-loud，不靜默換模型；engine 對顯式非法值亦會於派發前 throw 作第二層）。解析值經 `args.agentModel` 傳入。接著呼叫 `Workflow` tool，傳 `name: "parallel-ai-agents:pai-ensemble"` + `args`：
@@ -151,6 +155,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
      "profile": "custom",
      "agentModel": "<PAI_AGENT_MODEL 解析值（預設 opus，#20）>",
      "file": "<FILE_OR_DIR 絕對路徑>",
+     "srtFile": "<--srt 的絕對路徑；沒給就省略>",
      "contextBlock": "artifact sha256: <工具的輸出> inputs: <給工具的參數>\n<檔案類型 emphasis + focus>",
      "includeLenses": ["code.security", "academic.methodology"],
      "customLenses": [{"key": "perf", "focus": "檢查每個 hot path 的時間複雜度與不必要的重算"}],
@@ -167,7 +172,7 @@ FILE_OR_DIR      — 審閱對象（缺則問使用者）
    - **`--codex-repo`（#125）**：Codex 自己開檔案，不經上面的 bundle。需要官方 Codex CLI 0.138.0 以上（已登入）與 python3。那棵樹裡的每個檔案，除了 `.git` 與名單上的憑證檔名，都讀得到、也可能送到 OpenAI——**包括未追蹤與被 `.gitignore` 排除的檔，以及寫死在檔案裡的金鑰**；使用者沒有明講要開就不要開。CLI 沒裝、太舊或 sandbox 擋不住時，那一席是一則寫明原因的 INFO，不會自動改用預設模式。清單與限制見 [`references/codex-repo-mode.md`](../../references/codex-repo-mode.md)。
    - harness 組裝順序：base profile lens → include（跨 profile）→ custom，**key 去重預設 first-wins，標了 `override` 的後來者原位取代**（#29），再砍到 `maxAgents − codex − DA`、replicas 依剩餘 budget clamp。**組合自由但成本始終有 ceiling。**
 4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
-5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，已 merge+dedup。`stats.reviewers` 列出實際跑了哪些 lens；`stats.lensProvenance` 列出每個 lens 的處置（`added` / `overridden` / `ignored`）供 provenance 行使用。
+5. run 完成後，Workflow 回 `{ findings, verdict, stats }`，已 merge+dedup。`stats.reviewers` 列出實際跑了哪些 lens；`stats.lensProvenance` 列出每個 lens 的處置（`added` / `overridden` / `ignored` / `dropped`）供 provenance 行使用；`dropped` 是放不進 `maxAgents`、沒有跑的 lens，報告要寫出來。
 
 ### Phase 3: 渲染比較表
 
