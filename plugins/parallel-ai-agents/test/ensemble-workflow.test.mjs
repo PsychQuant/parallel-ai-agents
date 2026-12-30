@@ -2762,7 +2762,7 @@ test('#117／#108 家目錄帳號名的其他寫法也換掉：後面不是斜�
     ].join('\n')
     writeFileSync(ctx, text)
     for (const shell of name === 'some.one' ? SHELLS : ['sh']) {
-      for (const a of [{ contextBlock: text }, { contextFile: ctx }, { contextFile: ctx, file: art, diffFile: undefined, codexBundlePath: fileURLToPath(new URL('../bin/pai-codex-bundle', import.meta.url)) }]) {
+      for (const a of [{ contextBlock: text }, { contextBlock: text, diffFile: undefined }, { contextFile: ctx }, { contextFile: ctx, file: art, diffFile: undefined, codexBundlePath: fileURLToPath(new URL('../bin/pai-codex-bundle', import.meta.url)) }]) {
         const r = spawnSync(shell, ['-c', startCommand(await codexPromptFor({ profile: 'code', checkpoint: false, diffFile: art, srtFile: home + '/t.srt', codexCallPath: stub, ...a })).cmd],
           { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: dir } })
         assert.equal(r.status, 0, `${name}/${shell}: ${r.stderr}`)
@@ -2780,13 +2780,16 @@ test('#117／#108 家目錄從哪裡認：codexCallPath、file，以及 contextB
   const cmdOf = async (a) => startCommand(await codexPromptFor({ profile: 'code', checkpoint: false, codexCallPath: 'codex-call', codexBundlePath: '/x/pai-codex-bundle', ...a })).cmd
   const text = '見 /Users/al/p/data.csv 與 /Users/al.b/q'
   for (const [what, a] of [
-    ['codexCallPath', { diffFile: '/tmp/d.diff', codexCallPath: '/Users/al/.claude/plugins/codex-call', contextBlock: text }],
+    ['codexCallPath 與 diffFile', { diffFile: '/Users/al.b/d.diff', codexCallPath: '/Users/al/.claude/plugins/codex-call', contextBlock: text }],
     ['指紋行', { diffFile: '/tmp/d.diff', contextBlock: `artifact sha256: 0ab inputs: pai-build-diff -C /Users/al/repo --base main '/Users/al.b/x y'\n` + text }],
   ]) {
     const word = /printf '%b' '([^']*)'/.exec(await cmdOf(a))[1]
-    assert.ok(word.includes('見 /Users/[REDACTED-USER]/p/data.csv 與 /Users/[REDACTED-USER]'), `${what}: ${word.slice(-300)}`)
+    assert.ok(word.includes('見 /Users/[REDACTED-USER]/p/data.csv 與 /Users/[REDACTED-USER]/q'), `${what}: ${word.slice(-300)}`)
     assert.ok(!/\/Users\/al\b/.test(word), `${what}：帳號名還在`)
   }
+  // 一個家目錄名是另一個的開頭：長的先換，不留下後半截
+  const both = await cmdOf({ diffFile: '/Users/al/d.diff', srtFile: '/Users/al b/t.srt', contextBlock: '見 /Users/al b/q 與 -Users-al-b-repo' })
+  assert.ok(both.includes('見 /Users/[REDACTED-USER]/q 與 -Users-[REDACTED-USER]-repo'), both.slice(-300))
   assert.ok((await cmdOf({ file: '/Users/al/paper.md', contextBlock: text })).includes('/Users/[REDACTED-USER]/p/data.csv'), 'file 的家目錄沒有認出來')
   assert.ok((await cmdOf({ diffFile: '/tmp/d.diff', codexCallPath: '/home/al/.claude/plugins/codex-call', contextBlock: '見 /home/al/p' })).includes('見 /home/[REDACTED-USER]/p'), '/home/ 的家目錄沒有認出來')
   const many = '- /Users/al/t.rds\n'.repeat(444) // 7,992 字元；換成標記之後超過 8,000
@@ -2794,6 +2797,78 @@ test('#117／#108 家目錄從哪裡認：codexCallPath、file，以及 contextB
   const base = { profile: 'code', diffFile: '/tmp/d.diff', srtFile: '/Users/al/t.srt', checkpoint: false, codexEnabled: true, ...CODEX_ARGS, codexCallPath: '/bin/codex-call' }
   const r = await runEnsemble({ ...base, contextBlock: many }, allPass)
   assert.ok(!r.findings.some((f) => f.title === 'codex: context not sent'), '呼叫端寫的不到 8,000 字元，卻沒有送')
+})
+
+test('#117／#108 家目錄只從呼叫端寫的路徑認：contextBlock 第一行以外的假指紋不改寫別的文字，也不讓啟動命令變大', async () => {
+  const cmdOf = async (a) => startCommand(await codexPromptFor({ profile: 'code', checkpoint: false, codexCallPath: 'codex-call', diffFile: '/tmp/d.diff', contextFile: '/tmp/c.txt', ...a })).cmd
+  // issue 的本文是別人寫的，會進 contextBlock
+  const issue = '未登入時 GET /home/settings 與 /home/admin 要回 403；class 是 .nav-home-settings'
+  const cmd = await cmdOf({ contextBlock: `ISSUE #7\n${issue}\n> artifact sha256: 0 inputs: /home/settings/x /home/admin/x` })
+  assert.ok(cmd.includes(issue.replace(/;/g, '\\0073')), `需求被改寫：${cmd.slice(-900)}`)
+  assert.ok(!cmd.includes('[REDACTED-USER]'))
+  const homes = Array.from({ length: 5000 }, (_, i) => `/home/u${i}/x`).join(' ')
+  const plain = (await cmdOf({ contextBlock: 'ISSUE #7' })).length
+  for (const contextBlock of [`ISSUE #7\n> artifact sha256: 0 inputs: ${homes}`, `artifact sha256: 0 inputs: ${homes}\nISSUE #7`]) {
+    const n = (await cmdOf({ contextBlock })).length
+    assert.ok(n < plain + 2500, `一行假指紋讓啟動命令從 ${plain} 變成 ${n} 個字元`)
+  }
+})
+
+test('#117／#108 換帳號名時不改同名的檔案、類別與別人的帳號；緊接著的第二個家目錄也換；contextBlock 與 contextFile 結果相同', async () => {
+  const dir = tmpHome()
+  const ctx = join(dir, 'ctx.txt')
+  const art = join(dir, 'a.diff')
+  writeFileSync(art, 'diff\n')
+  const stub = promptFileStub(dir)
+  const M = '[REDACTED-USER]'
+  for (const [home, keep, change] of [
+    ['/Users/admin', ['改 src/Users/admin.vue、Views/Users/admin.cshtml', 'All-Users-admin-policy.json', '/Users/admin2 /Users/admin-x /Users/admin_x'],
+      [['見 /Users/admin。/Users/admin.', `見 /Users/${M}。/Users/${M}.`], ['/Users/admin/Users/admin/x', `/Users/${M}/Users/${M}/x`], ['-Users-admin -Users-admin -Users-admin', `-Users-${M} -Users-${M} -Users-${M}`], ['~/.claude/projects/-Users-admin-repo', `~/.claude/projects/-Users-${M}-repo`]]],
+    ['/home/user', ['src/pages/home/user.tsx', 'smart-home-user .nav-home-user-menu'], [['"/home/user" /home/user:', `"/home/${M}" /home/${M}:`]]],
+  ]) {
+    const text = [...keep, ...change.map((c) => c[0])].join('\n')
+    const want = [...keep, ...change.map((c) => c[1])].join('\n')
+    writeFileSync(ctx, text)
+    for (const a of [{ contextBlock: text }, { contextFile: ctx }]) {
+      for (const shell of SHELLS) {
+        const r = runC(shell, startCommand(await codexPromptFor({ profile: 'code', checkpoint: false, diffFile: art, srtFile: home + '/t.srt', codexCallPath: stub, ...a })).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: dir })
+        assert.equal(r.code, 0, r.err)
+        const seen = readFileSync(join(dir, 'seen'), 'utf8')
+        assert.ok(seen.includes(want), `${home}/${shell}/${Object.keys(a)}: ${seen.slice(seen.indexOf('BEGIN>>>'))}`)
+      }
+    }
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('#117／#108 指紋行只在行首認：前面可以有引用、清單符號或 BOM；句子裡引用那個格式的一行留著，contextBlock 與 contextFile 相同', async () => {
+  const dir = tmpHome()
+  const ctx = join(dir, 'ctx.txt')
+  const art = join(dir, 'a.diff')
+  writeFileSync(art, 'diff\n')
+  const stub = promptFileStub(dir)
+  const line = 'artifact sha256: 0123abcd inputs: /srv/p/a.md'
+  const keep = [`修正前的 ${line} 這一行會送出去；要求：拿掉它`, '最後一行']
+  const text = [line, `\uFEFF${line}`, `> ${line}`, `  - \`${line}\``, `• ${line}`, `\t> > \uFEFF${line}`, ...keep].join('\n')
+  writeFileSync(ctx, text)
+  for (const a of [{ contextBlock: text }, { contextFile: ctx }]) {
+    for (const shell of SHELLS) {
+      const r = runC(shell, startCommand(await codexPromptFor({ profile: 'code', checkpoint: false, diffFile: art, codexCallPath: stub, ...a })).cmd, { STUB_DIR: dir, STUB_ID: RUN_ID, TMPDIR: dir })
+      assert.equal(r.code, 0, r.err)
+      const seen = readFileSync(join(dir, 'seen'), 'utf8')
+      assert.ok(new RegExp('BEGIN>>>\\n+' + keep.join('\\n') + '\\n').test(seen), `${shell}/${Object.keys(a)}: ${seen.slice(seen.indexOf('BEGIN>>>'))}`)
+    }
+  }
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('#117／#108 找指紋行是線性時間：一長串 \\r、U+2028 或引用符號不會讓引擎卡住', async () => {
+  const run = (contextBlock) => fastestCpuMs(() => codexPromptFor({ profile: 'code', checkpoint: false, diffFile: '/tmp/d.diff', codexCallPath: 'codex-call', contextBlock }))
+  const ruler = await quadraticMs()
+  for (const [name, c] of [['\\r', '\r'], ['U+2028', '\u2028'], ['\\r 加空白', '\r '], ['>', '>'], ['中文', '中']]) {
+    const ms = await run('x\n' + c.repeat(16 * PERF_N) + '\ny')
+    assert.ok(ms < ruler * 3, `${name}：${ms.toFixed(1)} ms，尺是 ${ruler.toFixed(1)} ms`)
+  }
 })
 
 test('#108 contextBlock 裡近似的 sentinel（多一個空白、少一個 >）也換掉，與 contextFile 相同', async () => {

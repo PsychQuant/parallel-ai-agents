@@ -1801,21 +1801,31 @@ const CODEX_CONTEXT_MAX_CHARS = 8000
 //   makes out of such a path (-Users-<name>-…, for example its scratchpad). The engine cannot read $HOME, so
 //   it takes the home directory from the paths the caller passed and from the fingerprint line. Matching
 //   /Users/ and /home/ in general would also rewrite a route like /home/settings in an issue text.
-const FINGERPRINT_LINE = /^[^A-Za-z0-9\n]*artifact sha256: [0-9a-f]+ inputs: [^\n]*(?:\n|$)/gm
+// The fingerprint line may start with blanks, ASCII punctuation (a quote or list mark) and one other character
+// outside ASCII (a BOM, a bullet): not with words, or a sentence that quotes the format would go as well. A line
+// starts after \n only, as it does for the sed command; `^` with the m flag also holds after \r and U+2028.
+const FINGERPRINT_LINE = /(?<![^\n])[\t\v\f\r !-\/:-@[-`{-~]*(?:[^\x00-\x7F][\t\v\f\r !-\/:-@[-`{-~]*)?artifact sha256: [0-9a-f]+ inputs: [^\n]*(?:\n|$)/g
 function callerHomes(A) {
   const paths = [A.file, A.diffFile, A.srtFile, A.contextFile, A.codexCallPath, A.codexBundlePath, A.checkpointDir]
   const homes = paths.map((p) => (typeof p === 'string' ? (p.match(/^\/(?:Users|home)\/[^\/\n]+(?=\/)/) || [])[0] : null))
-  const listed = (String(A.contextBlock || '').match(FINGERPRINT_LINE) || []).join('')
-  homes.push(...(listed.match(/(?<=[\s'"])\/(?:Users|home)\/[^\/\s'"]+(?=\/)/g) || []))
+  // The caller writes that line first; one further down can stand in an issue text, whose author would then
+  // choose what gets rewritten. Four at most: each home directory makes the start command longer.
+  const listed = (String(A.contextBlock || '').split('\n', 1)[0].match(FINGERPRINT_LINE) || [''])[0]
+  homes.push(...[...new Set(listed.match(/(?<=[\s'"])\/(?:Users|home)\/[^\/\s'"]+(?=\/)/g))].slice(0, 4))
   return [...new Set(homes.filter(Boolean))].sort((a, b) => b.length - a.length) // /Users/al.b before /Users/al
 }
-// What to look for and what to write instead. `more`: characters after which the text is a longer name.
+// One regular expression per spelling of a home directory, for JavaScript and for `sed -E`: group 1 stays, the
+// account name after it is replaced, group 2 (what follows) stays. A longer name is another account, or a file
+// or route that only starts alike (/Users/admin.vue), and in the encoded spelling so is a name in the middle of a
+// word (smart-home-user). A route spelled exactly like the home directory cannot be told apart from it.
 function homeMasks(A) {
   return callerHomes(A).flatMap((h) => {
-    const encoded = h.replace(/[^A-Za-z0-9]/g, '-')
+    const cut = h.lastIndexOf('/') + 1
+    const plain = (t) => t.replace(/[\\^$.*+?()[{|,]/g, '\\$&') // the comma: sed's delimiter below
+    const encoded = (t) => t.replace(/[^A-Za-z0-9]/g, '-')
     return [
-      { from: h, to: h.slice(0, h.lastIndexOf('/') + 1) + '[REDACTED-USER]', more: 'A-Za-z0-9_-' },
-      { from: encoded, to: encoded.slice(0, encoded.indexOf('-', 1) + 1) + '[REDACTED-USER]', more: 'A-Za-z0-9' },
+      `(${h.slice(0, cut)})${plain(h.slice(cut))}($|[^A-Za-z0-9_.-]|\\.($|[^A-Za-z0-9_-]))`,
+      `(^${encoded(h.slice(0, cut))}|[^A-Za-z0-9]${encoded(h.slice(0, cut))})${encoded(h.slice(cut))}($|[^A-Za-z0-9])`,
     ]
   })
 }
@@ -1824,21 +1834,20 @@ function homeMasks(A) {
 function codexOwnContext(A) {
   return String(A.contextBlock || '').replace(FINGERPRINT_LINE, '').replace(/<<<PAI_ENSEMBLE_/g, '<<<PAI-ENSEMBLE-')
 }
+// Every mask runs twice, here and in sed: a match takes the character after the name with it, and in a list of
+// paths that character can be the one the next match needs in front.
 function codexContextText(A) {
-  return homeMasks(A).reduce(
-    (text, m) => text.replace(new RegExp(m.from.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&') + `(?![${m.more}])`, 'g'), () => m.to),
-    codexOwnContext(A)
-  )
+  const once = (text, m) => text.replace(new RegExp(m, 'gm'), '$1[REDACTED-USER]$2')
+  return homeMasks(A).reduce((text, m) => once(once(text, m), m), codexOwnContext(A))
 }
 // The same for contextFile, whose bytes never pass through this script: a sed command that reads the file.
+// In the C locale a character outside ASCII is two to four bytes, none of them in a class.
 function contextFileFilter(A) {
-  const masks = homeMasks(A).flatMap((m) => {
-    const from = m.from.replace(/[\\.*[\]^$|]/g, '\\$&')
-    const to = m.to.replace(/[\\&|]/g, '\\$&')
-    return [`s|${from}\\([^${m.more}]\\)|${to}\\1|g`, `s|${from}$|${to}|`]
-  })
-  const script = ['/^[^[:alnum:]]*artifact sha256: [0-9a-f][0-9a-f]* inputs: /d', 's/<<<PAI_ENSEMBLE_/<<<PAI-ENSEMBLE-/g', ...masks]
-  return `LC_ALL=C sed ${script.map((e) => `-e ${shQuote(e)}`).join(' ')} < ${shQuote(A.contextFile)}`
+  const masks = homeMasks(A).flatMap((m) => Array(2).fill(`s,${m},\\1[REDACTED-USER]\\2,g`))
+  const mark = '[[:space:][:punct:]]*'
+  const fingerprint = `/^${mark}([^[:alnum:][:space:][:punct:][:cntrl:]]{1,3}${mark})?artifact sha256: [0-9a-f]+ inputs: /d`
+  const script = [fingerprint, 's/<<<PAI_ENSEMBLE_/<<<PAI-ENSEMBLE-/g', ...masks]
+  return `LC_ALL=C sed -E ${script.map((e) => `-e ${shQuote(e)}`).join(' ')} < ${shQuote(A.contextFile)}`
 }
 // The contextBlock for codex-call: 'none' (nothing to send), 'sent', or 'too-long' (left out; only beside an artifact).
 function codexContextMode(A) {
@@ -1867,7 +1876,7 @@ function codexContextPrinter(A) {
       : []),
   ]
   const masked = callerHomes(A).length
-    ? ["`[REDACTED-USER]` in a path of the context stands for the account name on the caller's machine. The tool that sends you this put it there: it is not a flaw in the text, and the same path may appear in full elsewhere."]
+    ? ["`[REDACTED-USER]` in a path of the context stands for the account name on the caller's machine. The tool that sends you this put it there: it is not a flaw in the text, and the same path may appear in full elsewhere. A route or a file name that is spelled like that path was replaced as well."]
     : []
   const head = hasArtifact
     ? [
