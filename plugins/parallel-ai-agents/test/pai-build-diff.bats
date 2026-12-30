@@ -9,6 +9,11 @@
 # --pr 的「N 驗證在 gh 之前」（injection / 非正整數被擋）這個會出 bug 的部分。
 
 setup() {
+  # 先拿掉呼叫者環境裡 git 的 repo-local 變數（GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 等，清單由
+  # git rev-parse --local-env-vars 給）。linked worktree 的 hook 與 rebase --exec 會匯出這些變數；
+  # 不拿掉，下面的 git 與被測的 bin 會寫進呼叫者的 repo，而不是 BATS_TEST_TMPDIR 底下的暫存 repo（#121）。
+  local v
+  for v in $(git rev-parse --local-env-vars); do unset "$v"; done
   BIN="${BATS_TEST_DIRNAME}/../bin/pai-build-diff"
   REPO="${BATS_TEST_TMPDIR}/repo"
   git init -q "$REPO"
@@ -298,6 +303,38 @@ assert_index_hook_not_run() {
   [ ! -e "$MARKER" ]
 }
 
+# 上一案靠 GIT_NO_LAZY_FETCH（git 2.45，與部分舊版的安全性更新才有）。不認得它的 git 照樣會去抓，而 repo 自己寫的
+# protocol.file.allow=always 蓋得過 -c protocol.allow=never：這時要靠 GIT_ALLOW_PROTOCOL（#45）。
+# 替身在 diff 之前照 lazy fetch 的做法跑一次 `git fetch origin`，環境變數與 -c 都沿用。
+@test "不認得 GIT_NO_LAZY_FETCH 的 git：lazy fetch 不執行 repo 設定的 uploadpack（protocol.file.allow=always 也一樣）" {
+  hostile_hook; dirty
+  git -C "$REPO" config remote.origin.url "${BATS_TEST_TMPDIR}/nowhere"
+  git -C "$REPO" config remote.origin.uploadpack "$HOOK"
+  git -C "$REPO" config protocol.file.allow always
+  STUB="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$STUB"
+  cat > "$STUB/git" <<'PY'
+#!/usr/bin/env python3
+import os, subprocess, sys
+a, real = sys.argv[1:], os.environ['REAL_GIT']
+if 'diff' in a:
+    subprocess.run([real] + a[:a.index('diff')] + ['fetch', 'origin'], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+os.execv(real, [real] + a)
+PY
+  chmod +x "$STUB/git"
+  export REAL_GIT; REAL_GIT="$(command -v git)"
+  # 正向對照：只有 -c protocol.allow=never 時，uploadpack 真的會被執行
+  "$STUB/git" -C "$REPO" -c protocol.allow=never diff HEAD >/dev/null 2>&1 </dev/null
+  [ -e "$MARKER" ]
+  rm -f "$MARKER"
+  for mode in "--diff" "--commits 1"; do
+    # shellcheck disable=SC2086  # mode 帶參數，要分詞
+    PATH="$STUB:$PATH" run "$BIN" -C "$REPO" $mode
+    [ "$status" -eq 0 ]
+    [ ! -e "$MARKER" ]
+  done
+}
+
 # ── 用法 / 未知 mode ────────────────────────────────────────
 
 @test "未知 mode --bogus → exit 1 且印『未知 MODE』（多位元組 regression）" {
@@ -318,4 +355,88 @@ assert_index_hook_not_run() {
   run "$BIN" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"用法"* ]]
+}
+
+# ── 呼叫者的 git 環境不外洩（#121）────────────────────────────
+# linked worktree 的 hook 與 rebase --exec 會匯出 GIT_DIR 等變數。在那種環境裡重跑 setup 與被測命令，
+# 斷言環境指到的那個 repo 一個位元組都沒變（setup 沒拿掉這些變數時，c1、c2 與 user.* 設定都會寫進
+# 那個 repo；「不可信的 repo」那幾案還會把 core.fsmonitor、core.hooksPath 寫進它的 .git/config）。
+
+make_caller_repo() {
+  CALLER="${BATS_TEST_TMPDIR}/caller"
+  git init -q "$CALLER"
+  printf 'caller\n' > "$CALLER/c.txt"
+  git -C "$CALLER" add c.txt
+  git -C "$CALLER" -c user.name=c -c user.email=c@example.com -c commit.gpgsign=false commit -qm caller
+  cp -R "$CALLER" "${BATS_TEST_TMPDIR}/caller.before"
+  rm -rf "$REPO"
+}
+
+@test "呼叫者環境只有 GIT_DIR 指向另一個 repo → 那個 repo 不變，diff 來自暫存 repo（#121）" {
+  make_caller_repo
+  export GIT_DIR="$CALLER/.git"
+  setup
+  dirty
+  run "$BIN" -C "$REPO" --diff
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+wip"* ]]
+  [[ "$output" != *"caller"* ]]
+  diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
+}
+
+@test "呼叫者環境的 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE 指向另一個 repo → 那個 repo 不變（#121）" {
+  make_caller_repo
+  export GIT_DIR="$CALLER/.git" GIT_WORK_TREE="$CALLER" GIT_INDEX_FILE="$CALLER/.git/index"
+  setup
+  dirty
+  run "$BIN" -C "$REPO" --diff
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+wip"* ]]
+  run "$BIN" -C "$REPO" --base HEAD~1
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"+v2"* ]]
+  run "$BIN" -C "$REPO" --commits 2
+  [ "$status" -eq 0 ]
+  diff -r "${BATS_TEST_TMPDIR}/caller.before" "$CALLER"
+}
+
+# ── SKILL.md 的暫存檔：建立與刪除在不同的 Bash 呼叫（#156）──────────
+
+# $1 = 用來認出那一段的字串；印出 SKILL.md 裡第一個含有它的 bash 區塊
+skill_block() {
+  awk -v want="$1" '/^```bash$/ {f=1; buf=""; next} f && /^```$/ {if (index(buf, want)) {printf "%s", buf; exit} f=0; next} f {buf = buf $0 "\n"}' \
+    "${BATS_TEST_DIRNAME}/../skills/ensemble-code-review/SKILL.md"
+}
+
+@test "SKILL.md 照抄就能刪掉 diff 暫存檔：路徑由 Phase 1 印出，不靠前一次 Bash 的變數（#156）" {
+  local create delete path tmp="${BATS_TEST_TMPDIR}/t mp"
+  create="$(skill_block 'pai-build-diff" "$MODE"')"; [ -n "$create" ]
+  delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
+  mkdir "$tmp"; dirty
+  export CLAUDE_PLUGIN_ROOT="${BATS_TEST_DIRNAME}/.." TMPDIR="$tmp"
+  # Phase 1 的 MODE、ARG 是要填的字面值：照說明填 --diff、ARG 留空。佔位字串還在就是沒填到
+  create="${create//<--diff｜--base｜--since｜--commits｜--pr 擇一>/--diff}"
+  create="${create//<ref 或 N；--diff 時留空>/}"
+  [[ "$create" == *"MODE='--diff'"* && "$create" == *"ARG=''"* ]]
+  run bash -c "cd '$REPO' && $create"
+  [ "$status" -eq 0 ]
+  path="$(sed -n 's/^DIFF_FILE=//p' <<<"$output")"
+  [ -f "$path" ]
+  # 新的 shell：Phase 1 的變數不在；填上印出的字面值就刪得掉
+  run env -u DIFF_FILE bash -c "${delete//<Phase 1 印出的路徑>/$path}"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ ! -e "$path" ]
+  [ -z "$(ls -A "$tmp")" ]
+}
+
+@test "SKILL.md 的刪檔命令：沒填路徑、填到別的檔時不刪，並以非零結束（#156）" {
+  local delete other="${BATS_TEST_TMPDIR}/keep.txt"
+  delete="$(skill_block '<Phase 1 印出的路徑>')"; [ -n "$delete" ]
+  run bash -c "$delete"
+  [ "$status" -ne 0 ]
+  printf 'x\n' > "$other"
+  run bash -c "${delete//<Phase 1 印出的路徑>/$other}"
+  [ "$status" -ne 0 ]
+  [ -f "$other" ]
 }

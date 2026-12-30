@@ -10,18 +10,24 @@
 // state = {
 //   round:Int(≥1), maxRounds:Int, verdict:Str(""=無),
 //   convergeOn:Str(default PERMANENT_CONVERGENCE),
+//   unresolvedHigh:Int(≥0；verdict 達到停止條件時必填。本輪所有席次的 HIGH 裡還沒處理的件數),
 //   currentFocus:Str, focusHistory:[{focus,verdict}](本輪之前的歷史),
 //   focusPool:[Str](optional, default 見下)
 // }
-// action = { halt:Bool, reason:'converged'|'max-rounds'|null, applyFixes:Bool,
+// action = { halt:Bool, reason:'converged'|'max-rounds'|'no-verdict'|null, applyFixes:Bool,
 //            nextRound:Int, nextMode:'independent'|'hybrid', nextFocus:Str, rotated:Bool }
 //
 // 語意忠實對應 SKILL.md 主迴圈：
-//   - verdict==convergeOn → break（halt，本輪「不」套 fix）。
+//   - 收斂 → break（halt，本輪「不」套 fix）。收斂 = verdict 等於 convergeOn，或 convergeOn 是 CONVERGED 而
+//     verdict 是更強的 PERMANENT_CONVERGENCE（整份都沒有問題，當然也包括這一輪的重點）。
+//   - 達到停止條件、但 unresolvedHigh > 0 → 不算收斂，照「否則」走。標記只由 Codex 一席給，它看不到其他
+//     席次的發現，也沒有查文獻與重算數字的工具。這時沒給件數就以 exit 2 結束，不當成 0 件。
 //   - 否則本輪套 HIGH fix + commit；focus_history 追加 (currentFocus,verdict)；
 //     末 3 筆同 focus 且皆 CONVERGED → focus 輪替到 pool 下一個（繞回）。
 //   - 迴圈 N+=1 後 while N<=max_rounds：故 nextRound>maxRounds → halt(reason max-rounds)，
 //     但該輪 fix 仍照套（break 只在 converge）。
+//   - 這一輪與上一輪 Codex 都沒給收斂判斷（NONE 或空）→ halt(reason no-verdict)，該輪 fix 照套。收斂只有它能
+//     判定，再跑也停不下來；要不要繼續由使用者決定，nextRound／nextMode／nextFocus 照給。
 //   - mode：奇數輪 independent、偶數輪 hybrid。
 //   - maxRounds 防呆 clamp [1,30]（對齊 SKILL 的 --max-rounds clamp）。
 
@@ -43,6 +49,13 @@ function lastNSameFocusConverged(history, n, focus) {
   return history.slice(-n).every((h) => h.verdict === 'CONVERGED' && h.focus === focus)
 }
 
+// 標記達到使用者要的停止條件了嗎？
+function meets(verdict, convergeOn) {
+  return verdict === convergeOn || (convergeOn === 'CONVERGED' && verdict === 'PERMANENT_CONVERGENCE')
+}
+
+const noVerdict = (v) => v == null || v === '' || v === 'NONE'
+
 function decide(state) {
   const round = Math.floor(Number(state.round))
   const verdict = state.verdict == null ? '' : String(state.verdict)
@@ -58,7 +71,15 @@ function decide(state) {
   }
 
   // 1. 收斂 → break，本輪不套 fix、不前進
-  if (verdict === convergeOn) {
+  let converged = meets(verdict, convergeOn)
+  if (converged) {
+    const high = state.unresolvedHigh
+    if (!Number.isInteger(high) || high < 0) {
+      throw new Error(`verdict ${verdict} 達到停止條件，但 unresolvedHigh 不是非負整數: ${high}（本輪所有席次的 HIGH 裡還沒處理的件數）`)
+    }
+    if (high > 0) converged = false
+  }
+  if (converged) {
     return { halt: true, reason: 'converged', applyFixes: false, nextRound: round, nextMode: modeFor(round), nextFocus: currentFocus, rotated: false }
   }
 
@@ -67,10 +88,11 @@ function decide(state) {
   const rotated = lastNSameFocusConverged(newHistory, 3, currentFocus)
   const nextFocus = rotated ? nextInPool(pool, currentFocus) : currentFocus
   const nextRound = round + 1
-  const halt = nextRound > maxRounds // N+=1 後越界 → 迴圈結束（但本輪 fix 已套）
+  const overrun = nextRound > maxRounds // N+=1 後越界 → 迴圈結束（但本輪 fix 已套）
+  const silent = history.length > 0 && noVerdict(verdict) && noVerdict(history[history.length - 1].verdict)
   return {
-    halt,
-    reason: halt ? 'max-rounds' : null,
+    halt: overrun || silent,
+    reason: overrun ? 'max-rounds' : silent ? 'no-verdict' : null,
     applyFixes: true,
     nextRound,
     nextMode: modeFor(nextRound),
@@ -109,4 +131,4 @@ function main() {
 if (require.main === module) {
   process.exit(main())
 }
-module.exports = { decide, modeFor, nextInPool, lastNSameFocusConverged, DEFAULT_POOL }
+module.exports = { decide, meets, modeFor, nextInPool, lastNSameFocusConverged, DEFAULT_POOL }

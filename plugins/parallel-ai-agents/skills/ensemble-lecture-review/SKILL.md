@@ -59,8 +59,10 @@ Arguments:
 
 > **存檔（#103）**：engine 預設把每個席次的進度存到 `~/.cache/pai-ensemble/`，永久保留、要清就手動刪。中斷後以 `resumeFromRunId` 接回時，沒跑完的席次會從檔案接著做；以同一組輸入開新的 run 也會接著做（要全新一輪就換 `checkpointRun`）。另外會多派一個 `checkpoint-init` agent 存 args。協定見 `references/checkpoint-protocol.md`；不要存檔就在 args 加 `"checkpoint": false`。紀錄會引用逐字稿的片段（第三方的原話），永久留在本機；不想留就關掉存檔。
 >
-> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE" ${SRT_FILE:+"$SRT_FILE"}` 的輸出，輸入是 `file`（講義）與 `srtFile`（逐字稿）。工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對。
-> - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存。都沒有就不必提。
+> **暫存檔（#137）**：席次要執行或重現東西時，暫存檔放在 engine 指定的 `${TMPDIR:-/tmp}/pai-ensemble-scratch-<uid>/<run>/<席次>/`，回報前自己刪掉；run 結束時另外多派一個 `scratch-cleanup` agent 再清一次（不算在 `maxAgents` 與 `stats.agents`）。沒確認清掉時 findings 多一則 `lens: "scratch"` 的 INFO、`stats.scratch.cleaned` 為 false，照那則 INFO 的說明處理（有的情形要先看擁有者，或不要刪）。位置、規則與清不到的情形見 `references/scratch-directory.md`。
+>
+> - **artifact 指紋**：`checkpoint: false` 時沒有這一行，也不跑工具。其餘情形 `contextBlock` 的第一行是 `artifact sha256: <hash> inputs: <給工具的參數>`。hash 是 `"${CLAUDE_PLUGIN_ROOT}/bin/pai-artifact-fingerprint" "$FILE" ${SRT_FILE:+"$SRT_FILE"}` 的輸出，輸入是 `file`（講義）與 `srtFile`（逐字稿）。命令裡的變數都換成路徑的字面值（照 `shlex.quote` 加引號），沒有的選填輸入就不寫：每次 Bash 呼叫都是新的 shell，上一次設的變數已經不在，而選填的輸入沒設時工具照樣以 0 結束，hash 默默少算那個檔。指紋工具以 exit 3 結束（輸入路徑不存在）時不派發，告訴使用者哪個路徑不存在、請使用者更正；路徑照使用者給的原樣寫出，不要照抄工具的 stderr（它以 Python 的 `ascii()` 寫路徑，中文會變成 `\uXXXX`）；其他工具失敗（含沒有 python3）時審閱照跑：這一輪改用 `"checkpoint": false`，報告裡寫出這一輪沒有接回保護。接回之前照協定的「artifact 指紋」重算比對；接回時工具失敗就不接回，照協定告訴使用者。
+> - **在報告裡寫出存檔狀態**：Workflow 回傳後看 `stats.checkpoint`（run 中斷時沒有回傳，也就沒有這些）。`resumedSeats` 非空時，寫出這一輪接回了哪些席次（它們的結論有一部分來自中斷前的紀錄；同時列在 `stats.retriedSeats` 的席次例外，那份紀錄是同一輪第一次呼叫寫下的，照重派寫，不說成接回）；`disabledSeats` 非空時，寫出哪些席次這一輪沒有存檔；`argsSaved` 為 false 時，寫出 `args.json` 沒存；`stats.retriedSeats` 非空時，寫出哪些席次呼叫失敗後重派過一次、重派是否成功（`recovered`）。都沒有就不必提。
 
 1. harness 是本 plugin 註冊的具名 workflow `parallel-ai-agents:pai-ensemble`（`workflows/ensemble-workflow.js`），以名字呼叫，不要傳 plugin 目錄裡的檔案路徑（預設權限下 Workflow 會拒絕，#154）。
 2. **蒐集 lens 層 ②③**（#29）：`python3 "${CLAUDE_PLUGIN_ROOT}/bin/pai-collect-lens-layers" lecture` → `lenses` **原樣**（含 `override` 與 `needsSrt` 欄）進 `args.customLenses`；`layers` / `warnings` 留給 Phase 4 的 provenance 行。完整契約見 [`references/lens-layers.md`](../../references/lens-layers.md)。⚠️ **`profile` 維持 `"lecture"`，不可改成 `"custom"`**。外部 lens 同樣可標 `needsSrt` —— 沒有 SRT 時 harness 會照既有規則處理。
@@ -74,16 +76,18 @@ Arguments:
      "srtFile": "<SRT 絕對路徑或 null>",
      "customLenses": "<pai-collect-lens-layers 的 lenses（層 ②③）；無則省略>",
      "contextBlock": "artifact sha256: <工具的輸出> inputs: <給工具的參數>\n<student_info + teaching context 組成的字串>",
+     "daFocus": "<有學生背景時：預設的文字＋學生背景（見下）；否則省略>",
      "replicas": 1,
      "codexEnabled": false
    }
    ```
 
+   - **`daFocus`**：devil's-advocate 收不到 `contextBlock`（#116），要把學生的程度與目標也寫進 `daFocus`。它會取代預設的工作內容，寫法照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)「devil's-advocate 收得到什麼」。
    - `replicas` 預設 `1`（= 3 reviewer + DA = 4 agents，與 legacy 等價）。要「大量 agents」就調高：每個 base lens 複製 K 份獨立實例，harness 自動封頂 `MAX_AGENTS=16`，跨 replica 由 mergeDedup 去重 → 共識訊號更強。
 4. 拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來，不改跑 legacy；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。怎麼停、暫存檔要不要刪，照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md)。
 5. run 完成後，Workflow 回 `{ findings, verdict, stats }`。`findings` 已 merge+dedup（severity 高者勝）。直接進 Phase 4 render，**不要**自己再跑一次 dedup。
 
-> harness 把三個 reviewer（content-accuracy / student-readability / completeness）的角色 checklist 內建在 `PROFILES.lecture`；devil's-advocate 是 downstream node（讀同儕**完稿** findings，非 live SendMessage）。這是相對 legacy 唯一的行為差異 —— 更穩（無 idle-teammate / SendMessage 不觸發失敗），但 DA 看的是定稿而非即時對話。
+> harness 把三個 reviewer（content-accuracy / student-readability / completeness）的角色 checklist 內建在 `PROFILES.lecture`；devil's-advocate 是 downstream node（等三個 reviewer 全部結束才跑，非 live SendMessage）。DA 與 legacy 不同的地方：它只看得到每則 finding 的嚴重度與標題，不能追問，換來的是更穩（無 idle-teammate / SendMessage 不觸發失敗）；它收不到 `contextBlock`，學生背景要靠 `daFocus`（見上）。
 
 #### Backend B — Legacy TeamCreate fan-out（fallback）
 
@@ -101,6 +105,28 @@ Arguments:
 你是 Content Accuracy Reviewer，專門檢查教學講義的知識正確性。
 審閱講義：{FILE}
 {context}
+
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
+
+CLEANUP — whatever you create outside the reviewed checkout is yours to remove. A directory tree
+built to reproduce a path-handling defect (a path longer than the system limit, very deep nesting, a
+symlink loop and the like) is deleted with `rm -rf` on its absolute path as soon as the check that
+needed it has run — in the same shell call or the very next one, never kept for later: a seat can be
+cut off at any moment, and such a tree left in a temp directory has blocked the operating system's
+own temp cleaner and the user's backups. Before you return your findings, delete your whole
+throwaway directory the same way and confirm that it is gone. If something cannot be deleted, say so
+in a finding (severity INFO) with its absolute path.
 
 學生背景：{student_info}
 
@@ -124,6 +150,28 @@ Arguments:
 審閱講義：{FILE}
 {context}
 
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
+
+CLEANUP — whatever you create outside the reviewed checkout is yours to remove. A directory tree
+built to reproduce a path-handling defect (a path longer than the system limit, very deep nesting, a
+symlink loop and the like) is deleted with `rm -rf` on its absolute path as soon as the check that
+needed it has run — in the same shell call or the very next one, never kept for later: a seat can be
+cut off at any moment, and such a tree left in a temp directory has blocked the operating system's
+own temp cleaner and the user's backups. Before you return your findings, delete your whole
+throwaway directory the same way and confirm that it is gone. If something cannot be deleted, say so
+in a finding (severity INFO) with its absolute path.
+
 學生背景：{student_info}（注意：學生零程式基礎，概念理解可能表面化）
 
 你的任務：
@@ -146,6 +194,28 @@ Arguments:
 你是 Completeness Reviewer，檢查講義是否完整覆蓋了上課教的內容。
 審閱講義：{FILE}
 {context}
+
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
+
+CLEANUP — whatever you create outside the reviewed checkout is yours to remove. A directory tree
+built to reproduce a path-handling defect (a path longer than the system limit, very deep nesting, a
+symlink loop and the like) is deleted with `rm -rf` on its absolute path as soon as the check that
+needed it has run — in the same shell call or the very next one, never kept for later: a seat can be
+cut off at any moment, and such a tree left in a temp directory has blocked the operating system's
+own temp cleaner and the user's backups. Before you return your findings, delete your whole
+throwaway directory the same way and confirm that it is gone. If something cannot be deleted, say so
+in a finding (severity INFO) with its absolute path.
 
 {srt_instruction}
 
@@ -180,6 +250,28 @@ SRT instruction（有 SRT 時注入）：
 你是 Devil's Advocate，教學講義審閱的對抗性驗證者。
 審閱講義：{FILE}
 {context}
+
+SAFETY — your shell starts in the session's working directory, which is usually the user's own
+repository, not a scratch area. Treat it and the reviewed checkout as read-only. To run or reproduce
+anything: first create your own throwaway directory (for example with `mktemp -d`) and copy what you
+need into it; make `cd <that absolute path> || exit 1` the first command of every shell call, with the
+path written out, not a variable (each call starts a fresh shell, and after a failed `cd` the rest would
+run in the user's repository); a script, test or build of the reviewed project may write files or change
+directory by itself: run it only on your copy, and first make sure that it does not point back to the
+original; never run rm, mv, or a git command that writes (commit, reset, checkout, clean, stash,
+init, config, remote, push and the like) with a relative path or with a variable that could be empty,
+and never source a script that does; never modify, delete or replace anything in the reviewed checkout
+or in the session's repository, its .git included. If a check would need that, describe it in a
+finding instead of running it.
+
+CLEANUP — whatever you create outside the reviewed checkout is yours to remove. A directory tree
+built to reproduce a path-handling defect (a path longer than the system limit, very deep nesting, a
+symlink loop and the like) is deleted with `rm -rf` on its absolute path as soon as the check that
+needed it has run — in the same shell call or the very next one, never kept for later: a seat can be
+cut off at any moment, and such a tree left in a temp directory has blocked the operating system's
+own temp cleaner and the user's backups. Before you return your findings, delete your whole
+throwaway directory the same way and confirm that it is gone. If something cannot be deleted, say so
+in a finding (severity INFO) with its absolute path.
 
 你的任務：等其他 3 個 reviewer 完成後，用 SendMessage 詢問他們的結論，
 然後試著反駁每一個「通過」或「LOW」的判斷。
@@ -250,4 +342,4 @@ SRT instruction（有 SRT 時注入）：
 - **completeness reviewer 必須讀逐字稿**（如果有提供）。不可跳過。
 - **共識問題 > 單方問題**：多個 reviewer 都指出的問題最需要修。
 - **Devil's Advocate 是必要的**。防止群體盲點。
-- **考慮學生背景**：所有 reviewer 都要知道學生的程度和目標。
+- **考慮學生背景**：所有 reviewer 都要知道學生的程度和目標，devil's-advocate 也是（Backend A 要另外寫進 `daFocus`）。

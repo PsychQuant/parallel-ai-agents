@@ -1,0 +1,55 @@
+// 測試用的虛構檔，不是真的 bin/codex-call：只重現 codex-protocol-conformance.py 要認得的寫法。
+// 「codex-call 沒有這一項」的案例都對這一份比，所以真的 codex-call 補上哪些項目，都不影響它們。
+func httpPost(url: URL, fields: [String: String]) throws -> Data {
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+}
+
+func refreshIfNeeded(_ auth: inout [String: Any]) throws {
+    let respData = try httpPost(url: TOKEN_URL, fields: [
+        "grant_type": "refresh_token",
+        "refresh_token": refreshNow,
+        "client_id": CLIENT_ID,
+    ])
+}
+
+final class StreamCollector {
+    func processEvent(_ event: String) {
+        switch type {
+        case "response.output_text.delta":
+            if let delta = json["delta"] as? String { accumulated += delta }
+        case "response.refusal.delta":
+            if let delta = json["delta"] as? String { refusal += delta }
+        case "response.completed", "response.incomplete":
+            terminalStatus = status
+        case "error", "response.failed":
+            streamError = error
+        case "response.ignored":
+            break
+        default:
+            break
+        }
+    }
+}
+
+func wireServiceTier(_ tier: String) -> String {
+    switch tier.lowercased() {
+    case "fast", "priority": return "priority"
+    case "flex":             return "flex"
+    default:                 return tier
+    }
+}
+
+func buildRequestBody(prompt: String, model: String, serviceTier: String) -> [String: Any] {
+    var body: [String: Any] = [
+        "model": model,
+        "instructions": instructions,
+        "input": [["role": "user"]],
+        "reasoning": ["effort": effort],
+    ]
+    if jsonSchema != nil {
+        body["text"] = ["format": ["type": "json_schema", "schema": schema]]
+    }
+    let wireTier = wireServiceTier(serviceTier)
+    if !wireTier.isEmpty { body["service_tier"] = wireTier }
+    return body
+}

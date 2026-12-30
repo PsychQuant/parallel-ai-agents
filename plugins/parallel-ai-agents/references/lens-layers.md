@@ -1,6 +1,8 @@
 # 三層 lens 疊加（#29）
 
-所有 ensemble skill 的 lens 集合由**三層**疊出來。這份文件是四個 skill 共用的契約 ——
+`ensemble-code-review`、`ensemble-academic-review`、`ensemble-lecture-review` 與 `ensemble-compose` 的 lens 集合由**三層**
+疊出來；`ensemble-minutes-review` 與 `ensemble-eval` 只用內建的 lens，放了 `minutes.csv` 也不會讀（要疊加就用
+`ensemble-compose --base minutes`）。這份文件是那四個 skill 共用的契約 ——
 **要改行為就改這裡**，不要在個別 SKILL.md 裡各寫一份（三份文案會漂移，那正是 #29
 診斷時記下的風險）。同 `codex-governance.md` 的引用模式。
 
@@ -66,7 +68,11 @@ Lens 來源：built-in <n> 條 · pack <version> +<a>/⊕<b> · user +<c>/⊕<d>
 ```
 
 資料來自兩處：`pai-collect-lens-layers` 的 `layers`（哪幾層在、版本多少）與 harness 回傳的
-`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored`，`overrodeFrom` 指出被誰蓋）。
+`stats.lensProvenance`（每個 lens 的處置：`added` / `overridden` / `ignored` / `dropped`，`overrodeFrom` 指出被誰蓋）。
+
+`dropped` 是放不進 `maxAgents` 而沒有跑的 lens；同一個 lens 會另有一筆它原本的處置，所以算條數時要扣掉。
+findings 另有一則 INFO `lenses dropped by the agent ceiling` 列出是哪些，內建的 lens 也可能在裡面。報告要寫出這些
+角度沒有人看過。
 
 **沒裝 lens pack 時這行仍要印**（只會顯示 built-in），這樣「今天的報表跟昨天不同」永遠有據可查 ——
 量測儀器換了刻度卻不說，是 eval 數字不可比的根源。
@@ -87,6 +93,21 @@ legacy 流程不派外部 lens（`ensemble-compose` 除外），也沒有 `stats
 
 `empty` 與 `unversioned` 是刻意加的防安靜失敗：前者會讓一個存在的檔案什麼都不貢獻，
 後者會讓「裝了但定位不到」看起來像「沒裝」。
+
+撞名是 harness 判定的，蒐集器的 `warnings` 看不到，所以報告自己從 `stats.lensProvenance` 找下列兩種，同樣逐條列出：
+
+- **處置是 `ignored`**：這條 lens 與先到的同名，又沒標 `override`，所以沒有跑。印
+  `⚠ <key>（<pack|user|指令|--include>）沒有跑：已經有同名的 lens；<怎麼辦>`。怎麼辦看它從哪裡來：
+  - 來自 CSV（pack 層、user 層、`--lens-file`）：`要取代它就在 CSV 那一列標 override`。
+  - 以 `--lens` 給的：這個寫法沒有地方標 `override`，寫 `要取代它就改放進 --lens-file 的 CSV 並標 override`。
+  - `origin` 是 `include`：沒有 CSV 列可以標，寫 `要跑這一條就拿掉先到的那條同名 lens`；先到的來自 `--base` 時沒有旗標能單獨拿掉它，
+    改寫 `要跑這一條就不用 --base，以 --include 逐條列出要的 lens`。先到的就是同一條內建 lens 時
+    （例如 `--base code --include code.security`）它已經跑了，不用印。
+- **CSV 標了 `override`、處置卻是 `added`**：沒有同名的 lens 可以取代，它變成多跑的一條，原本想取代的那條也照跑，多半是 key 打錯。印
+  `⚠ <key>（<pack|user>）標了 override，但沒有同名的 lens 可以取代；確認 key 有沒有打錯`。
+
+是哪一層，看傳進 `customLenses` 的那一條的 `_layer`（`origin` 對這兩層都是 `custom`）。使用者以 `--lens` 或 `--lens-file` 給的
+沒有 `_layer`，寫「指令」。`origin` 是 `include` 的不在 `customLenses` 裡，寫「--include」。
 
 ## Lens pack 的 CSV 格式
 

@@ -18,7 +18,7 @@ setup() {
   printf 'PROMPT-FROM-FILE\n' >"$T/p.md"
 }
 
-cc() { env HOME="$T/emptyhome" "$BIN" "$@"; }
+cc() { env HOME="$T/emptyhome" "$BIN" --model m --effort e "$@"; }   # 兩個都必填（#49）：沒給的情形見 codex-call-required.bats
 
 # ── issue #80 的表格，一列一則 ────────────────────────────────────────────────
 

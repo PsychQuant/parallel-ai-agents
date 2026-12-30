@@ -13,12 +13,14 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  unset SETUP_DONE                           # #152：外部環境帶進來的同名變數不算數
   BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
   # codex-call 是 `#!/usr/bin/swift` script，只在 macOS 上有。
   [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
     || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
   T="$BATS_TEST_TMPDIR"
   export HOME_ORIG="$HOME"
+  SETUP_DONE=1
   export HOME="$T/home"; mkdir -p "$HOME"     # 隔離 run base（不隔離憑證，見檔頭）
   BASE="$HOME/.cache/codex-call/runs"
   printf '%s\n' '{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}' >"$T/schema.json"
@@ -41,12 +43,14 @@ setup() {
 }
 
 teardown() {
+  # #152：bats 在 setup 裡 skip 之後照樣跑 teardown；那時 HOME_ORIG 沒設（或是外部環境的值），不還原
+  [ -n "${SETUP_DONE:-}" ] || return 0
   export HOME="$HOME_ORIG"
 }
 
 # payload（JSON）裡的欄位，用 python3 取——macOS 內建，不假設有 jq
 pyjson() { local code="$1"; shift; python3 -c "import json,sys; d=json.load(sys.stdin); $code" "$@"; }   # 其餘參數 → sys.argv
-payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
+payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "$@"; }
 
 # 把每個參數當成一個 SSE 事件的 data 寫進 $1
 sse() {
@@ -55,7 +59,7 @@ sse() {
   local e
   for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done
 }
-stream() { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+stream() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-stream "$@"; }
 
 DELTA_OPEN='{"type":"response.output_text.delta","delta":"{\"answer\":"}'
 DELTA_CLOSE='{"type":"response.output_text.delta","delta":"\"five\"}"}'
@@ -135,56 +139,56 @@ print("ok")' <<<"$output"
 
 @test "--json-schema: a missing file is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/nope.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema"*"cannot read"* ]]
 }
 
 @test "--json-schema: a directory is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/adir" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema"*"cannot read"* ]]
 }
 
 @test "--json-schema: invalid JSON is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/broken.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
 
 @test "--json-schema: an empty file is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/empty.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
 
 @test "--json-schema: a top-level array is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/array.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"must be a JSON object"* ]]
 }
 
 @test "--json-schema: a scalar is refused as not an object, not as invalid JSON" {
   run --separate-stderr payload --json-schema "$T/scalar.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"must be a JSON object"* ]]
 }
 
 @test "--json-schema: a trailing comma in an object is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/trail_obj.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
 
 @test "--json-schema: a trailing comma in an array is refused before anything is sent" {
   run --separate-stderr payload --json-schema "$T/trail_arr.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
 }
@@ -205,7 +209,7 @@ print("ok")' <<<"$output"
 
 @test "--json-schema given twice is refused instead of silently keeping one" {
   run --separate-stderr payload --json-schema "$T/schema.json" --json-schema "$T/schema.json" "hello"
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 4 ]
   [ -z "$output" ]
   [[ "$stderr" == *"--json-schema"*"once"* ]]
 }
@@ -231,7 +235,7 @@ print("ok")' <<<"$output"
 # ── 背景模式：schema 經 meta.json 交給 worker ──────────────────────────────────
 
 @test "--detach writes the schema text, unchanged, into meta.json" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --json-schema "$T/schema.json" --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --json-schema "$T/schema.json" --instructions i "prompt"
   [ "$status" -eq 0 ]
   id="$output"
   run pyjson '
@@ -244,7 +248,7 @@ print("ok")' "$T/schema.json" <"$BASE/$id/meta.json"
 }
 
 @test "--detach without --json-schema writes no json_schema key" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --instructions i "prompt"
   [ "$status" -eq 0 ]
   id="$output"
   run pyjson 'assert "json_schema" not in d, d; print("ok")' <"$BASE/$id/meta.json"
@@ -254,7 +258,7 @@ print("ok")' "$T/schema.json" <"$BASE/$id/meta.json"
 }
 
 @test "--detach with a trailing-comma schema fails before a run is created" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --json-schema "$T/trail_obj.json" --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --json-schema "$T/trail_obj.json" --instructions i "prompt"
   [ "$status" -eq 1 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
@@ -262,7 +266,7 @@ print("ok")' "$T/schema.json" <"$BASE/$id/meta.json"
 }
 
 @test "--detach with a broken schema fails before a run is created" {
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --json-schema "$T/broken.json" --instructions i "prompt"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --json-schema "$T/broken.json" --instructions i "prompt"
   [ "$status" -eq 1 ]
   [ -z "$output" ]
   [[ "$stderr" == *"not valid JSON"* ]]
@@ -282,7 +286,7 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
       done
       sleep 0.1
     done ) &
-  run "$BIN" --detach --_selftest-sleep 1 --_selftest-prelock-sleep 3 --json-schema "$T/schema.json" --instructions i "p"
+  run "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-prelock-sleep 3 --json-schema "$T/schema.json" --instructions i "p"
   wait
   if [ "$status" -eq 0 ]; then id="$output"; run "$BIN" --poll "$id" --wait 20; fi
   [[ "$output" == *"json_schema"* ]]
@@ -376,11 +380,11 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
   [ "$(cat "$T/out.md")" = "plain review text" ]
 }
 
-@test "without --json-schema: a refusal still fails as empty output (unchanged here; tracked in #93)" {
+@test "without --json-schema: a refusal is reported the same way (#93)" {
   sse "$T/refusal.sse" "$REFUSAL" "$COMPLETED"
   run --separate-stderr stream "$T/refusal.sse" "p"
   [ "$status" -ne 0 ]
-  [[ "$stderr" == *"no text output"* ]]
+  [[ "$stderr" == *"refused"*"I cannot help with that request."* ]]
   [ ! -e "$T/out.md" ]
 }
 
@@ -394,7 +398,7 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
 
 @test "--_selftest-stream is refused together with --detach" {
   sse "$T/ok.sse" "$DELTA_OPEN" "$DELTA_CLOSE" "$COMPLETED"
-  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --_selftest-stream "$T/ok.sse" "p"
+  run --separate-stderr "$BIN" --detach --model m --effort e --_selftest-sleep 1 --_selftest-stream "$T/ok.sse" "p"
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"--_selftest-stream is only supported in synchronous mode"* ]]
 }
@@ -405,4 +409,5 @@ open(p+".tmp","w").write(json.dumps(m)); os.replace(p+".tmp",p)' "$d/meta.json" 
   run "$BIN" --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"--json-schema FILE"* ]]
+  [[ "$output" == *"file that holds secrets"* ]]     # 提醒：不要指到含機密的檔（#94）
 }

@@ -61,7 +61,7 @@ setup() {
 # --- sanitizeBackendText（#25 R5 security HIGH）---
 # 本 PR 把 error.message 這條路徑從「實務上是死的」變成「常態會活」，
 # 因此後端可控文字的長度上限與控制字元剝除隨同一個變更一起交付，
-# 而不是留給 #28。同檔另外兩處外部文字（HTTP 錯誤 body）本來就 .prefix(500)。
+# 而不是留給 #28。同檔另外兩處外部文字（HTTP 錯誤 body）自 #98／#101 起走同一個函式。
 
 # 超長後端訊息被截斷並標記（以 byte 預算為準）
 @test "cap: message beyond the byte budget is truncated and marked" {
@@ -91,10 +91,11 @@ setup() {
 # 斷言分隔符「本身」，不可用子字串檢查：剝除後的 "line1line2end" 仍含
 # line1/line2/end 三個子字串，那組斷言對「保留」與「剝除」不可分辨
 # （#25 R6 以 mutation 實證：刪掉保留子句，舊版測試仍全綠）。
+# 換行之後加上 `| `：後端的文字不能自己開一行，冒充本工具的行（#101）。
 @test "newline and tab survive sanitize as actual separators" {
   run "$BIN" --selftest-error-extract '{"error":{"message":"line1\nline2\tend"}}'
   [ "$status" -eq 0 ]
-  [ "$output" = $'line1\nline2\tend' ]
+  [ "$output" = $'line1\n| line2\tend' ]
 }
 
 # 一般長度訊息不因 sanitize 而變形

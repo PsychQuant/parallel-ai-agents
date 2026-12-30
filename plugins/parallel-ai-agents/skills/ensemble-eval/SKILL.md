@@ -15,7 +15,7 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
 
 > fixture 論文**故意埋缺陷**（幻覺文獻、錯數字、前後不一致）→ 跑 **K 次真 ensemble** →
 > `bin/pai-eval-grade` **容差斷言**（每個缺陷在 K 次中 ≥ minHits 次被抓到）。
-> **手動偶爾跑、絕不進 CI**（每次 K×5 agents，貴且非確定）。
+> **手動偶爾跑、絕不進 CI**（每次 K×7 個 agents，貴且非確定；組成見下方鐵律）。
 
 ## Fixtures
 
@@ -59,12 +59,18 @@ argument-hint: "[--fixture stats-paper] [--runs K] [--min-hits N] [--codex] [--a
    }
    ```
 
+   `--codex` 時改成 `"codexEnabled": true`，另傳 `"codexCallPath": "${CLAUDE_PLUGIN_ROOT}/bin/codex-call"` 與
+   `codexModel`、`codexEffort`：第一次 run 之前依 [`references/codex-governance.md`](../../references/codex-governance.md)
+   解析一次，K 次 run 用同一組值。解析失敗就停在這裡，照該檔「解析失敗時」辦，不派發、不自己改成不跑 Codex；
+   engine 沒有內建預設，少傳任一個會在派發前 throw（#49）。
+
    ⚠️ **每次 run 給自己的 `checkpointDir`（#103）**。K 次 run 的 args 完全相同，不給的話會共用預設目錄
    `~/.cache/pai-ensemble/<dirKey>/`：第 i 次中途中斷、第 i+1 次開跑時，後者的席次會接著前者的部分結果做，
    各 run 就不再獨立，量到的偵測率失真。協定見 `references/checkpoint-protocol.md`。本 skill 不在 `contextBlock`
    寫 `artifact sha256:` 那一行（五個審閱 skill 會寫）：fixture 是 plugin 裡固定的檔，每次 run 又有自己的
    `checkpointDir`，中斷到接回之間 artifact 不會變。存檔開啟時 reviewer prompt 多了內嵌的命令與邊審邊記錄的
-   指示，所以 2.26.0 前後量到的偵測率不能直接比較（CHANGELOG 2.26.0）。
+   指示，所以 2.26.0 前後量到的偵測率不能直接比較（CHANGELOG 2.26.0）；2.26.0 之後的版本又加了安全與暫存檔的
+   段落（#113、#137），同樣不能與 2.26.0 的數字直接比較。改過 reviewer prompt 的版本之間都是如此。
 
    ⚠️ **contextBlock 必須中性** —— 跟真實審閱一模一樣。**絕不提「eval」「fixture」「埋了缺陷」
    「manifest」**，否則 reviewer 會被 prime 去找碴，偵測率失真（量到的是 prompted recall 不是
@@ -101,6 +107,10 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/pai-eval-grade" detect \
 run integrity: [0, 0, 1] ⚠ run-3 有 1 個 lens 沒跑完
 ```
 
+`--codex` 時，表格前面印一行 **Codex 執行行**（#43：用哪個 model 與 effort、由誰呼叫），格式見
+[`references/codex-governance.md`](../../references/codex-governance.md)「報告裡的 Codex 執行行」。K 次 run 用同一組設定，
+值取自任一份 `results/run-<i>.json` 的 `stats`，只印一次。換了設定的兩次 eval，命中數不能直接比較。
+
 ### Phase 3（`--apply-fix`）: 修稿品質驗證
 
 1. **複製** fixture 到 temp：`cp -R "$FIX" "$WORK"`（**絕不**改 fixture 本體）。
@@ -126,6 +136,6 @@ run integrity: [0, 0, 1] ⚠ run-3 有 1 個 lens 沒跑完
 - **reviewer context 中性**：manifest / 「eval」字眼絕不進 ensemble 的 contextBlock 或任何 prompt。
 - **容差斷言，不是硬斷言**：單次 miss 是雜訊，K 次 < minHits 才是訊號。fail 先看是缺陷太難抓
   還是 fixture/match pattern 寫壞，再決定改哪邊。
-- **絕不進 CI**：每次 eval = K×(4 lens + DA) 個 agents。CI 只跑 `test/`（確定性）。
+- **絕不進 CI**：每次 eval = K×7 個 agents（4 lens、DA、存 args 的 `checkpoint-init`、清暫存檔的 `scratch-cleanup`；加 `--codex` 是 K×8）。CI 只跑 `test/`（確定性）。
 - **新 fixture**：照 `stats-paper` 結構建目錄 + manifest；match pattern 用「planted 值或 true 值」
   雙向匹配（reviewer 可能引用任一邊）。

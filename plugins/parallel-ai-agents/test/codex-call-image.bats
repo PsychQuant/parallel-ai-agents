@@ -37,7 +37,7 @@ setup() {
 # payload（JSON）裡的欄位，用 python3 取——macOS 內建，不假設有 jq
 pyjson() { python3 -c "import json,sys; d=json.load(sys.stdin); $1"; }
 
-payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
+payload() { "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "$@"; }
 
 # ── 不帶 --image：payload 形狀不變 ─────────────────────────────────────────────
 
@@ -132,6 +132,27 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
   [[ "$output" != *"input_image"* ]]
 }
 
+@test "symlink to a file over 20 MB is refused: the limit is on the bytes read, not on the size of the link" {
+  ln -s "$T/huge.png" "$T/link.png"
+  run payload --image "$T/link.png" "p"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"link.png"* ]]
+  [[ "$output" == *"20 MB"* ]]
+  [[ "$output" != *"input_image"* ]]
+}
+
+@test "20 MB exactly passes the size check, one byte more does not" {
+  # 都不是圖：剛好 20 MB 的要走到「檔頭不對」才算過了大小那一關
+  head -c 20971520 /dev/zero >"$T/limit.png"
+  run payload --image "$T/limit.png" "p"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"not a PNG, JPEG, WebP or GIF"* ]]
+  printf '\0' >>"$T/limit.png"
+  run payload --image "$T/limit.png" "p"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"20 MB"* ]]
+}
+
 @test "text file with an image extension is refused by its header" {
   run payload --image "$T/note.png" "p"
   [ "$status" -ne 0 ]
@@ -167,7 +188,7 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
 }
 
 @test "--image without a value is refused" {
-  run "$BIN" --output "$T/out.md" --_selftest-payload "p" --image
+  run "$BIN" --output "$T/out.md" --model m --effort e --_selftest-payload "p" --image
   [ "$status" -ne 0 ]
   [[ "$output" == *"missing value for --image"* ]]
 }
@@ -175,7 +196,7 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
 # ── 與背景模式的關係 ──────────────────────────────────────────────────────────
 
 @test "--image with --detach is refused before any run is created" {
-  run env HOME="$T/emptyhome" "$BIN" --detach --_selftest-sleep 1 --output "$T/out.md" --image "$T/small.png" "p"
+  run env HOME="$T/emptyhome" "$BIN" --detach --model m --effort e --_selftest-sleep 1 --output "$T/out.md" --image "$T/small.png" "p"
   [ "$status" -ne 0 ]
   [[ "$output" == *"--image"* ]]
   [[ "$output" == *"--detach"* ]]
@@ -183,7 +204,7 @@ payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
 }
 
 @test "--_selftest-payload with --detach is refused" {
-  run env HOME="$T/emptyhome" "$BIN" --detach --_selftest-sleep 1 --output "$T/out.md" --_selftest-payload "p"
+  run env HOME="$T/emptyhome" "$BIN" --detach --model m --effort e --_selftest-sleep 1 --output "$T/out.md" --_selftest-payload "p"
   [ "$status" -ne 0 ]
   [[ "$output" == *"--_selftest-payload"* ]]
 }
