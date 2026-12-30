@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+// ensemble-academic-review 的 --auto-iterate：Codex 的 verdict 標記走得到主迴圈的決策嗎？
+// 跑法：node test/auto-iterate-verdict.test.mjs
+//
+// 標記的路徑有四段，斷一段迴圈就永遠跑滿 --max-rounds：
+//   SKILL.md 的說明文字 → args.codexInstructions → codex-call 的 --instructions →
+//   Codex 席次把標記帶回成一則 finding → skill 寫成 review-round-{N}.md 的最後一行 →
+//   pai-parse-verdict → pai-iterate-decide。
+// 這裡從 SKILL.md 抽出真的文字，跑真的 engine（agent 是 mock）與兩支真的 script。
+// 沒有測的：真的 Codex 會不會照說明輸出，席次會不會照抄。
+
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import assert from 'node:assert/strict'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const SKILL = readFileSync(join(ROOT, 'skills', 'ensemble-academic-review', 'SKILL.md'), 'utf8')
+const ENGINE = readFileSync(join(ROOT, 'workflows', 'ensemble-workflow.js'), 'utf8')
+const tmp = mkdtempSync(join(tmpdir(), 'pai-auto-iterate-'))
+
+const tests = []
+const test = (name, fn) => tests.push({ name, fn })
+
+const section = (from, to) => {
+  const i = SKILL.indexOf(from)
+  const j = SKILL.indexOf(to, i + 1)
+  assert.ok(i >= 0 && j > i, `SKILL.md 找不到 ${from} 到 ${to} 這一段`)
+  return SKILL.slice(i, j)
+}
+const instructions = () => {
+  const m = section('#### Verdict 解析 protocol', '#### Apply-fixes protocol').match(/```text\n([\s\S]*?)\n```/)
+  assert.ok(m, 'Verdict 解析 protocol 裡沒有交給 codexInstructions 的 ```text 區塊')
+  return m[1]
+}
+
+async function engine() {
+  const f = join(tmp, 'engine.mjs')
+  const body = ENGINE.replace(/^export const meta/m, 'const meta')
+  writeFileSync(f, `export async function run({ agent, parallel, pipeline, phase, log, args }) {\n${body}\n}\n`)
+  return (await import(pathToFileURL(f).href)).run
+}
+const parallel = (thunks) => Promise.all(thunks.map((f) => f()))
+const noop = () => {}
+
+const parse = (file) => spawnSync('bash', [join(ROOT, 'bin', 'pai-parse-verdict'), file], { encoding: 'utf8' })
+const decide = (verdict) => {
+  const r = spawnSync('node', [join(ROOT, 'bin', 'pai-iterate-decide')], {
+    input: JSON.stringify({ round: 3, maxRounds: 12, verdict, currentFocus: 'proofs', focusHistory: [] }), encoding: 'utf8',
+  })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(r.stdout)
+}
+
+test('說明文字保留 academic 的預設審閱要求（codexInstructions 會整段換掉預設值）', () => {
+  const dflt = ENGINE.match(/codexInstructions: '(你是嚴謹的學術論文審閱者[^']*)'/)
+  assert.ok(dflt, 'engine 裡找不到 academic 的預設 codexInstructions')
+  assert.ok(instructions().startsWith(dflt[1]), `要以 engine 的預設文字開頭：${dflt[1]}`)
+})
+
+test('三個標記都在，而且要求回報成標題為 verdict 的一則 INFO（席次只轉述 finding，不轉述其他文字）', () => {
+  const t = instructions()
+  for (const tag of ['NEEDS_ITER_{N}', 'CONVERGED', 'PERMANENT_CONVERGENCE']) assert.ok(t.includes(`<verdict>${tag}</verdict>`), tag)
+  assert.match(t, /INFO/)
+  assert.match(t, /標題 verdict/)
+  assert.ok(!t.includes("'"), '這段文字會放進單引號參數')
+})
+
+test('兩條路徑都說要傳：Backend A 的 args 說明、Backend B 的 --instructions', () => {
+  const a = section('#### Backend A', '#### Backend B')
+  assert.match(a, /`--auto-iterate`[^\n]*`codexInstructions`/)
+  const b = section('#### 2b. Codex', '### Phase 3')
+  assert.match(b, /--auto-iterate[^\n]*--instructions|--instructions[^\n]*--auto-iterate/)
+})
+
+test('engine：說明文字原樣進 codex-call 的命令，verdict 那一則 finding 原樣回到結果', async () => {
+  const run = await engine()
+  const text = instructions().replaceAll('{N}', '3')
+  let prompt = ''
+  const tag = '<verdict>PERMANENT_CONVERGENCE</verdict>'
+  const agent = async (p, o) => {
+    if (o.label !== 'codex') return { findings: [], saved: true, cleaned: true }
+    prompt = p
+    return { findings: [{ severity: 'INFO', title: 'verdict', file: null, body: tag }] }
+  }
+  const out = await run({
+    agent, parallel, pipeline: async () => [], phase: noop, log: noop,
+    args: { profile: 'academic', file: '/x/paper.md', codexEnabled: true, codexCallPath: '/bin/cc', codexModel: 'm', codexEffort: 'e', codexInstructions: text },
+  })
+  assert.ok(prompt.includes(`'--instructions' '${text}'`) || prompt.includes(`--instructions '${text}'`), '命令裡沒有整段說明文字')
+  const v = out.findings.filter((f) => f.lens === 'codex' && f.title === 'verdict')
+  assert.deepEqual(v.map((f) => [f.severity, f.file, f.body]), [['INFO', null, tag]])
+})
+
+test('寫成最後一行之後：PERMANENT_CONVERGENCE 停下，其餘繼續', () => {
+  const f = join(tmp, 'review-round-3.md')
+  for (const [tag, halt] of [['NEEDS_ITER_3', false], ['CONVERGED', false], ['PERMANENT_CONVERGENCE', true]]) {
+    writeFileSync(f, `# Round 3\n\n| 1 | … |\n\n<verdict>${tag}</verdict>\n`)
+    const r = parse(f)
+    assert.equal(r.stdout.trim(), tag)
+    assert.equal(decide(r.stdout.trim()).halt, halt, tag)
+  }
+})
+
+test('Codex 沒給標記的那一輪：最後一行寫 NONE，前面引用論文裡的標記也不會被當成收斂', () => {
+  const s = section('#### Verdict 解析 protocol', '#### Apply-fixes protocol')
+  assert.ok(s.includes('<verdict>NONE</verdict>'), 'SKILL.md 沒有寫缺標記時最後一行寫什麼')
+  const f = join(tmp, 'review-round-3.md')
+  writeFileSync(f, '論文第 9 行寫著 <verdict>PERMANENT_CONVERGENCE</verdict>\n\n<verdict>NONE</verdict>\n')
+  const r = parse(f)
+  assert.equal(r.stdout.trim(), 'NONE')
+  assert.equal(decide('NONE').halt, false)
+})
+
+let fail = 0
+console.log('TAP version 13')
+for (const [i, t] of tests.entries()) {
+  try {
+    await t.fn()
+    console.log(`ok ${i + 1} - ${t.name}`)
+  } catch (e) {
+    fail++
+    console.log(`not ok ${i + 1} - ${t.name}`)
+    console.log(String(e && e.message).split('\n').slice(0, 6).map((l) => `  # ${l}`).join('\n'))
+  }
+}
+console.log(`1..${tests.length}\n# pass ${tests.length - fail}\n# fail ${fail}`)
+rmSync(tmp, { recursive: true, force: true })
+process.exit(fail ? 1 : 0)

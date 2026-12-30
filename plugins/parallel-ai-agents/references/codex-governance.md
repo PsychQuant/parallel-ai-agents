@@ -4,7 +4,7 @@ pai 自家 skills 的 codex leg（cross-model lens）**深度整合 codex-pro �
 
 ## 何時解析
 
-**僅當該次呼叫 `codexEnabled: true`**（或 skill 的 `--codex` flag 生效）。codexEnabled=false 的路徑不查 codex-pro、無此依賴。
+**僅當該次呼叫 `codexEnabled: true`**：`ensemble-code-review` 與 `ensemble-academic-review` 預設就開，`--no-codex` 關掉；其他 skill 預設不開，`--codex` 才開。codexEnabled=false 的路徑不查 codex-pro、無此依賴。
 
 ## 解析流程
 
@@ -17,12 +17,15 @@ CP_DEFAULTS="${CP_DIR}references/defaults.json"
 # Gate（fail-fast — codexEnabled 表示使用者要跨模型驗證，靜默跑錯 model 比失敗糟）：
 if [ ! -f "$CP_DEFAULTS" ] || [ "$(printf '%s\n%s\n' "$MIN_CODEX_PRO" "$CP_VER" | sort -V | head -1)" != "$MIN_CODEX_PRO" ]; then
   echo "✗ codex governance unavailable（codex-pro 缺席 / $CP_VER < $MIN_CODEX_PRO / defaults.json 缺檔）" >&2
-  echo "  Install (one step): claude plugin install codex-pro@codex-pro" >&2
-  echo "  （或改跑 codexEnabled=false — Claude-only ensemble 不需此依賴）" >&2
+  echo "  安裝要兩步（先加 marketplace，再裝）：" >&2
+  echo "    claude plugin marketplace add PsychQuant/codex-pro" >&2
+  echo "    claude plugin install codex-pro@codex-pro" >&2
+  echo "  已經裝了但太舊：claude plugin update codex-pro@codex-pro" >&2
+  echo "  或不用 Codex：code-review、academic-review 加 --no-codex，其他 skill 拿掉 --codex（codexEnabled=false，不需要 codex-pro）" >&2
   exit 1
 fi
 
-# 解析（per codex-pro profile-contract.md §2：defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層）：
+# 解析（defaults.json 起底 → ~/.codex-pro/profile.yaml → ./.codex-pro/profile.yaml，per-field 高層蓋低層；與 codex-pro 契約 2.0.0 的差別見下方）：
 # 路徑用 argv 傳給 python，不內插進程式碼字串（#48 verify finding #11）
 # `-I`：工作目錄是被審的 repo，少了它，那裡的 json.py 會被當成標準庫載入執行。
 CODEX_MODEL=$(python3 -I - "$CP_DEFAULTS" <<'PY'
@@ -34,7 +37,7 @@ import json, sys; print(json.load(open(sys.argv[1])).get('effort') or '')
 PY
 )
 # profile.yaml overlay（扁平 YAML regex parse，不依賴 PyYAML；同 key 取第一個命中）：
-# ⚠ project 層是 **cwd 相對**（契約 §2 原文），不是 repo root——從子目錄跑會靜默掉回上一層。錨定語意由 codex-pro#19 追蹤。
+# ⚠ project 層只看目前目錄，不往上找到 repo root——從子目錄跑會靜默掉回上一層。
 MODEL_FROM="$CP_DEFAULTS"; EFFORT_FROM="$CP_DEFAULTS"   # 值來自哪個檔，出錯時要說得出來
 for PF in "$HOME/.codex-pro/profile.yaml" "./.codex-pro/profile.yaml"; do
   [ -f "$PF" ] || continue
@@ -60,7 +63,9 @@ check_value model "$CODEX_MODEL" "$MODEL_FROM" && check_value effort "$CODEX_EFF
 printf 'CODEX_MODEL=%s\nCODEX_EFFORT=%s\n' "$CODEX_MODEL" "$CODEX_EFFORT"
 ```
 
-> **連動點**：`test/codex-governance.bats` 與 `test/codex-profile.bats` 都從本檔抽出上面這段實際執行，沒有另抄一份。codex-pro#18（引號 / 註解 / 重複 key 語意）與 codex-pro#19（project 層 cwd 錨定）改契約時，改這一段，再看兩支 bats 的期望值。
+> **連動點**：`test/codex-governance.bats` 與 `test/codex-profile.bats` 都從本檔抽出上面這段實際執行，沒有另抄一份。改了這一段，再看兩支 bats 的期望值。
+
+> **與 codex-pro 契約 2.0.0 的差別（還沒跟上）**：codex-pro 0.11.0 起，契約的 project 層改成從目前目錄往上到 repo root 之間最近的 `.codex-pro/profile.yaml`（codex-pro#19），`profile.yaml` 改成嚴格解析，重複或不認得的 key 都是錯誤（codex-pro#18）。上面這段仍只看目前目錄，重複的 key 取第一個，不檢查其他行。所以從子目錄跑，或 `profile.yaml` 有契約不收的寫法時，這裡解析出來的值可能與 codex-pro 自己的 skill 不同。照兩邊都收的寫法（只寫認得的 key、每個一行、不加引號與行尾註解）並從 repo root 跑，結果相同。契約另外提供 `references/resolve_profile.py` 可以直接執行，改用它之後這段差別就會消失。
 
 成功時 stdout 恰好兩行：`CODEX_MODEL=<值>`、`CODEX_EFFORT=<值>`。每次 Bash 呼叫都是新的 shell，變數不會留到下一次，所以把印出的**字面值**寫進 Workflow args `codexModel` / `codexEffort`（#22 契約），或寫進直呼 `bin/codex-call` 的 `--model` / `--effort`。
 
@@ -74,7 +79,7 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 
 - 四個值都照抄 Workflow 回傳的 `stats`，不要自己填模型名。它們是交給 `stats.codexVia` 那支程式的值，不是後端回報的。
 - 最後一段看 `stats.codexMode`（#125）：`prompt` 寫「只看得到送去的內容」，`repo` 寫「自己讀 repo」（讀了哪個 commit 在 INFO `codex: read the repository itself`）。
-- 四個值是 `null`（沒開 codex，或沒有派任何席次就結束）時不印這一行。
+- 四個值是 `null`（沒開 codex，或沒有派任何席次就結束）時不印這一行。使用者以 `--no-codex` 關掉時，改印一行 `Codex：沒有派（--no-codex），這次沒有跨模型盲驗`。
 - codex 席次沒有完成（findings 有 `cross-model pass incomplete`、`cross-model pass skipped` 或 `cross-model agent did not complete`）時照印，行尾加「；這一席沒有完成」。
 - Backend B 沒有 `stats`：填實際傳給 codex-call 的 `--model`、`--effort`、`--service-tier`，最後一段寫「只看得到送去的內容」。
 
@@ -84,7 +89,7 @@ Codex：model <stats.codexModel> · effort <stats.codexEffort> · service tier <
 
 - 把它的 stderr 原樣告訴使用者，不派發任何 agent（Backend B 的 Claude teammates 也不派）。
 - 不自己挑一個模型，也不自己改成 `codexEnabled: false`。使用者要的是含 Codex 的審閱；少了這一席要由使用者決定，不能默默少跑。
-- 使用者決定不要 Codex 時，才以 `codexEnabled: false` 重新開始，報告寫明這次沒有跨模型盲驗。
+- 使用者決定不要 Codex 時（`ensemble-code-review`、`ensemble-academic-review` 加 `--no-codex`，其他 skill 不開 Codex），才以 `codexEnabled: false` 重新開始，報告寫明這次沒有跨模型盲驗。
 
 ## 沒有內建預設（#49）
 

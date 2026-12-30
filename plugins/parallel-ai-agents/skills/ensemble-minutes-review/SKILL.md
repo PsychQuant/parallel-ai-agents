@@ -89,6 +89,8 @@ Workflow({ name: "parallel-ai-agents:pai-ensemble", args: {
 }})
 ```
 
+> **要加 Codex 那一席**（預設不開；使用者要求時才開）：照 [`references/codex-governance.md`](../../references/codex-governance.md) 解析 model 與 effort，解析失敗就停在這裡，不派發。成功後 `codexEnabled` 改成 `true`，並加上 `codexCallPath: "${CLAUDE_PLUGIN_ROOT}/bin/codex-call"`、`codexModel`、`codexEffort`（兩個值照抄印出來的字面）。會議記錄全文與 `contextBlock` 會送到 Codex 的後端，先讓使用者知道。`contextBlock` 要在 8,000 字元以內，超過就整塊不送，結果多一則 INFO `codex: context not sent`。Codex 拿不到逐字稿（`srtFile` 只給 lens），所以它只能看記錄本身，不能替 `fidelity` 與 `completeness` 背書。報告照同一份文件印「Codex 執行行」。
+
 > ⚠️ **拿到 Run ID 後，下一個動作就是核對載入的 script，不要等完成通知**（專案可以用同名的 workflow 搶走這個名字）：`cmp "<回傳的 Script file>" "${CLAUDE_PLUGIN_ROOT}/workflows/ensemble-workflow.js"`。不同或檔案讀不到，就以 `TaskStop` 停掉那個 run、不採用結果，停下來；沒有回傳這個路徑時，在 verdict 旁邊寫明沒有核對。呼叫不成時（被擋下、被拒、參數寫錯）照 [`references/engine-dispatch.md`](../../references/engine-dispatch.md) 處理；本 skill 沒有 legacy 流程，workflow backend 不可用時停下來告訴使用者。
 
 > ⚠️ **`args` 是物件，不是字串。** 合法的 JSON 字串 harness 會自己解析；不是合法 JSON，或多包了一層引號時，
