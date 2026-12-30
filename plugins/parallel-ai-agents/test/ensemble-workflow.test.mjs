@@ -4387,6 +4387,7 @@ test('#45 T4 覆蓋不完整要在報告裡明說：PAI-BUNDLE-TRUNCATED → INF
   const p = await codexPromptFor({ profile: 'code', file: '/repo/src' })
   assert.ok(p.includes('PAI-BUNDLE-TRUNCATED:'), '沒有交代 bundler 的截斷訊號')
   assert.ok(p.includes('PAI-BUNDLE-IGNORED-ROOT:') && p.includes('title:"cross-model input includes gitignored files"'), '沒有交代「root 被 git 忽略、照樣送出」的訊號')
+  assert.match(p, /neutralises the body of this finding and of the "cross-model coverage partial" and "cross-model input includes gitignored files" ones/, '第 3 步沒說這一則的本文也會遮罩')
   assert.ok(/cross-model coverage partial/.test(p), '沒有指定覆蓋不完整時的 INFO finding')
   // diff 模式不經 bundler，不該出現這段（避免 agent 找一個不會出現的訊號）
   const d = await codexPromptFor({ profile: 'code', diffFile: '/tmp/d.diff' })
