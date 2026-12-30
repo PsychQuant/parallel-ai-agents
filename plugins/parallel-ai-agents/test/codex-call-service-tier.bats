@@ -157,6 +157,7 @@ poll_done() {  # $1=id → 設 POLL_ERR；stdout 必須恰好是一行 DONE
 Fast priority
 flex flex
 flex priority warning:
+Default default
 auto default
 auto priority
 ultrafast unknown

@@ -28,8 +28,9 @@ import CoreGraphics
 // MARK: - Configuration
 
 let HOME_DIR = FileManager.default.homeDirectoryForCurrentUser
-let AUTH_FILE = HOME_DIR.appendingPathComponent(".codex/auth.json").path
-let LOCK_FILE = HOME_DIR.appendingPathComponent(".codex/.token-refresh.lock").path
+// Both change only with the hidden --_selftest-auth-file.
+var AUTH_FILE = HOME_DIR.appendingPathComponent(".codex/auth.json").path
+var LOCK_FILE = HOME_DIR.appendingPathComponent(".codex/.token-refresh.lock").path
 let TOKEN_URL = URL(string: "https://auth.openai.com/oauth/token")!
 let CODEX_URL = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
 // #112: the OpenAI API endpoint, used only with --auth api-key.
@@ -181,7 +182,9 @@ func httpFormPost(url: URL, fields: [String: String], timeout: TimeInterval = 30
     sem.wait()
 
     if let err = error { throw err }
-    guard status == 200, let data = result else {
+    // Any 2xx, as in the official client: the refresh token may have been replaced, so an answer such as 201
+    // must be saved, not refused — and refusing it would print the new tokens with the body.
+    guard (200...299).contains(status), let data = result else {
         throw NSError(domain: "codex-call", code: status, userInfo: [NSLocalizedDescriptionKey:
             httpErrorMessage(status: status, body: responseBodyText(result), auth: AUTH_CHATGPT)])
     }
@@ -396,15 +399,22 @@ func responseBodyText(_ data: Data?) -> String {
 //   - 401 says the key was rejected and does not point the reader at the ChatGPT sign-in;
 // On both routes the body is shown through sanitizeBackendText (#98): the backend writes it, and a 4xx
 // quotes back parts of the request. The credential that was sent is removed from it, and from the two fields.
-func httpErrorMessage(status: Int, body: String, auth: String) -> String {
+func httpErrorMessage(status: Int, body: String, auth: String, keySource: String? = nil) -> String {
     let shown = sanitizeBackendText(body)
     let e = (body.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["error"] as? [String: Any]
     guard auth == AUTH_API_KEY else { return "HTTP \(status): \(usageLimitNote(e))\(shown)" }
     let fields = "error.code=\(errorFieldToken(e?["code"])) error.type=\(errorFieldToken(e?["type"]))"
     let head = status == 401
-        ? "HTTP 401: the API key was rejected (\(fields)) — check the key in CODEX_API_KEY / OPENAI_API_KEY and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
+        ? "HTTP 401: the API key was rejected (\(fields)) — check the key in \(keySource ?? "CODEX_API_KEY / OPENAI_API_KEY") and the organization or project it belongs to; this route does not use the ChatGPT sign-in"
         : "HTTP \(status) (\(fields))"
     return "\(head): \(shown)"
+}
+
+// The same two fields for an error that arrives inside a 200 stream, --auth api-key only: a rate limit and a
+// billing stop can come that way too, and the message alone need not say which it is. "" when neither is there.
+func inBandErrorFields(code: Any?, type: Any?) -> String {
+    let (c, t) = (errorFieldToken(code), errorFieldToken(type))
+    return c == "none" && t == "none" ? "" : "(error.code=\(c) error.type=\(t)): "
 }
 
 // MARK: - ChatGPT quota used up (#112)
@@ -453,7 +463,8 @@ func usageLimitReset(_ e: [String: Any], now: Date) -> Date? {
 func usageSummary(_ usage: [String: Any]?) -> String {
     let counts = 0...999_999_999_999
     func details(_ key: String) -> [String: Any] { usage?[key] as? [String: Any] ?? [:] }
-    func count(_ value: Any?) -> Int? { (value as? NSNumber).map { $0.intValue } }
+    // Compared as a Double: `intValue` wraps, so a number past 64 bits could come out as a plausible count.
+    func count(_ value: Any?) -> Int? { (value as? NSNumber).map { $0.doubleValue < 0 || $0.doubleValue > 1e12 ? -1 : $0.intValue } }
     guard let input = count(usage?["input_tokens"]), let output = count(usage?["output_tokens"]) else { return "usage unknown" }
     let cached = count(details("input_tokens_details")["cached_tokens"]) ?? 0
     let reasoning = count(details("output_tokens_details")["reasoning_tokens"]) ?? 0
@@ -489,7 +500,7 @@ func servedTierToken(_ value: Any?) -> String? {
 func serviceTierSummary(requested: String, served: Any?) -> String {
     let token = servedTierToken(served)
     let line = "service_tier requested=\(errorFieldToken(requested)) served=\(token ?? "unknown")"
-    guard let t = token, requested.lowercased() != "auto", wireServiceTier(t) != wireServiceTier(requested) else { return line }
+    guard let t = token, requested.lowercased() != "auto", wireServiceTier(t).lowercased() != wireServiceTier(requested).lowercased() else { return line }
     return "warning: " + line
 }
 
@@ -562,8 +573,9 @@ func extractErrorMessage(_ json: [String: Any]) -> String {
 ///   3. replace a truncation marker the backend wrote itself, so `…(truncated)` in a message always
 ///      means that this tool cut it. Without its last character too: some messages put their own `)`
 ///      right after the quoted text, which would complete it;
-///   4. start every line after the first with `| `, so quoted text cannot begin a line and pass for one of
-///      this tool's own (`[codex-call] usage …` on stderr, `DONE <path>` on --poll's stdout);
+///   4. drop the line breaks it ends with (an HTTP body often has one, and it would become an empty `| `
+///      line), then start every line after the first with `| `, so quoted text cannot begin a line and pass
+///      for one of this tool's own (`[codex-call] usage …` on stderr, `DONE <path>` on --poll's stdout);
 ///   5. clamp.
 ///
 /// The budget is measured in UTF-8 BYTES and LINES, not Characters. `String.count` counts
@@ -578,6 +590,7 @@ func sanitizeBackendText(_ raw: String, maxBytes: Int = 2000, maxLines: Int = 20
     for marker in [TRUNCATION_MARKER, String(TRUNCATION_MARKER.dropLast())] {
         s = s.replacingOccurrences(of: marker, with: "[truncation marker removed]", options: .literal)
     }
+    while s.unicodeScalars.last == "\n" { s.unicodeScalars.removeLast() }
     s = s.replacingOccurrences(of: "\n", with: "\n| ", options: .literal)
     return clampToBudget(s, maxBytes: maxBytes, maxLines: maxLines)
 }
@@ -643,6 +656,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     var servedTier: Any?
     // #112: which route this stream belongs to; it decides how a non-200 answer is reported.
     var auth = AUTH_CHATGPT
+    var keySource: String?   // --auth api-key: the environment variable the key came from
     // #89: the size of the request body and how much of it was sent.
     var bodySize: Int64 = 0
     var bodyBytesSent: Int64 = 0
@@ -748,7 +762,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             streamError = noResponseError(error)
         } else if statusCode != 200 {
             streamError = NSError(domain: "codex-call", code: statusCode, userInfo: [NSLocalizedDescriptionKey:
-                httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth)])
+                httpErrorMessage(status: statusCode, body: responseBodyText(firstBytes), auth: auth, keySource: keySource)])
         } else if let err = error as NSError?, streamError == nil {
             streamError = NSError(domain: err.domain, code: err.code, userInfo: [NSLocalizedDescriptionKey:
                 "stream interrupted (\(err.domain) \(err.code)): \(err.localizedDescription)"])
@@ -813,7 +827,8 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             let r = json["response"] as? [String: Any]
             if let u = r?["usage"] as? [String: Any] { usage = u }
             if let tier = r?["service_tier"] { servedTier = tier }
-            let note = auth == AUTH_CHATGPT ? usageLimitNote(json["error"] as? [String: Any] ?? r?["error"] as? [String: Any]) : ""
+            let e = json["error"] as? [String: Any] ?? r?["error"] as? [String: Any]
+            let note = auth == AUTH_CHATGPT ? usageLimitNote(e) : inBandErrorFields(code: (json["code"] as? String) ?? e?["code"], type: e?["type"])
             streamError = NSError(domain: "codex-call", code: -1,
                                    userInfo: [NSLocalizedDescriptionKey: note + extractErrorMessage(json)])
         default:
@@ -1023,7 +1038,7 @@ func structuredOutputProblem(text: String, terminalStatus: String?) -> String? {
           let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
           !hasTrailingComma(text)
     else {
-        return "Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: \(quotedReplyText(String(text.prefix(200)), 200)))"
+        return "Codex output is not valid JSON despite --json-schema — refusing to write it (it begins: \(quotedReplyText(text, 200)))"
     }
     guard obj is [String: Any] else {
         return "Codex output is valid JSON but not a JSON object despite --json-schema — refusing to write it"
@@ -1068,9 +1083,11 @@ var SELFTEST_PAYLOAD_ONLY = false
 // `--_worker <id>`. The call then runs through streamCodex() exactly as a live one — route, headers, sent
 // bytes, redirects, status, messages — but against a server the test started: only scheme, host and port of
 // the URLs change. It cannot carry a real credential: the ChatGPT sign-in is a stand-in (auth.json is not
-// read), and an API key that is not one of the tests' own is refused.
+// read; --_selftest-auth-file reads a made-up file instead), and an API key or a refresh token that is not one
+// of the tests' own is refused.
 var SELFTEST_LOOPBACK: URLComponents?
 var SELFTEST_LOOPBACK_REFRESH = false   // with --_selftest-refresh: the stand-in sign-in refreshes a token first
+var SELFTEST_AUTH_FILE = false   // with --_selftest-auth-file: the real sign-in, on a made-up auth.json
 let SELFTEST_KEY_PREFIX = "fake-key-for-tests"
 
 func parseLoopback(_ text: String) -> URLComponents {
@@ -1087,6 +1104,14 @@ func routed(_ url: URL) -> URL {
 }
 
 func selftestSignIn() throws -> (bearer: String, accountId: String) {
+    if SELFTEST_AUTH_FILE {
+        let tokens = try loadAuthRaw()["tokens"] as? [String: Any]
+        guard (tokens?["refresh_token"] as? String ?? "").hasPrefix(SELFTEST_KEY_PREFIX) else {
+            throw NSError(domain: "codex-call", code: 78, userInfo: [NSLocalizedDescriptionKey:
+                "--_selftest-auth-file: not a test sign-in (its refresh_token must start with \(SELFTEST_KEY_PREFIX)); nothing was sent"])
+        }
+        return try chatGPTSignIn()
+    }
     if SELFTEST_LOOPBACK_REFRESH {
         do { _ = try requestNewTokens(refresh: "selftest-refresh-token") } catch { throw refreshFailure(error) }
     }
@@ -1112,20 +1137,22 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
             "--_selftest-loopback: \(keySource) does not hold a test key (it must start with \(SELFTEST_KEY_PREFIX)); nothing was sent"])
     }
 
-    var req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId, body: body, maxTime: maxTime)
+    let limit = max(-1_000_000_000, min(maxTime, 1_000_000_000))   // about 31 years; adding to a larger value can overflow
+    var req = buildRequest(auth: authMode, bearer: bearer, accountId: accountId, body: body, maxTime: limit)
     req.url = req.url.map(routed)
 
     let collector = StreamCollector()
     collector.auth = authMode
+    if authMode == AUTH_API_KEY { collector.keySource = keySource }
     collector.bodySize = Int64(req.httpBody?.count ?? 0)
     let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = TimeInterval(maxTime)
-    config.timeoutIntervalForResource = TimeInterval(maxTime)
+    config.timeoutIntervalForRequest = TimeInterval(limit)
+    config.timeoutIntervalForResource = TimeInterval(limit)
     let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
 
     requestBodyMayBeSent = true
     session.dataTask(with: req).resume()
-    let waitResult = collector.done.wait(timeout: .now() + .seconds(maxTime + 5))
+    let waitResult = collector.done.wait(timeout: .now() + .seconds(limit + 5))
     session.invalidateAndCancel()
 
     if waitResult == .timedOut {
@@ -1772,7 +1799,8 @@ func doPoll(id: String, wait: Int = 0) -> Never {
     let meta = readMeta(dir)
     func deadlineExceeded() -> Bool {
         guard let m = meta, let started = m["started_at"] as? Int, let maxT = m["max_time"] as? Int else { return false }
-        return Int(Date().timeIntervalSince1970) - started > maxT + (m["grace"] as? Int ?? 60)
+        // As Doubles: a huge value (given, or written into meta.json) must not overflow and crash every --poll.
+        return Date().timeIntervalSince1970.rounded(.down) - Double(started) > Double(maxT) + Double(m["grace"] as? Int ?? 60)
     }
     if wait > 0 {
         // R4-1 (requirements): the Claude Code Bash tool blocks a foreground `sleep`, so the
@@ -2081,10 +2109,28 @@ func gcStaleRuns(olderThan: TimeInterval = GC_AGE_SECONDS) {
                 let story = fm.fileExists(atPath: path + "/status")
                     ? "finished but was never reported (never polled, or its finalizer died before `reported` landed — indistinguishable)"
                     : "never finished (its worker was killed, or the machine went down) and was never reported"   // #52
-                log("gc: run \(stem) \(story) — sweeping it; " + spentLine(path, meta: readMeta(path), killedNow: false))
+                // Not the whole id: the caller of --detach reads its own new id from the same output.
+                log("gc: run \(stem.prefix(8))… \(story) — sweeping it; " + spentLine(path, meta: readMeta(path), killedNow: false))
             }
         }
         _ = removeRun(path)
+    }
+}
+
+// The file is written beside its final name and renamed. So the name has to be one a regular file can have, and
+// its directory has to be writable. A pipe or a device (`>(cmd)`, `/dev/stdout`) would be replaced, not written to.
+func refuseUnwritableOutput(_ path: String) {
+    func refuse(_ why: String) -> Never { die("cannot write --output \(path.isEmpty ? "''" : path): \(why)") }
+    if path.isEmpty { refuse("the value is empty") }
+    var st = stat()
+    if stat(path, &st) == 0 {
+        if (st.st_mode & S_IFMT) == S_IFDIR { refuse("it is a directory") }
+        if (st.st_mode & S_IFMT) != S_IFREG { refuse("it is not a regular file") }
+    } else if errno != ENOENT { refuse(String(cString: strerror(errno))) }
+    if path.hasSuffix("/") { refuse("it ends with a slash, so it names a directory") }
+    let dir = path.lastIndex(of: "/").map { String(path[...$0]) } ?? ""   // up to and including the slash
+    if access(dir + ".", W_OK | X_OK) != 0 {
+        refuse("its directory: \(String(cString: strerror(errno)))")
     }
 }
 
@@ -2095,7 +2141,9 @@ func doDetach(_ a: Args, model: String, effort: String, prompt: String, jsonSche
         try hardenBase()                       // R3-H6
         gcStaleRuns()                          // R4-GC
         try ensureDir(dir)
-        let output = a.output ?? runsBase() + "/" + id + ".out.md"
+        // Absolute: the worker writes it and --poll looks for it, and the two may run in different directories.
+        let given = a.output.map { $0.hasPrefix("/") ? $0 : FileManager.default.currentDirectoryPath + "/" + $0 }
+        let output = given ?? runsBase() + "/" + id + ".out.md"
         try writeText(prompt, to: dir + "/prompt.txt")
         var meta: [String: Any] = [
             "output": output, "default_output": a.output == nil,   // R3-H8
@@ -2222,6 +2270,7 @@ struct Args {
     var selftestRequest = false           // hidden test hook (#112): print the request's URL and headers, send nothing
     var selftestLoopback: String?         // hidden test hook (#112, #89): --_selftest-loopback http://127.0.0.1:PORT
     var selftestRefresh = false           // hidden test hook (#101): with it, refresh a stand-in token first
+    var selftestAuthFile: String?         // hidden test hook (#35): --_selftest-auth-file PATH
     var selftestHttpError: (Int, String)? // hidden test hook (#112): --_selftest-http-error STATUS BODY
     var selftestNoResponse: [String]?     // hidden test hook (#89): --_selftest-no-response CODE SENT TOTAL
     var selftestRefreshFailure: String?   // hidden test hook (#89): --_selftest-refresh-failure CODE
@@ -2293,6 +2342,7 @@ func parseArgs() -> Args {
         // produce on the chosen route, and exits 0 — no HTTP.
         case "--_selftest-loopback": a.selftestLoopback = next()
         case "--_selftest-refresh": a.selftestRefresh = true
+        case "--_selftest-auth-file": a.selftestAuthFile = next()
         case "--_selftest-http-error": let st = next(); a.selftestHttpError = (Int(st) ?? 0, next())
         // Hidden test hooks (#89): end like a live call that got no response header (NSURLErrorDomain/CODE,
         // SENT of TOTAL body bytes sent), or whose token refresh failed with NSURLErrorDomain/CODE. The status
@@ -2399,7 +2449,8 @@ func parseArgs() -> Args {
                   4 = it failed and no byte of the request body (prompt, images, schema) was sent:
                   a refused argument, an unreadable prompt, image or schema, no usable token or key,
                   a failed token refresh, or a connection that failed first.
-                  Any other status: the request may have been sent.
+                  Any other status: the request may have been sent. A refusal or a reply that
+                  says it is unfinished is a failure with or without --json-schema.
                   Messages can quote the backend; the status cannot.
             When a reply finishes, stderr gets a `usage input=… cached_input=… output=… reasoning=…`
             line, plus ` cache_write=…` when the reply reports cache writes (`usage unknown` when the
@@ -2494,6 +2545,7 @@ if a.selftestUsage && a.selftestSleep == nil { die("--_selftest-usage requires -
 if a.selftestPayload && modes > 0 && a.workerId == nil { die("--_selftest-payload is only supported in synchronous mode (or with --_worker)") }
 if a.selftestLoopback != nil && modes > 0 && a.workerId == nil { die("--_selftest-loopback is only supported in synchronous mode (or with --_worker)") }
 if a.selftestRefresh && a.selftestLoopback == nil { die("--_selftest-refresh requires --_selftest-loopback") }
+if a.selftestAuthFile != nil && a.selftestLoopback == nil { die("--_selftest-auth-file requires --_selftest-loopback") }
 if a.selftestStream != nil && modes > 0 { die("--_selftest-stream is only supported in synchronous mode") }
 if a.selftestCuts != nil && a.selftestStream == nil { die("--_selftest-cuts requires --_selftest-stream") }
 if a.selftestEnd != nil && a.selftestStream == nil { die("--_selftest-end requires --_selftest-stream") }
@@ -2523,6 +2575,7 @@ if a.detach && a.maxTime <= 0 { die("--max-time must be a positive integer") }
 
 // Background-mode dispatch (#37). These need no --output and no prompt of their own.
 SELFTEST_LOOPBACK = a.selftestLoopback.map(parseLoopback); SELFTEST_LOOPBACK_REFRESH = a.selftestRefresh
+if let f = a.selftestAuthFile { SELFTEST_AUTH_FILE = true; AUTH_FILE = f; LOCK_FILE = f + ".lock" }
 if let id = a.workerId { SELFTEST_PAYLOAD_ONLY = a.selftestPayload; runWorker(id: id) }
 if let id = a.pollId   { doPoll(id: id, wait: a.pollWait ?? 0) }
 if let id = a.abortId  { doAbort(id: id) }
@@ -2551,8 +2604,12 @@ if let pf = a.promptFile {
 } else if let p = a.prompt {
     prompt = p
 } else {
-    let stdinData = FileHandle.standardInput.readDataToEndOfFile()
-    prompt = String(data: stdinData, encoding: .utf8) ?? ""
+    // readToEnd() throws where readDataToEndOfFile() crashes: stdin closed, or a directory.
+    do {
+        guard let text = String(data: try FileHandle.standardInput.readToEnd() ?? Data(), encoding: .utf8)
+        else { die("cannot read the prompt from stdin: it is not valid UTF-8") }
+        prompt = text
+    } catch { die("cannot read the prompt from stdin: \(error.localizedDescription)") }
 }
 if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
     die("empty prompt")
@@ -2567,6 +2624,10 @@ let jsonSchema = a.jsonSchema.map(loadJsonSchema)
 if a.auth == AUTH_API_KEY {
     do { _ = try apiKeyOrThrow() } catch { die(error.localizedDescription) }
 }
+
+// The reply is written after the call was paid for, so a path that cannot take it is refused before anything
+// is created or sent.
+if let output = a.output { refuseUnwritableOutput(output) }
 
 if a.detach { doDetach(a, model: model, effort: effort, prompt: prompt, jsonSchema: jsonSchema) }   // validated synchronously above; never returns
 
