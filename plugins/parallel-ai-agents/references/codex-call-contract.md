@@ -213,6 +213,34 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 - **base 硬化**（每次 `--detach`）：`~/.cache/codex-call` 與 `runs` 兩層各自 `lstat`——必須是真目錄（拒 symlink）、owner 必須是當前 uid、權限修正為 `0700`（`createDirectory` 不會修正預先存在的 0755，實測），**`chmod` 失敗也是失敗**（round 4 S2：原本被吞掉，「強制」曾是 best-effort）。任一不符 → detach 同步失敗。硬化**先驗上層再建 `runs/`**，拒絕前不在不受信目標下建任何東西（S4）。硬化只涵蓋這兩層：`~/.cache` 本身（含它是 symlink 到另一顆磁碟這種合法配置）屬 §6 第二列「caller 環境完整性」，run 樹會落在其目標且不受本工具的權限承諾涵蓋（S3）。
 - 為什麼不收路徑：round 2 verify（PR #47）證明「接受任意目錄 + 檔案存在性檢查」等於任意 PID kill / `rm -rf` 原語。id 只能解析到 HOME 之下的 0700 目錄，跨使用者偽造面消失。
 
+### 本機用量紀錄（PsychQuant/codex-pro#72）
+
+每次模型 HTTP 請求送出前配一個 attempt UUID，過程記成幾個不再改的 JSON 檔，放在
+`~/.codex-call-usage/<YYYY-MM>/<attempt>.<事件>.json`（月份取請求開始的 UTC 時間）。同步與 `--detach` 都記，
+清掉 run 不影響這些檔。目錄 0700、檔案 0600；目錄不是自己的、是 symlink 或別人讀得到時不寫。
+
+| 事件 | 何時 | 內容 |
+|---|---|---|
+| `start` | 送出之前（磁碟慢時最多等 1 秒） | `requested_model`、`effort`、`requested_tier`（沒指定是 `none`）、`wire_tier`、`runtime`（plugin 版本）、`account`、`--usage-*` 的識別碼；存不了的值只在 `rejected` 列出欄位名 |
+| `header`、`stream` | 收到額度快照 | `rate_limits`：`limit_id`、各窗口的 `used_percent`、`window_minutes`、`resets_at`。服務端給的名稱存不了時沒有 `limit_id`，不當成主要額度 |
+| `terminal` | 服務端的終態 | `status`、`usage`、`response_id`、`model`、`effective_tier`。沒有回報用量就沒有 `usage` |
+| `end` | 本機看到的結束 | `status`；由送請求的行程寫時另有 `elapsed_ms`、`http_status` |
+
+- 每個事件有 `schema`（1）、`attempt_id`、`at`（UTC，毫秒）、`kind`；時間長度是毫秒，`resets_at` 是 epoch 秒。
+- `usage` 只放認得的計數。改名、新增或不是計數的欄位放在 `usage.unrecognized`（欄位名對到數值，不是計數就是 `null`；
+  名稱不是識別碼寫成 `(unnamed)`；最多 20 個）。整個 `usage` 不是物件時寫成 `{"unrecognized":{"usage":null}}`。
+  讀取端看到 `unrecognized`，不得把那一筆當成完整。
+- `end.status`：`completed`、`failed`、`incomplete`、`cancelled`、`timeout`、`rate_limited`、`http_error`、`transport_error`、
+  `missing_terminal`、`conflicting_ids`（同一串流有兩個 response ID，用量留為未知）、`aborted`（`--abort`、`--force-reap`）、
+  `worker_lost`（worker 沒留下狀態就不見了，由 `--poll` 補記）。只有 `start` 沒有 `end`，表示本機行程被中斷，或 `end` 寫不進去，結果未知。
+- 缺少終態或用量時一律是未知，不得當成零。額度快照是整個帳戶的，不能據此推算單次請求扣了多少。
+- **記帳不影響呼叫**：寫檔在另一條佇列，結果檔寫完才等它，最多 3 秒。寫不進去時，每一筆在 stderr 有一行 `usage ledger: …`
+  （背景工作的由 `--poll` 轉述），不重送請求，stdout、結果檔與結束碼不變。
+- **存了什麼**：不存提示詞、回覆、憑證、錯誤內文。`account` 是帳號 id 的 SHA-256，沒有加鹽：不能反推，但已經知道
+  帳號 id 的人可以核對。`--usage-task`、`--usage-project`、`--usage-issue`、`--usage-round`、`--usage-seat`、`--usage-call-id`
+  只收短識別碼；常見 token 開頭、含 `/` 的值與 run id 的形狀在送出之前就拒絕。它擋不住所有格式的秘密，不要放進去。
+- 檔案只增加，每次請求約 4 個；要清就刪整個月份的資料夾。中斷的寫入留下的暫存檔，一天之後由同一個月的下一次請求清掉。
+
 ## 4. 生存與身分（為什麼 PID 重用不會誤殺）
 
 - worker 對 `<run>/lock` 持有 **`fcntl(F_SETLK)` POSIX record lock**，直到程序結束（含被 kill）。
