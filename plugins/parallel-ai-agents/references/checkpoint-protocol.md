@@ -78,7 +78,7 @@ checkpoint 目錄最好放在被審的 repo 之外。放在裡面時要把它加
 
 **由 journal 回答的席次不會重新檢查 artifact**：有快取的呼叫不跑讀檔器。中斷之後改了 artifact、再以存下的 args 接回時，這些席次保留舊版本的結論，再跑的席次看到 `artifact-changed` 改審新版本，合併的報告混了兩個版本，沒有任何訊號。engine 讀不到檔案，自己發現不了，所以由呼叫端處理：接回之前從目前的 artifact 重算指紋，和存下的 args 比對，不同就不接回（見呼叫端契約與「artifact 指紋」）。
 
-**codex 席次**：讀檔器只印最新的一筆合法 `codex-run`。codex 席次沒做完（檔案裡沒有 `done`）時，接回先 `--poll` 那個 run id，worker 還在跑或已經完成就不再開一個新的；`FAILED`／`TIMEOUT`／`unknown run id`／非零退出才重新 `--detach`。終態已經回報過的 run，poll 不會再報一次，這時會重新 detach（多花一次額度，結果仍然正確）。已經做完的 codex 席次若排在第一個沒有快取的呼叫之後而再跑，看到 `done` 就從頭做：開一個新的 codex-call，額度再付一次，結果也可能不同（見已知限制）。
+**codex 席次**：讀檔器只印最新的一筆合法 `codex-run`。codex 席次沒做完（檔案裡沒有 `done`）時，接回先 `--poll` 那個 run id（用第 2 步的輪詢命令，算第 1 次），worker 還在跑或已經完成就不再開一個新的；`FAILED`／`TIMEOUT`／`PAI_CODEX_NO_ANSWER`（`--poll` 沒有印任何一行，例如 `unknown run id`）才重新 `--detach`。`PAI_CODEX_OUTPUT_MISMATCH`（答案不是 `RUNNING`、`TIMEOUT`、`FAILED`，也不是指向那個 run 自己輸出的 `DONE`，#76）不重新 detach，這一輪回報成未完成。終態已經回報過的 run，poll 不會再報一次，這時會重新 detach（多花一次額度，結果仍然正確）。已經做完的 codex 席次若排在第一個沒有快取的呼叫之後而再跑，看到 `done` 就從頭做：開一個新的 codex-call，額度再付一次，結果也可能不同（見已知限制）。
 
 ## 呼叫端契約
 
