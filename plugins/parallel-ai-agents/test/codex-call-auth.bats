@@ -1,0 +1,423 @@
+#!/usr/bin/env bats
+# codex-call 的 `--auth chatgpt|api-key`（#112）與結束時的用量行的 bats 測試。
+#
+# 不打真後端。請求這一端用 `--_selftest-request`（印出將要送出的 URL、method 與 header 名稱，
+# Authorization 的值只印長度）與 `--_selftest-payload`（body）；回覆這一端用 `--_selftest-stream`；
+# 非 200 的訊息用 `--_selftest-http-error STATUS BODY`；背景模式用 `--_selftest-sleep`。
+#
+# **每一則都必須帶 selftest 鉤子，或在送出前就被拒絕**（HOME 不隔離憑證，見 codex-call-json-schema.bats 檔頭）。
+# 兩個 key 變數在 setup 一律清掉，需要時逐則用 `env` 給假值；假值是本檔自己編的字串，不是真的 key。
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  BIN="${BATS_TEST_DIRNAME}/../bin/codex-call"
+  [ "$(uname)" = "Darwin" ] && [ -x /usr/bin/swift ] \
+    || skip "needs macOS + Xcode CLT swift (codex-call is a #!/usr/bin/swift script)"
+  T="$BATS_TEST_TMPDIR"
+  export HOME_ORIG="$HOME"
+  export HOME="$T/home"; mkdir -p "$HOME"     # 空的 HOME：沒有 ~/.codex/auth.json，也隔離 run base
+  BASE="$HOME/.cache/codex-call/runs"
+  unset CODEX_API_KEY OPENAI_API_KEY
+  FAKE_KEY="fake-key-for-tests-0123456789abcdef"
+  OTHER_KEY="other-fake-key-zyxwvutsrqponmlk"
+}
+
+teardown() {
+  if [ -d "$BASE" ]; then
+    for d in "$BASE"/*/; do
+      [ -d "$d" ] || continue
+      "$BIN" --abort "$(basename "$d")" >/dev/null 2>&1 || true
+    done
+  fi
+  export HOME="$HOME_ORIG"
+}
+
+pyjson() { local code="$1"; shift; python3 -c "import json,sys; d=json.load(sys.stdin); $code" "$@"; }
+request() { "$BIN" --output "$T/out.md" --_selftest-request "$@"; }
+payload() { "$BIN" --output "$T/out.md" --_selftest-payload "$@"; }
+stream()  { "$BIN" --output "$T/out.md" --_selftest-stream "$@"; }
+httperr() { "$BIN" --_selftest-http-error "$@"; }
+
+sse() {
+  local f="$1"; shift
+  : >"$f"
+  local e
+  for e in "$@"; do printf 'event: x\ndata: %s\n\n' "$e" >>"$f"; done
+}
+
+DELTA='{"type":"response.output_text.delta","delta":"hello"}'
+DONE_USAGE='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":30}}}'
+DONE_BARE='{"type":"response.completed","response":{"status":"completed"}}'
+DONE_PARTIAL='{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":5}}}'
+
+wait_terminal() {  # $1=id → 設 POLL_OUT / POLL_ERR / POLL_RC
+  for _ in $(seq 1 80); do
+    if POLL_OUT=$("$BIN" --poll "$1" 2>"$T/poll.err"); then POLL_RC=0; else POLL_RC=$?; fi
+    POLL_ERR=$(cat "$T/poll.err")
+    [ "$POLL_OUT" = "RUNNING" ] || return 0
+    sleep 0.25
+  done
+  return 1
+}
+
+# ── 預設：不帶 --auth 時請求不變 ───────────────────────────────────────────────
+
+@test "no --auth: the request goes to chatgpt.com with the six headers it always had" {
+  run --separate-stderr request "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(d["url"], d["method"], d["auth"], d["key_source"])' <<<"$output"
+  [ "$output" = "https://chatgpt.com/backend-api/codex/responses POST chatgpt none" ]
+}
+
+@test "no --auth: header names are exactly the pre-#112 set" {
+  run --separate-stderr request "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(",".join(sorted(k.lower() for k in d["headers"])))' <<<"$output"
+  [ "$output" = "accept,authorization,chatgpt-account-id,content-type,openai-beta,originator" ]
+}
+
+@test "no --auth: fixed header values are unchanged" {
+  run --separate-stderr request "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'h={k.lower():v for k,v in d["headers"].items()}; print(h["openai-beta"], h["originator"], h["content-type"], h["accept"])' <<<"$output"
+  [ "$output" = "responses=experimental codex_cli_rs application/json text/event-stream" ]
+}
+
+@test "--auth chatgpt is the same request as no flag" {
+  run --separate-stderr request "hi"
+  base="$output"
+  run --separate-stderr request --auth chatgpt "hi"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$base" ]
+}
+
+@test "a key in the environment does not select the API route" {
+  run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" CODEX_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --_selftest-request "hi"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  [[ "$output" != *"$OTHER_KEY"* ]]
+  run pyjson 'print(d["url"], d["auth"], d["key_source"])' <<<"$output"
+  [ "$output" = "https://chatgpt.com/backend-api/codex/responses chatgpt none" ]
+}
+
+@test "the request body is the same on both routes" {
+  run --separate-stderr payload --service-tier fast --model m --effort low "hi"
+  [ "$status" -eq 0 ]
+  base="$output"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-payload \
+      --auth api-key --service-tier fast --model m --effort low "hi"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$base" ]
+  run pyjson 'print(d["store"], d["service_tier"])' <<<"$output"
+  [ "$output" = "False priority" ]
+}
+
+# ── --auth api-key：端點、header、key 的來源 ───────────────────────────────────
+
+@test "--auth api-key: the request goes to api.openai.com/v1/responses" {
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(d["url"], d["method"], d["auth"])' <<<"$output"
+  [ "$output" = "https://api.openai.com/v1/responses POST api-key" ]
+}
+
+@test "--auth api-key: only Authorization, Content-Type and Accept are sent" {
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(",".join(sorted(k.lower() for k in d["headers"])))' <<<"$output"
+  [ "$output" = "accept,authorization,content-type" ]
+}
+
+@test "--auth api-key: works with no ~/.codex/auth.json and creates nothing under ~/.codex" {
+  [ ! -e "$HOME/.codex" ]
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.codex" ]
+}
+
+@test "--auth api-key: the Authorization value carries the key's length, never the key" {
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run pyjson 'h={k.lower():v for k,v in d["headers"].items()}; print(h["authorization"])' <<<"$output"
+  [ "$output" = "Bearer [${#FAKE_KEY} characters]" ]
+}
+
+@test "--auth api-key: CODEX_API_KEY wins over OPENAI_API_KEY" {
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" OPENAI_API_KEY="${OTHER_KEY}-longer" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'h={k.lower():v for k,v in d["headers"].items()}; print(d["key_source"], h["authorization"])' <<<"$output"
+  [ "$output" = "CODEX_API_KEY Bearer [${#FAKE_KEY} characters]" ]
+}
+
+@test "--auth api-key: OPENAI_API_KEY is used when CODEX_API_KEY is absent" {
+  run --separate-stderr env OPENAI_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(d["key_source"])' <<<"$output"
+  [ "$output" = "OPENAI_API_KEY" ]
+}
+
+@test "--auth api-key: an empty CODEX_API_KEY falls through to OPENAI_API_KEY" {
+  run --separate-stderr env CODEX_API_KEY="" OPENAI_API_KEY="$OTHER_KEY" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  run pyjson 'print(d["key_source"])' <<<"$output"
+  [ "$output" = "OPENAI_API_KEY" ]
+}
+
+# ── 沒有 key：送出前就失敗 ─────────────────────────────────────────────────────
+
+@test "--auth api-key with no key: fails before anything is sent, naming both variables" {
+  # 沒有鉤子：這一則靠「送出前被拒」保證不發請求。HOME 是空的，錯走 ChatGPT 那條路也讀不到憑證。
+  run --separate-stderr "$BIN" --output "$T/out.md" --auth api-key "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"CODEX_API_KEY"* ]]
+  [[ "$stderr" == *"OPENAI_API_KEY"* ]]
+  [[ "$stderr" == *"nothing was sent"* ]]
+  [ ! -e "$T/out.md" ]
+}
+
+@test "--auth api-key with only empty values: counts as no key" {
+  run --separate-stderr env CODEX_API_KEY="" OPENAI_API_KEY="   " "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"CODEX_API_KEY"* ]]
+}
+
+@test "--auth api-key with no key and --detach: no run is created" {
+  run --separate-stderr "$BIN" --detach --_selftest-sleep 1 --auth api-key "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"OPENAI_API_KEY"* ]]
+  [ ! -d "$BASE" ] || [ -z "$(ls -A "$BASE")" ]
+}
+
+@test "--auth api-key: a key with whitespace inside is refused without being printed" {
+  run --separate-stderr env CODEX_API_KEY="bad key value-98765" "$BIN" --output "$T/out.md" --_selftest-request --auth api-key "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"CODEX_API_KEY"* ]]
+  [[ "$stderr" != *"value-98765"* ]]
+}
+
+# ── 旗標本身 ───────────────────────────────────────────────────────────────────
+
+@test "--auth with an unknown value is refused and the value is not echoed" {
+  run --separate-stderr "$BIN" --output "$T/out.md" --_selftest-request --auth "$FAKE_KEY" "hi"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"--auth must be chatgpt or api-key"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+}
+
+@test "--auth given twice is refused" {
+  run --separate-stderr "$BIN" --output "$T/out.md" --_selftest-request --auth chatgpt --auth chatgpt "hi"
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"--auth given more than once"* ]]
+}
+
+@test "--auth with --poll is refused" {
+  run --separate-stderr "$BIN" --poll AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA --auth api-key
+  [ "$status" -ne 0 ]
+  [[ "$stderr" == *"--auth is only supported for a new request"* ]]
+}
+
+@test "--help documents --auth and both variables" {
+  run "$BIN" --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--auth chatgpt|api-key"* ]]
+  [[ "$output" == *"CODEX_API_KEY"* ]]
+  [[ "$output" == *"OPENAI_API_KEY"* ]]
+}
+
+# ── key 不落地 ─────────────────────────────────────────────────────────────────
+
+@test "foreground with a key: the value is in no output, no stderr and no file" {
+  sse "$T/ok.sse" "$DELTA" "$DONE_USAGE"
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/ok.sse" --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  [ "$(cat "$T/out.md")" = "hello" ]
+  run grep -rF -- "$FAKE_KEY" "$T"
+  [ "$status" -eq 1 ]
+}
+
+@test "--detach with a key: the value is in no run file and not on the worker's argv; meta.json records only the route" {
+  run --separate-stderr env CODEX_API_KEY="$FAKE_KEY" "$BIN" --detach --_selftest-sleep 20 --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  id="$output"
+  [[ "$id" =~ ^[A-Za-z0-9]{32}$ ]]
+  [[ "$stderr" != *"$FAKE_KEY"* ]]
+  run grep -rF -- "$FAKE_KEY" "$HOME"
+  [ "$status" -eq 1 ]
+  run bash -c 'ps -axww -o args= | grep -F -- "$1" | grep -v "grep -F"' _ "$FAKE_KEY"
+  [ -z "$output" ]
+  run python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["auth"])' "$BASE/$id/meta.json"
+  [ "$output" = "api-key" ]
+  run "$BIN" --abort "$id"
+  [ "$status" -eq 0 ]
+}
+
+@test "--detach without --auth records the chatgpt route" {
+  run --separate-stderr "$BIN" --detach --_selftest-sleep 20 "hi"
+  [ "$status" -eq 0 ]
+  id="$output"
+  run python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["auth"])' "$BASE/$id/meta.json"
+  [ "$output" = "chatgpt" ]
+  run "$BIN" --abort "$id"
+  [ "$status" -eq 0 ]
+}
+
+@test "worker: an unknown auth value in meta.json fails the run instead of sending on another route" {
+  # prelock-sleep 讓 worker 在讀 meta 之前停 4 秒；detach 在這段時間內還沒返回，所以放到背景再改檔。
+  "$BIN" --detach --_selftest-sleep 0 --_selftest-prelock-sleep 4 --output "$T/w.out" "hi" >"$T/id.txt" 2>"$T/detach.err" &
+  dpid=$!
+  meta=""
+  for _ in $(seq 1 100); do
+    meta=$(ls "$BASE"/*/meta.json 2>/dev/null | head -1 || true)
+    [ -n "$meta" ] && break
+    sleep 0.05
+  done
+  [ -n "$meta" ]
+  # meta.json 不是原子寫入：讀到一半就重讀，最多 2 秒
+  python3 -c 'import json,os,sys,time
+p=sys.argv[1]
+for _ in range(40):
+    try:
+        d=json.load(open(p)); break
+    except ValueError:
+        time.sleep(0.05)
+else:
+    sys.exit("meta.json never became readable")
+d["auth"]="something-else"
+with open(p+".new","w") as f: json.dump(d,f)
+os.replace(p+".new",p)' "$meta"
+  wait "$dpid"
+  id=$(cat "$T/id.txt")
+  [[ "$id" =~ ^[A-Za-z0-9]{32}$ ]]
+  wait_terminal "$id"
+  [ "$POLL_RC" -eq 2 ]
+  [[ "$POLL_OUT" == "FAILED 1 meta.json auth is not chatgpt or api-key" ]]
+  [ ! -s "$T/w.out" ]
+}
+
+# ── 用量行 ─────────────────────────────────────────────────────────────────────
+
+@test "usage: a terminal event with usage prints the four numbers" {
+  sse "$T/u.sse" "$DELTA" "$DONE_USAGE"
+  run --separate-stderr stream "$T/u.sse" "hi"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"[codex-call] usage input=10 cached_input=4 output=20 reasoning=8"* ]]
+  [[ "$stderr" != *"usage unknown"* ]]
+}
+
+@test "usage: a terminal event without usage prints 'usage unknown'" {
+  sse "$T/n.sse" "$DELTA" "$DONE_BARE"
+  run --separate-stderr stream "$T/n.sse" "hi"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"[codex-call] usage unknown"* ]]
+  [[ "$stderr" != *"usage input="* ]]
+}
+
+@test "usage: missing detail objects count as zero, not as unknown" {
+  sse "$T/p.sse" "$DELTA" "$DONE_PARTIAL"
+  run --separate-stderr stream "$T/p.sse" "hi"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"usage input=3 cached_input=0 output=5 reasoning=0"* ]]
+}
+
+@test "usage: printed on both routes" {
+  sse "$T/u.sse" "$DELTA" "$DONE_USAGE"
+  run --separate-stderr env OPENAI_API_KEY="$FAKE_KEY" "$BIN" --output "$T/out.md" --_selftest-stream "$T/u.sse" --auth api-key "hi"
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"usage input=10 cached_input=4 output=20 reasoning=8"* ]]
+}
+
+@test "usage: no stream completion event at all is 'usage unknown'" {
+  sse "$T/d.sse" "$DELTA"
+  run --separate-stderr stream "$T/d.sse" "hi"
+  [[ "$stderr" == *"usage unknown"* ]]
+}
+
+@test "usage: --poll repeats the worker's usage line on stderr when it reports DONE; stdout stays one token" {
+  run --separate-stderr "$BIN" --detach --_selftest-sleep 0 --_selftest-usage "hi"
+  [ "$status" -eq 0 ]
+  id="$output"
+  wait_terminal "$id"
+  [ "$POLL_RC" -eq 0 ]
+  [ "$POLL_OUT" = "DONE $BASE/$id.out.md" ]
+  [[ "$POLL_ERR" == *"[codex-call] usage input=11 cached_input=5 output=13 reasoning=7"* ]]
+}
+
+@test "usage: a run whose worker logged no usage line adds nothing to --poll's stderr" {
+  run --separate-stderr "$BIN" --detach --_selftest-sleep 0 "hi"
+  [ "$status" -eq 0 ]
+  id="$output"
+  wait_terminal "$id"
+  [ "$POLL_RC" -eq 0 ]
+  [ "$POLL_OUT" = "DONE $BASE/$id.out.md" ]
+  [[ "$POLL_ERR" != *"usage"* ]]
+}
+
+@test "--_selftest-usage requires --_selftest-sleep" {
+  run "$BIN" --output "$T/out.md" --_selftest-usage "hi"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"--_selftest-usage requires --_selftest-sleep"* ]]
+}
+
+# ── 非 200 的訊息 ──────────────────────────────────────────────────────────────
+
+@test "http error, chatgpt route: the message is what it was before #112" {
+  run httperr 429 '{"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}'
+  [ "$status" -eq 0 ]
+  [ "$output" = 'HTTP 429: {"error":{"code":"usage_limit_reached","type":"usage_limit_reached","message":"limit"}}' ]
+}
+
+@test "http error, api-key 401: says the key was rejected and does not mention codex login" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 401 '{"error":{"code":"invalid_api_key","type":"invalid_request_error","message":"Incorrect API key provided"}}' --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 401: the API key was rejected (error.code=invalid_api_key error.type=invalid_request_error)"* ]]
+  [[ "$output" != *"codex login"* ]]
+}
+
+@test "http error, api-key 429 rate limit: error.code and error.type are named up front" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 429 '{"error":{"code":"rate_limit_exceeded","type":"requests","message":"slow down"}}' --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 429 (error.code=rate_limit_exceeded error.type=requests): "* ]]
+  [[ "$output" == *"slow down"* ]]
+}
+
+@test "http error, api-key 429 billing: distinguishable from a rate limit" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 429 '{"error":{"code":"credit_balance_exhausted","type":"insufficient_quota","message":"no credit"}}' --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 429 (error.code=credit_balance_exhausted error.type=insufficient_quota): "* ]]
+}
+
+@test "http error, api-key 400 tier: the body's own wording is kept" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 400 '{"error":{"code":null,"type":"invalid_request_error","message":"Invalid service_tier argument"}}' --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 400 (error.code=none error.type=invalid_request_error): "* ]]
+  [[ "$output" == *"Invalid service_tier argument"* ]]
+}
+
+@test "http error, api-key: a body that is not JSON still gives a message" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 502 'Bad Gateway' --auth api-key
+  [ "$status" -eq 0 ]
+  [ "$output" = "HTTP 502 (error.code=none error.type=none): Bad Gateway" ]
+}
+
+@test "http error, api-key: a key echoed by the API is removed from the message" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 401 "{\"error\":{\"code\":\"invalid_api_key\",\"type\":\"invalid_request_error\",\"message\":\"Incorrect API key provided: $FAKE_KEY\"}}" --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$FAKE_KEY"* ]]
+  [[ "$output" == *"[api key removed]"* ]]
+}
+
+@test "http error, api-key: error.code cannot carry control characters or spaces into the summary" {
+  run env CODEX_API_KEY="$FAKE_KEY" "$BIN" --_selftest-http-error 429 '{"error":{"code":"a b\u001b[2Jc","type":"t"}}' --auth api-key
+  [ "$status" -eq 0 ]
+  [[ "$output" == "HTTP 429 (error.code=ab2Jc error.type=t): "* ]]
+}
