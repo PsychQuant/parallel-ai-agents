@@ -33,7 +33,7 @@ let TOKEN_URL = URL(string: "https://auth.openai.com/oauth/token")!
 let CODEX_URL = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
 let CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 let REFRESH_THRESHOLD_SEC: Int = 300
-let CODEX_CALL_VERSION = "2.26.0"   // the version of the plugin; test/codex-call-usage-live.bats compares the two
+let CODEX_CALL_VERSION = "2.27.0"   // the version of the plugin; test/codex-call-usage-live.bats compares the two
 let STDERR_OPEN = fcntl(2, F_GETFD) != -1   // asked before anything of ours can take the number
 
 // MARK: - Helpers

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.27.0] - 2027-01-02
+
 ### Added
 
 - **`codex-call` 把每次模型請求的用量記在本機（PsychQuant/codex-pro#72）**。同步與 `--detach` 都記，寫到 `~/.codex-call-usage/<YYYY-MM>/`（目錄 0700、檔案 0600）：要了什麼、額度快照、服務端回報的用量、怎麼結束。成功、失敗、429、逾時、中止與 worker 被終止都有紀錄；沒有回報的一律是未知，不是 0。不記提示詞、回覆、憑證或錯誤內文。
