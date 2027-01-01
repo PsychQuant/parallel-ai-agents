@@ -722,8 +722,8 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
     var refusal = ""
     var terminalStatus: String?
     var incompleteReason: String?
-    // #112: `response.usage` of the terminal event, if it carried one.
-    var usage: [String: Any]?
+    // #112: `response.usage` of the terminal event, if it carried one (named apart from `usage`, the ledger attempt of #164).
+    var reportedUsage: [String: Any]?
     // #112: which route this stream belongs to, and the key to keep out of error text. Both stay at
     // their defaults for --auth chatgpt, where the non-200 message is unchanged.
     var auth = AUTH_CHATGPT
@@ -854,7 +854,7 @@ final class StreamCollector: NSObject, URLSessionDataDelegate {
             // The event type already says which: a missing `status` falls back to it, for both types.
             terminalStatus = (r?["status"] as? String) ?? (type == "response.incomplete" ? "incomplete" : "completed")
             incompleteReason = (r?["incomplete_details"] as? [String: Any])?["reason"] as? String
-            usage = r?["usage"] as? [String: Any]
+            reportedUsage = r?["usage"] as? [String: Any]
         case "error", "response.failed":
             // Unconditional assignment — same as before #25. Which terminal event should
             // win when several arrive is a policy question that two attempts (#25 R1
@@ -1137,7 +1137,7 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
 // What happens after the stream ends, shared by a live call and `--_selftest-stream` (#92).
 func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured: Bool) throws {
     // #112: printed first, so a reply that is refused below still reports what it cost.
-    log(usageSummary(collector.usage))
+    log(usageSummary(collector.reportedUsage))
     // #92: a --json-schema caller is about to parse the file as JSON, so a refusal, a truncated
     // response or text that does not parse must fail here instead of being written.
     if structured, let why = structuredOutputProblem(text: collector.accumulated, refusal: collector.refusal,
