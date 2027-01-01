@@ -44,6 +44,7 @@ replay("split", [outer, failed + blank], "inner")
 replay("trailing", [outer + failed], "outer")
 replay("truncated", [outer + failed], timeout: true)
 replay("conflict", [created + failed + blank], "inner")
+UsageJournal.flush()
 SWIFT
   /usr/bin/swift "$script" "$BATS_TEST_TMPDIR"
   python3 - "$BATS_TEST_TMPDIR/.codex-call-usage" <<'PY'
@@ -51,7 +52,7 @@ from pathlib import Path
 import json, sys
 root = Path(sys.argv[1])
 def event(name, kind):
-    return json.loads((root / f"{name}.{kind}.json").read_bytes())
+    (file,) = root.glob(f"*/{name}.{kind}.json"); return json.loads(file.read_bytes())
 for name in ("first", "second"):
     row = event(name, "terminal")
     assert row["response_id"] == "resp_a" and row["usage"]["total_tokens"] == 100
@@ -61,10 +62,10 @@ for name in ("same", "split", "trailing"):
     assert row["response_id"] == "resp_b" and row["usage"]["total_tokens"] == 7
     assert event(name, "end")["status"] == "failed"
 for name in ("timeout", "truncated", "conflict"):
-    assert not (root / f"{name}.terminal.json").exists()
+    assert not list(root.glob(f"*/{name}.terminal.json"))
 assert event("timeout", "end")["response_id"] == "resp_a"
 assert event("truncated", "end")["status"] == event("timeout", "end")["status"] == "timeout"
-assert "response_id" not in event("conflict", "end")
-assert all(b"PRIVATE" not in f.read_bytes() for f in root.glob("*.json"))
+assert "response_id" not in event("conflict", "end") and event("conflict", "end")["status"] == "conflicting_ids"
+assert all(b"PRIVATE" not in f.read_bytes() for f in root.rglob("*.json")) and len(list(root.rglob("*.json"))) >= 20
 PY
 }

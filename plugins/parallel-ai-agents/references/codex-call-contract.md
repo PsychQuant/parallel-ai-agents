@@ -183,20 +183,31 @@ run 狀態（**封閉列舉，五種**，round 9 Stage B 之後只有一個目�
 
 ### 本機用量紀錄（PsychQuant/codex-pro#72）
 
-同步和 `--detach` 可另加 `--usage-project`、`--usage-task`、`--usage-issue`、
-`--usage-round`、`--usage-seat`、`--usage-call-id`。每個旗標接受一個短識別碼。
-請使用不含個資的代號，勿傳入提示詞、憑證或 run id。背景工作透過 `meta.json`
-的 `usage_attempt` 與 `usage_tags` 傳遞識別碼。
+每次模型 HTTP 請求送出前配一個 attempt UUID，過程記成幾個不再改的 JSON 檔，放在
+`~/.codex-call-usage/<YYYY-MM>/<attempt>.<事件>.json`（月份取請求開始的 UTC 時間）。同步與 `--detach` 都記，
+清掉 run 不影響這些檔。目錄 0700、檔案 0600；目錄不是自己的、是 symlink 或別人讀得到時不寫。
 
-每次模型 HTTP 請求在啟動前分配獨立的 attempt UUID。執行程式將觀測到的
-`start`、`header`、`stream`、`terminal` 和 `end` 事件寫入
-`~/.codex-call-usage/`。目錄權限為 0700，事件檔為 0600。清除 run 時保留紀錄。
-記帳失敗只產生診斷，不重送模型請求，也不更改結果檔與 stdout。
+| 事件 | 何時 | 內容 |
+|---|---|---|
+| `start` | 送出之前（磁碟慢時最多等 1 秒） | `requested_model`、`effort`、`requested_tier`（沒指定是 `none`）、`wire_tier`、`runtime`（plugin 版本）、`account`、`--usage-*` 的識別碼；存不了的值只在 `rejected` 列出欄位名 |
+| `header`、`stream` | 收到額度快照 | `rate_limits`：`limit_id`、各窗口的 `used_percent`、`window_minutes`、`resets_at`。服務端給的名稱存不了時沒有 `limit_id`，不當成主要額度 |
+| `terminal` | 服務端的終態 | `status`、`usage`、`response_id`、`model`、`effective_tier`。沒有回報用量就沒有 `usage` |
+| `end` | 本機看到的結束 | `status`；由送請求的行程寫時另有 `elapsed_ms`、`http_status` |
 
-若終態缺少 response ID，可沿用同一串流先前觀測到的 ID。若終態與先前的 ID 矛盾，
-用量留為未知。傳輸結束狀態與服務端終態分別保存。缺少終態時不得將用量記為零。
-錯誤後同批抵達的失敗收據只供記帳，不改寫對呼叫端回報的錯誤。
-額度快照描述整個帳戶，不能從相同的識別碼或時間推算單次請求扣款。
+- 每個事件有 `schema`（1）、`attempt_id`、`at`（UTC，毫秒）、`kind`；時間長度是毫秒，`resets_at` 是 epoch 秒。
+- `usage` 只放認得的計數。改名、新增或不是計數的欄位放在 `usage.unrecognized`（欄位名對到數值，不是計數就是 `null`；
+  名稱不是識別碼寫成 `(unnamed)`；最多 20 個）。整個 `usage` 不是物件時寫成 `{"unrecognized":{"usage":null}}`。
+  讀取端看到 `unrecognized`，不得把那一筆當成完整。
+- `end.status`：`completed`、`failed`、`incomplete`、`cancelled`、`timeout`、`rate_limited`、`http_error`、`transport_error`、
+  `missing_terminal`、`conflicting_ids`（同一串流有兩個 response ID，用量留為未知）、`aborted`（`--abort`、`--force-reap`）、
+  `worker_lost`（worker 沒留下狀態就不見了，由 `--poll` 補記）。只有 `start` 沒有 `end`，表示本機行程被中斷，或 `end` 寫不進去，結果未知。
+- 缺少終態或用量時一律是未知，不得當成零。額度快照是整個帳戶的，不能據此推算單次請求扣了多少。
+- **記帳不影響呼叫**：寫檔在另一條佇列，結果檔寫完才等它，最多 3 秒。寫不進去時，每一筆在 stderr 有一行 `usage ledger: …`
+  （背景工作的由 `--poll` 轉述），不重送請求，stdout、結果檔與結束碼不變。
+- **存了什麼**：不存提示詞、回覆、憑證、錯誤內文。`account` 是帳號 id 的 SHA-256，沒有加鹽：不能反推，但已經知道
+  帳號 id 的人可以核對。`--usage-task`、`--usage-project`、`--usage-issue`、`--usage-round`、`--usage-seat`、`--usage-call-id`
+  只收短識別碼；常見 token 開頭、含 `/` 的值與 run id 的形狀在送出之前就拒絕。它擋不住所有格式的秘密，不要放進去。
+- 檔案只增加，每次請求約 4 個；要清就刪整個月份的資料夾。中斷的寫入留下的暫存檔，一天之後由同一個月的下一次請求清掉。
 
 ## 4. 生存與身分（為什麼 PID 重用不會誤殺）
 

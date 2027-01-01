@@ -33,6 +33,8 @@ let TOKEN_URL = URL(string: "https://auth.openai.com/oauth/token")!
 let CODEX_URL = URL(string: "https://chatgpt.com/backend-api/codex/responses")!
 let CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 let REFRESH_THRESHOLD_SEC: Int = 300
+let CODEX_CALL_VERSION = "2.26.0"   // the version of the plugin; test/codex-call-usage-live.bats compares the two
+let STDERR_OPEN = fcntl(2, F_GETFD) != -1   // asked before anything of ours can take the number
 
 // MARK: - Helpers
 
@@ -292,81 +294,173 @@ func clampToBudget(_ s: String, maxBytes: Int = 2000, maxLines: Int = 20) -> Str
 // independently. A crash between them must never imply zero usage.
 enum UsageJournal {
     static let root = HOME_DIR.appendingPathComponent(".codex-call-usage", isDirectory: true)
+    // Writing, and telling about a failure, happen here and not on the thread that carries the reply: a slow disk
+    // must not turn a reply into a timeout. flush() waits for it, after the result file is written, and not for long.
+    private static let queue = DispatchQueue(label: "codex-call.usage")
+
     static func now() -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f.string(from: Date())
     }
 
+    static func flush(seconds: Int = 3) {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { done.signal() }
+        if done.wait(timeout: .now() + .seconds(seconds)) == .timedOut { note("the disk is slow; the last records may be missing") }
+    }
+
+    // A reader of stderr that has gone, or a closed stderr, must not end the process: the reply is paid for and may
+    // not be on disk yet. macOS sends SIGPIPE to the process and not to the thread that wrote, so the whole process
+    // ignores it for this one write. Another thread that prints in that moment fails as it does today.
+    private static let noting = NSLock()
+    static func note(_ text: String) {
+        guard STDERR_OPEN else { return }
+        noting.lock(); defer { noting.unlock() }
+        var ignore = sigaction(), before = sigaction()
+        ignore.__sigaction_u.__sa_handler = SIG_IGN
+        sigaction(SIGPIPE, &ignore, &before)
+        let line = Array("[codex-call] usage ledger: \(text)\n".utf8)
+        _ = write(2, line, line.count)
+        sigaction(SIGPIPE, &before, nil)
+    }
+
+    private static let secrets = ["sk-", "eyj", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "rt_", "akia"]
+
+    // What the server sends: a short identifier, or nothing.
     static func label(_ value: Any?) -> String? {
         guard let s = value as? String, s.utf8.count <= 128,
               s.range(of: #"^[a-zA-Z0-9_][a-zA-Z0-9_.:/-]*\z"#, options: .regularExpression) != nil,
-              !s.lowercased().hasPrefix("sk-"), !s.lowercased().hasPrefix("eyj") else { return nil }
+              !secrets.contains(where: s.lowercased().hasPrefix) else { return nil }
         return s
     }
 
-    static func counts(_ raw: Any?) -> [String: Any] {
-        guard let u = raw as? [String: Any] else { return [:] }
-        var result = [String: Any]()
-        for key in ["input_tokens", "output_tokens", "total_tokens", "cache_write_tokens"] {
-            if let n = u[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { result[key] = n }
+    // What the caller gives with --usage-*: also no path, and no run id, which is a capability.
+    static func tag(_ value: String) -> String? {
+        value.contains("/") || value.range(of: #"^[a-zA-Z0-9]{32}\z"#, options: .regularExpression) != nil ? nil : label(value)
+    }
+
+    static func count(_ value: Any) -> NSNumber? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue >= 0, n.doubleValue < 9e18, n.doubleValue == n.doubleValue.rounded() else { return nil }
+        return n
+    }
+
+    // Known counts only. A field that was renamed, is new, or is not a count goes to "unrecognized" under its name,
+    // with its value when that is a count: a reader can then tell a lost count from a count that was not sent.
+    static func counts(_ raw: Any?) -> [String: Any]? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        let details = ["input_tokens_details": ["cached_tokens", "cache_write_tokens"],
+                       "output_tokens_details": ["reasoning_tokens"]]
+        var unrecognized = [String: Any]()
+        func mark(_ name: String, _ value: Any) {
+            let name = label(name) ?? "(unnamed)"
+            unrecognized[name] = unrecognized[name] == nil ? count(value) ?? NSNull() : NSNull()   // two without a name: neither count is right
         }
-        for (key, names) in [("input_tokens_details", ["cached_tokens", "cache_write_tokens"]),
-                             ("output_tokens_details", ["reasoning_tokens"])] {
-            guard let d = u[key] as? [String: Any] else { continue }
-            var out = [String: NSNumber]()
-            for name in names {
-                if let n = d[name] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { out[name] = n }
+        func known(_ d: [String: Any], _ names: [String], prefix: String = "") -> [String: Any] {
+            var out = [String: Any]()
+            for (key, value) in d where !(names.contains(key) && value is NSNull) {
+                if names.contains(key), let n = count(value) { out[key] = n } else { mark(prefix + key, value) }
             }
-            result[key] = out
+            return out
+        }
+        var result = [String: Any]()
+        if let u = raw as? [String: Any] {
+            result = known(u.filter { details[$0.key] == nil }, ["input_tokens", "output_tokens", "total_tokens", "cache_write_tokens"])
+            for (key, names) in details {
+                if let d = u[key] as? [String: Any] { result[key] = known(d, names, prefix: key + ".") }
+                else if let other = u[key], !(other is NSNull) { mark(key, other) }
+            }
+        } else { mark("usage", raw) }
+        if !unrecognized.isEmpty {
+            result["unrecognized"] = Dictionary(uniqueKeysWithValues: unrecognized.sorted { $0.key < $1.key }.prefix(20).map { ($0.key, $0.value) })
+            queue.async { note("the response has usage fields this version does not know; they are kept as unrecognized") }
         }
         return result
     }
 
-    static func append(_ row: [String: Any], attempt: String, phase: String) {
-        let file = root.appendingPathComponent(attempt + "." + phase + ".json")
-        let tmp = root.appendingPathComponent("." + UUID().uuidString + ".tmp")
-        do {
-            var info = stat()
-            guard mkdir(root.path, 0o700) == 0 || errno == EEXIST,
-                  lstat(root.path, &info) == 0, info.st_uid == geteuid(),
-                  (info.st_mode & S_IFMT) == S_IFDIR, info.st_mode & 0o077 == 0
-            else { throw CocoaError(.fileWriteNoPermission) }
-            var event = row
-            event["schema"] = 1
-            event["attempt_id"] = attempt
-            let data = try JSONSerialization.data(withJSONObject: event)
-            let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-            guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-            defer { close(fd); unlink(tmp.path) }
-            try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-                var offset = 0
-                while offset < bytes.count {
-                    let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
-                    if n < 0 && errno == EINTR { continue }
-                    guard n > 0 else { throw CocoaError(.fileWriteUnknown) }
-                    offset += n
+    // One window of a rate limit, with the same names whatever the source calls them.
+    static func window(used: Any?, minutes: Any?, reset: Any?) -> [String: Any] {
+        var w = [String: Any]()
+        if let n = used as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite { w["used_percent"] = n }
+        if let m = minutes, let n = count(m) { w["window_minutes"] = n }
+        if let r = reset, let n = count(r) { w["resets_at"] = n }
+        return w
+    }
+
+    private static func isPrivateDirectory(_ path: String) -> Bool {
+        var info = stat()
+        return (mkdir(path, 0o700) == 0 || errno == EEXIST) && lstat(path, &info) == 0 && info.st_uid == geteuid()
+            && (info.st_mode & S_IFMT) == S_IFDIR && info.st_mode & 0o077 == 0
+    }
+
+    // `month` is the folder of the attempt ("2027-01", UTC, from its start), so that all its records lie together.
+    static func append(_ row: [String: Any], attempt: String, month: String, phase: String) {
+        var event = row
+        event["schema"] = 1
+        event["attempt_id"] = attempt
+        queue.async {
+            let dir = root.appendingPathComponent(month, isDirectory: true)
+            let file = dir.appendingPathComponent(attempt + "." + phase + ".json")
+            let tmp = dir.appendingPathComponent("." + UUID().uuidString + ".tmp")
+            do {
+                guard isPrivateDirectory(root.path), isPrivateDirectory(dir.path) else { throw CocoaError(.fileWriteNoPermission) }
+                if phase == "start" { removeLeftovers(dir.path) }
+                // A value JSON cannot hold raises an exception Swift cannot catch.
+                guard JSONSerialization.isValidJSONObject(event) else { throw CocoaError(.fileWriteUnknown) }
+                let data = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+                var fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                if fd >= 0 && fd <= 2 { let high = fcntl(fd, F_DUPFD_CLOEXEC, 3); close(fd); fd = high }   // a closed stderr: nobody prints into the record
+                guard fd >= 0 else { unlink(tmp.path); throw CocoaError(.fileWriteUnknown) }
+                defer { close(fd); unlink(tmp.path) }
+                try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    var offset = 0
+                    while offset < bytes.count {
+                        let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                        if n < 0 && errno == EINTR { continue }
+                        guard n > 0 else { throw CocoaError(.fileWriteUnknown) }
+                        offset += n
+                    }
                 }
+                guard fsync(fd) == 0, link(tmp.path, file.path) == 0 || errno == EEXIST
+                else { throw CocoaError(.fileWriteUnknown) }
+            } catch {
+                note("cannot persist " + phase + " for " + attempt + "; the request is not sent again")
             }
-            guard fsync(fd) == 0, link(tmp.path, file.path) == 0 || errno == EEXIST
-            else { throw CocoaError(.fileWriteUnknown) }
-        } catch {
-            log("usage ledger: cannot persist " + phase + " for " + attempt + "; request will not be retried")
         }
     }
 
-    // A run ID is a capability. Only the separate attempt UUID can enter the ledger.
+    // A process killed while it wrote leaves its temporary file. Older than a day, nobody is writing it.
+    private static func removeLeftovers(_ dir: String) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where name.hasPrefix(".") && name.hasSuffix(".tmp") {
+            var info = stat()
+            if lstat(dir + "/" + name, &info) == 0, Int(Date().timeIntervalSince1970) - info.st_mtimespec.tv_sec > 86400 { unlink(dir + "/" + name) }
+        }
+    }
+
+    // For a run whose worker did not say how the request ended. A run id is a capability: only the separate attempt
+    // UUID enters the journal, and only when that attempt sent a request (it has a start record).
     static func interrupted(_ meta: [String: Any]?, _ status: String) {
         guard let id = meta?["usage_attempt"] as? String, UUID(uuidString: id) != nil,
-              FileManager.default.fileExists(atPath: root.appendingPathComponent(id + ".start.json").path)
+              let month = ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).sorted().last(where: {
+                  FileManager.default.fileExists(atPath: root.appendingPathComponent($0 + "/" + id + ".start.json").path) })
         else { return }
-        append(["kind": "end", "at": now(), "status": status], attempt: id, phase: "end")
+        append(["kind": "end", "at": now(), "status": status], attempt: id, month: month, phase: "end")
+        flush()
+    }
+
+    // A worker writes its diagnostics to worker.log, which goes away with the run. Pass them on.
+    static func repeatNotes(from log: String) {
+        for line in log.split(separator: "\n") {
+            if let at = line.range(of: "usage ledger: ") { note(String(line[at.upperBound...])) }
+        }
     }
 }
 
 final class UsageAttempt {
     let id: String
     let account: String?
+    private let month: String
     private let start = DispatchTime.now()
     private let lock = NSLock()
     private var requestID: String?
@@ -382,17 +476,17 @@ final class UsageAttempt {
         self.id = id
         account = accountId.isEmpty ? nil : SHA256.hash(data: Data(accountId.utf8))
             .map { String(format: "%02x", $0) }.joined()
-        var row: [String: Any] = ["kind": "start", "at": UsageJournal.now(),
-            "runtime": "2.26.0-ledger.1", "backend": "chatgpt", "credential": "oauth"]
+        let at = UsageJournal.now()
+        month = String(at.prefix(7))
+        var row: [String: Any] = ["kind": "start", "at": at, "runtime": CODEX_CALL_VERSION, "backend": "chatgpt", "credential": "oauth"]
         row["account"] = account
-        row["requested_model"] = UsageJournal.label(model)
-        row["effort"] = UsageJournal.label(effort)
-        row["requested_tier"] = UsageJournal.label(tier)
-        row["wire_tier"] = UsageJournal.label(wire)
-        for key in ["task", "project", "issue", "round", "seat", "call_id"] {
-            row[key] = UsageJournal.label(tags[key])
-        }
-        UsageJournal.append(row, attempt: id, phase: "start")
+        // "none": no tier was asked for. A value that is not an identifier is named, not stored.
+        let asked = [("requested_model", model), ("effort", effort), ("requested_tier", tier.isEmpty ? "none" : tier), ("wire_tier", wire ?? "")]
+        for (key, value) in asked where !value.isEmpty { row[key] = UsageJournal.label(value) }
+        let rejected = asked.filter { !$0.1.isEmpty && row[$0.0] == nil }.map { $0.0 }
+        if !rejected.isEmpty { row["rejected"] = rejected }
+        for key in ["task", "project", "issue", "round", "seat", "call_id"] { row[key] = tags[key].flatMap(UsageJournal.tag) }
+        UsageJournal.append(row, attempt: id, month: month, phase: "start")
     }
 
     func headers(_ r: HTTPURLResponse) {
@@ -415,14 +509,11 @@ final class UsageAttempt {
         for bucket in buckets.sorted() {
             var limits: [String: Any] = ["limit_id": bucket.replacingOccurrences(of: "-", with: "_")]
             for slot in ["primary", "secondary"] {
-                func header(_ suffix: String) -> String? {
-                    r.value(forHTTPHeaderField: "x-" + bucket + "-" + slot + "-" + suffix)
+                func header(_ suffix: String) -> NSNumber? {
+                    r.value(forHTTPHeaderField: "x-" + bucket + "-" + slot + "-" + suffix).flatMap(Double.init).map(NSNumber.init(value:))
                 }
-                guard let used = Double(header("used-percent") ?? ""), used.isFinite else { continue }
-                var w: [String: Any] = ["used_percent": used]
-                w["window_minutes"] = Int(header("window-minutes") ?? "")
-                w["resets_at"] = Int(header("reset-at") ?? "")
-                limits[slot] = w
+                guard header("used-percent") != nil else { continue }
+                limits[slot] = UsageJournal.window(used: header("used-percent"), minutes: header("window-minutes"), reset: header("reset-at"))
             }
             if limits.count > 1 { meter(limits, "header", at, poll) }
         }
@@ -434,22 +525,21 @@ final class UsageAttempt {
         row["request_id"] = requestID
         row["response_id"] = responseID
         row["account"] = account
-        UsageJournal.append(row, attempt: id, phase: source + "-" + UUID().uuidString)
+        UsageJournal.append(row, attempt: id, month: month, phase: source + "-" + UUID().uuidString)
     }
 
     func observe(_ type: String, _ json: [String: Any]) {
         if type == "codex.rate_limits", let raw = json["rate_limits"] as? [String: Any] {
-            let name = UsageJournal.label(json["metered_limit_name"] ?? json["limit_name"]) ?? "codex"
-            var limits: [String: Any] = ["limit_id": name.lowercased().replacingOccurrences(of: "-", with: "_")]
+            // The main limit comes without a name. A name that is there and cannot be stored leaves the limit unnamed.
+            let names = [json["metered_limit_name"], json["limit_name"]].compactMap { $0 }.filter { !($0 is NSNull) }
+            var limits = [String: Any]()
+            limits["limit_id"] = (names.isEmpty ? "codex" : names.compactMap(UsageJournal.label).first)?
+                .lowercased().replacingOccurrences(of: "-", with: "_")
             for slot in ["primary", "secondary"] {
                 guard let w = raw[slot] as? [String: Any] else { continue }
-                var window = [String: NSNumber]()
-                for key in ["used_percent", "window_minutes", "reset_at"] {
-                    window[key] = w[key] as? NSNumber
-                }
-                limits[slot] = window
+                limits[slot] = UsageJournal.window(used: w["used_percent"], minutes: w["window_minutes"], reset: w["reset_at"])
             }
-            if limits.count > 1 { meter(limits, "stream", UsageJournal.now()) }
+            if limits["primary"] != nil || limits["secondary"] != nil { meter(limits, "stream", UsageJournal.now()) }
             return
         }
         guard type == "error" || type.hasPrefix("response.") else { return }
@@ -459,17 +549,15 @@ final class UsageAttempt {
         // to a replay. Item IDs and the request ID have different lifetimes.
         let ids = [r?["id"], json["response_id"]].compactMap(UsageJournal.label)
         guard isTerminal || type == "error" || !ids.isEmpty else { return }
-        // Delegate callbacks are serial. Only the caller's hard timeout can race
-        // this state. Never hold its lock across a journal write.
+        // Delegate callbacks are serial. Only the caller's hard timeout can race this state.
         lock.lock()
         if type == "error" { sawError = true; lock.unlock(); return }
         guard terminal == nil, !conflictingIDs else { lock.unlock(); return }
         for id in ids {
             if let previous = responseID, id != previous {
-                conflictingIDs = true
+                conflictingIDs = true   // the end record says so; the usage stays unknown
                 responseID = nil
                 lock.unlock()
-                log("usage ledger: conflicting response IDs; leaving usage unknown")
                 return
             }
             responseID = id
@@ -478,13 +566,13 @@ final class UsageAttempt {
         let status = String(type.dropFirst("response.".count))
         terminal = status
         lock.unlock()
-        var row: [String: Any] = ["kind": "terminal", "at": UsageJournal.now(),
-            "status": status, "usage": UsageJournal.counts(r?["usage"])]
+        var row: [String: Any] = ["kind": "terminal", "at": UsageJournal.now(), "status": status]
+        row["usage"] = UsageJournal.counts(r?["usage"])
         row["request_id"] = requestID
         row["response_id"] = responseID
         row["model"] = UsageJournal.label(r?["model"])
         row["effective_tier"] = UsageJournal.label(r?["service_tier"])
-        UsageJournal.append(row, attempt: id, phase: "terminal")
+        UsageJournal.append(row, attempt: id, month: month, phase: "terminal")
     }
 
     func finish(_ error: NSError? = nil, hardTimeout: Bool = false) {
@@ -498,6 +586,7 @@ final class UsageAttempt {
         else if error?.domain == NSURLErrorDomain && error?.code == NSURLErrorCancelled { status = "cancelled" }
         else if http >= 400 { status = "http_error" }
         else if error != nil { status = "transport_error" }
+        else if conflictingIDs { status = "conflicting_ids" }
         else { status = sawError ? "failed" : (terminal ?? "missing_terminal") }
         var row: [String: Any] = ["kind": "end", "at": UsageJournal.now(), "status": status,
             "elapsed_ms": (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000]
@@ -505,7 +594,7 @@ final class UsageAttempt {
         row["response_id"] = responseID
         if http > 0 { row["http_status"] = http }
         lock.unlock()
-        UsageJournal.append(row, attempt: id, phase: "end")
+        UsageJournal.append(row, attempt: id, month: month, phase: "end")
     }
 }
 
@@ -874,6 +963,7 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
                  serviceTier: String, maxTime: Int, instructions: String,
                  images: [[String: Any]] = [], jsonSchema: String? = nil,
                  attempt: String = UUID().uuidString, tags: [String: String] = [:]) throws {
+    defer { UsageJournal.flush() }   // on every way out
     var auth = try loadAuthRaw()
     try refreshIfNeeded(&auth)
     guard let tokens = auth["tokens"] as? [String: Any],
@@ -905,6 +995,7 @@ func streamCodex(prompt: String, outputFile: String, model: String, effort: Stri
     let usage = UsageAttempt(id: attempt, accountId: accountId, model: model, effort: effort,
                              tier: serviceTier, wire: body["service_tier"] as? String, tags: tags)
     collector.usage = usage
+    UsageJournal.flush(seconds: 1)   // the start record first: a run that is stopped from here on may have been paid for
     task.resume()
     let waitResult = collector.done.wait(timeout: .now() + .seconds(maxTime + 5))
     if waitResult == .timedOut { usage.finish(hardTimeout: true) }
@@ -938,6 +1029,7 @@ func finalizeOutput(_ collector: StreamCollector, outputFile: String, structured
     }
 
     try collector.accumulated.write(toFile: outputFile, atomically: true, encoding: .utf8)
+    UsageJournal.flush()   // the result is safe; the records come before the line below, which a broken stderr turns into the end
     log("wrote \(collector.accumulated.count) chars to \(outputFile)")
 }
 
@@ -1277,7 +1369,7 @@ func finalize(_ done: String, id: String, meta: [String: Any]?, _ t: Terminal) -
     if !t.isDone {   // R4-X2: surface the worker's own diagnostic before the run is gone
         let tail = tailOfFile(done + "/worker.log", maxLines: 12, maxBytes: 1200)   // R4-S6 + Codex #14
         if !tail.isEmpty { log("worker.log tail:\n" + tail) }
-    }
+    } else { UsageJournal.repeatNotes(from: tailOfFile(done + "/worker.log", maxLines: 20, maxBytes: 4000)) }
     switch markReported(done, line: t.line) {
     case .alreadyReported:
         _ = removeRun(done)   // a leftover of an interrupted cleanup; we hold the claim, so removing it is ours to do
@@ -1520,6 +1612,7 @@ func doPoll(id: String, wait: Int = 0) -> Never {
         break
     }
     let done = claimOrDie()
+    if !FileManager.default.fileExists(atPath: done + "/status") { UsageJournal.interrupted(meta, "worker_lost") }
     finalize(done, id: id, meta: meta, terminalFromStatus(done, meta: meta))
 }
 
@@ -1575,7 +1668,7 @@ func doAbort(id: String) -> Never {
         log("abort: worker did not release the lock (or the lock cannot be inspected) — run left in place at \(dir)")
         print("FAILED worker did not terminate"); exit(2)
     }
-    UsageJournal.interrupted(meta, "aborted")
+    if !FileManager.default.fileExists(atPath: dir + "/status") { UsageJournal.interrupted(meta, "aborted") }   // a worker with a status told its own end
     switch markReported(dir, line: "ABORTED") {
     case .alreadyReported:
         _ = removeRun(dir)
@@ -1651,7 +1744,7 @@ func doForceReap(id: String) -> Never {
             print("FAILED worker did not terminate"); exit(2)
         }
     }
-    if haveDir { UsageJournal.interrupted(readMeta(dir), "aborted") }
+    if haveDir && !FileManager.default.fileExists(atPath: dir + "/status") { UsageJournal.interrupted(readMeta(dir), "aborted") }
     // The paid-for result, if any, at the derivable default path — never a path read from meta.
     let out = runsBase() + "/" + id + ".out.md"
     var st = stat()
@@ -1873,7 +1966,7 @@ func parseArgs() -> Args {
         switch head {
         case "--output", "-o": a.output = next()
         case "--usage-task", "--usage-project", "--usage-issue", "--usage-round", "--usage-seat", "--usage-call-id":
-            guard let tag = UsageJournal.label(next()) else { die("invalid usage identifier") }
+            guard let tag = UsageJournal.tag(next()) else { die("\(head): not an identifier this tool stores (letters, digits and _ . : -, at most 128; no secret, no run id)") }
             a.usageTags[String(head.dropFirst(8)).replacingOccurrences(of: "-", with: "_")] = tag
         case "--model": a.model = next()
         case "--effort": a.effort = next()
