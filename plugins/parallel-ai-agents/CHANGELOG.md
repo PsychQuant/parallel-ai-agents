@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.27.0] - 2027-01-02
+
+### Added
+
+- **`codex-call` 把每次模型請求的用量記在本機（PsychQuant/codex-pro#72）**。同步與 `--detach` 都記，寫到 `~/.codex-call-usage/<YYYY-MM>/`（目錄 0700、檔案 0600）：要了什麼、額度快照、服務端回報的用量、怎麼結束。成功、失敗、429、逾時、中止與 worker 被終止都有紀錄；沒有回報的一律是未知，不是 0。不記提示詞、回覆、憑證或錯誤內文。
+  - 服務端改名或新增的用量欄位不會無聲消失，放在 `usage.unrecognized`。
+  - 記帳不影響呼叫：寫檔在另一條佇列，結果檔寫完才等它；寫不進去只在 stderr 說明，不重送請求，stdout、結果檔與結束碼不變。
+  - 新旗標 `--usage-project`、`--usage-task`、`--usage-issue`、`--usage-round`、`--usage-seat`、`--usage-call-id`，都可省略。格式寫在 `references/codex-call-contract.md`〈本機用量紀錄〉。
+
 ### Fixed
 
 - **五個 ensemble skill 改以名字呼叫 engine，不再傳會被拒的 `scriptPath`（#154）**。`ensemble-code-review`、`ensemble-lecture-review`、`ensemble-academic-review`、`ensemble-compose`、`ensemble-eval` 原本把 plugin 目錄裡的 `workflows/ensemble-workflow.js` 當 `scriptPath` 傳，但 Workflow 只收它自己回傳過的路徑，或 session 本來就讀得到的檔（例如工作目錄裡的），所以在預設權限下被拒。現在和 `ensemble-minutes-review` 一樣傳 `name: "parallel-ai-agents:pai-ensemble"`：Claude Code 會把 plugin 的 `workflows/` 以 plugin 名稱註冊成具名 workflow，不需要讀檔權限，也不必在使用者的工作目錄放一份副本。
